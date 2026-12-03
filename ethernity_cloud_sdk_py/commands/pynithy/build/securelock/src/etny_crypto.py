@@ -129,11 +129,26 @@ class etny_crypto:
         decoded_json_data = base64.b64decode(base64_data).decode('utf-8')
 
         json_load = json.loads(decoded_json_data)
+        # The coordinates come from an untrusted ciphertext tuple, which the
+        # securelock reads from the node's object store. tinyec's Point only
+        # warns when (x, y) is not on the curve and multiplies it anyway, so
+        # the point is refused before decrypt_ecc multiplies it by the
+        # identity scalar unless both coordinates lie in [0, p) (tinyec's
+        # on_curve reads them modulo p) and (x, y) is on secp384r1. The curve
+        # has cofactor 1, so every on-curve point other than infinity has the
+        # full group order; an affine (x, y) pair has no encoding of infinity.
+        x = int(json_load['x'], 16)
+        y = int(json_load['y'], 16)
+        p = etny_crypto.curve.field.p
+        if not (0 <= x < p and 0 <= y < p):
+            raise ValueError("ECIES public point rejected: not on secp384r1")
+        point = ec.Point(etny_crypto.curve, x, y)
+        if not point.on_curve:
+            raise ValueError("ECIES public point rejected: not on secp384r1")
         return (binascii.unhexlify(json_load['ciphertext'].encode()),
                 binascii.unhexlify(json_load['nonce'].encode()),
                 binascii.unhexlify(json_load['authTag'].encode()),
-                ec.Point(etny_crypto.curve, int(json_load['x'], 16),
-                         int(json_load['y'], 16)))
+                point)
 
     @staticmethod
     def hex_to_bytes(hex_str: str) -> bytes:

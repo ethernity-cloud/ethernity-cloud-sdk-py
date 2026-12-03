@@ -112,6 +112,18 @@ and `_task_ledger` restored by `discard_step_commits`.
 `test_f_probe_start_refused.py` compiles `start_probe` from the template:
 a refused ready put leaves `self.probe` None.
 
+## The envelope's ephemeral point
+
+`test_securelock_envelope_point.py` seals envelopes with `etny_crypto`'s
+`encrypt_with_pub_key` to a fixed identity key under a fixed ephemeral
+scalar, changes their point and opens them through the template's
+`__get_file_content_and_decrypt` with tinyec's scalar multiplication
+recorded: a valid envelope opens with one multiplication, of its point; a
+point off the curve (y + 1), x equal to p, a negative y and (0, 0) are each
+refused with `ECIES public point rejected: not on secp384r1` before any
+multiplication. x equal to p (with y the square root of b) and the negative
+y satisfy the curve equation modulo p, so the range check refuses them.
+
 ## The build's image at the publish
 
 `test_build_records_securelock.py` runs `build.record_securelock_image` with
