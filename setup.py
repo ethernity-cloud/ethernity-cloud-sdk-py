@@ -5,7 +5,7 @@ this_directory = Path(__file__).parent
 long_description = (this_directory / "README.md").read_text()
 setup(
     name="ethernity-cloud-sdk-py",
-    version="2.0.0b1",
+    version="2.0.0b2",
     url="https://github.com/ethernity-cloud/ethernity-cloud-sdk-py",
     author="Ethernity Cloud Team",
     author_email="contact@ethernity.cloud",
@@ -25,10 +25,12 @@ setup(
         "requests_toolbelt",
         "cryptography",
         "typing-extensions",
-        # The runner of the PoX 2.0 line: 2.0.0b1 up to below 3.0.0. A
+        # The runner of the PoX 2.0 line: 2.0.0b2 up to below 3.0.0. A
         # requirement that names a prerelease lets pip install prereleases
-        # for it.
-        "ethernity-cloud-runner-py>=2.0.0b1,<3.0.0",
+        # for it. 2.0.0b2: a task's client challenge of 32 bytes from the
+        # operating system's CSPRNG (secrets.token_hex), written as 64
+        # lowercase hex characters.
+        "ethernity-cloud-runner-py>=2.0.0b2,<3.0.0",
         "pyyaml",
         # Add other dependencies here
     ],
