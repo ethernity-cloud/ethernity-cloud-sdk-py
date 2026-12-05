@@ -232,8 +232,8 @@ The sdk has been tested on the following operating systems:
   `ecld-run` and the dApp's `src/ethernity_task.py` send through the runner
   (ethernity-cloud-runner-py), which bounds the fee of its own transactions:
   500 gwei on Polygon mainnet and on Amoy by default, and the same variable
-  for another ceiling. This package requires runner 1.9.0 or a later 1.x
-  (`ethernity-cloud-runner-py>=1.9.0,<2.0.0`), which holds the testnet PoX
+  for another ceiling. This package requires runner 1.9.1 or a later 1.x
+  (`ethernity-cloud-runner-py>=1.9.1,<2.0.0`), which holds the testnet PoX
   1.0 networks and that default on Amoy; the PoX 2.0 runners are 2.x.
 
 - **Test (local, no chain)**: To run your backend locally with the enclave's own

@@ -5,7 +5,7 @@ this_directory = Path(__file__).parent
 long_description = (this_directory / "README.md").read_text()
 setup(
     name="ethernity-cloud-sdk-py",
-    version="1.9.1",
+    version="1.9.2",
     url="https://github.com/ethernity-cloud/ethernity-cloud-sdk-py",
     author="Ethernity Cloud Team",
     author_email="contact@ethernity.cloud",
@@ -33,10 +33,12 @@ setup(
         # ecld-run's sends are bounded by. 1.9.0: the runner networks
         # BLOXBERG TESTNET_POX10 and POLYGON AMOY_POX10, which
         # enums.RUNNER_NETWORKS names for the testnet PoX 1.0 members, and
-        # Polygon Amoy's fee ceiling of 500 gwei. Below 2.0.0: this SDK and
-        # the runner releases 1.x are the PoX 1.0 line, the PoX 2.0 line is
-        # 2.x.
-        "ethernity-cloud-runner-py>=1.9.0,<2.0.0",
+        # Polygon Amoy's fee ceiling of 500 gwei. 1.9.1: a task's client
+        # challenge of 32 bytes from the operating system's CSPRNG
+        # (secrets.token_hex), written as 64 lowercase hex characters. Below
+        # 2.0.0: this SDK and the runner releases 1.x are the PoX 1.0 line,
+        # the PoX 2.0 line is 2.x.
+        "ethernity-cloud-runner-py>=1.9.1,<2.0.0",
         "pyyaml",
         # Add other dependencies here
     ],
