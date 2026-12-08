@@ -356,7 +356,8 @@ The sdk has been tested on the following operating systems:
   contracts, for hardware SGX platforms the CAS cannot attest (EPID-only,
   SGX1). No CAS: enclaves are debug-signed and self-signed from their
   measurement, so a result proves which image ran but not that an enclave ran
-  it. You choose an unsafe network by name, and the runner runs an `-unsafe`
+  it. No LAS either: neither the composes nor the image tree `ecld-build`
+  bundles carry one. You choose an unsafe network by name, and the runner runs an `-unsafe`
   trustedzone on nothing else, so a dApp that runs without a CAS always says
   so in the network it names. A dApp publishes one securelock per network from
   two project directories with the same project name: the unsafe one is
