@@ -106,9 +106,10 @@ def test_the_amoy_copy_has_the_amoy_chain_and_fees_and_no_esr_as_polygon_mainnet
 
 
 def test_no_other_member_names_a_contract_or_a_trustedzone_of_the_copies():
+    """Their -unsafe networks (test_pox10_unsafe_networks.py) aside, which have their contracts."""
     for member in BlockchainNetworks:
         for copy in (BLOXBERG, AMOY):
-            if member is copy:
+            if member is copy or member.cas_variant is copy:
                 continue
             assert member.protocol_contract_address != copy.protocol_contract_address, member.name
             assert member.image_registry_contract_address != copy.image_registry_contract_address, member.name
@@ -384,11 +385,13 @@ def test_ecld_run_on_the_payload_intake_is_a_usage_error_naming_ipfs(ecld_run, c
 
 
 @POX10
-def test_a_copy_has_no_unsafe_variant(ecld_run, capsys, network):
-    with pytest.raises(ValueError, match=f"{network.name} has no -unsafe variant"):
-        run._network_member(network.name, None, unsafe=True)
-    with pytest.raises(SystemExit) as raised:
-        ecld_run("--network", network.name, "--unsafe", "--ipfs", "http://127.0.0.1:5001")
-    assert raised.value.code == 2
-    assert f"{network.name} has no -unsafe variant" in capsys.readouterr().err
-    assert _Runner.built == []
+def test_the_unsafe_flag_on_a_copy_runs_its_unsafe_network(ecld_run, network):
+    unsafe = BlockchainNetworks[f"{network.name}_UNSAFE"]
+    assert unsafe.cas_variant is network
+    assert run._network_member(network.name, None, unsafe=True) is unsafe
+    assert ecld_run("--network", network.name, "--unsafe", "--ipfs", "http://127.0.0.1:5001",
+                    "--ipfs-token", "writer-token") == 0
+    assert _Runner.built == [unsafe.runner_network]
+    # The fixture names the securelock with --securelock, which is taken as given.
+    assert _Runner.calls == [("ipfs", API, "writer-token"),
+                             ("run", "demo", unsafe.template_image["Pynithy"].trusted_zone_image)]

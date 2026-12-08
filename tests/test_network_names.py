@@ -70,6 +70,16 @@ MEMBERS = {
         "Polygon Amoy PoX 1.0", "polygon", "mainnet",
         "0x9Aad82557c84c11C4031382d8Bf2cacF8f256a02", "0xa2EE2a9118d0011AF05a6196c862D37d8c29F8eC",
         "https://polygon-amoy-bor-rpc.publicnode.com", 80002, True, 100, 500, 32, "ecld-pynithy-amoy-pox10"),
+    "BLOXBERG_TESTNET_POX10_UNSAFE": (
+        "Bloxberg Testnet PoX 1.0 unsafe (no CAS)", "bloxberg", "testnet",
+        "0x69A7bEB5Da2d3dA711d52E491D71e51296b08745", "0x7dBC1b591cc3b7136D863bc7430C6Db50E929665",
+        "https://bloxberg.ethernity.cloud", 8995, False, 0.002, 0.002, 0.0001,
+        "etny-pynithy-testnet-pox10-unsafe"),
+    "POLYGON_AMOY_POX10_UNSAFE": (
+        "Polygon Amoy PoX 1.0 unsafe (no CAS)", "polygon", "testnet",
+        "0x9Aad82557c84c11C4031382d8Bf2cacF8f256a02", "0xa2EE2a9118d0011AF05a6196c862D37d8c29F8eC",
+        "https://polygon-amoy-bor-rpc.publicnode.com", 80002, True, 100, 500, 32,
+        "ecld-pynithy-amoy-pox10-unsafe"),
 }
 
 # The template of every member's Pynithy trustedzone, apart from its image.
@@ -96,6 +106,8 @@ ESR_CONTRACT_ADDRESSES = {
     "IOTEX_TESTNET": "",
     "BLOXBERG_TESTNET_POX10": BLOXBERG_TESTNET_ESR,
     "POLYGON_AMOY_POX10": "",
+    "BLOXBERG_TESTNET_POX10_UNSAFE": BLOXBERG_TESTNET_ESR,
+    "POLYGON_AMOY_POX10_UNSAFE": "",
 }
 VALIDATOR_REGISTRY_ADDRESSES = {
     "BLOXBERG_TESTNET": "0xc346BfFC83f318FbbC34987cEF85716a3f7dCcB0",
@@ -114,6 +126,8 @@ UNSAFE_NETWORKS = {
     "LITVM_LITEFORGE_UNSAFE": "LITVM_LITEFORGE",
     "ETHEREUM_SEPOLIA_UNSAFE": "ETHEREUM_SEPOLIA",
     "POLYGON_AMOY_UNSAFE": "POLYGON_AMOY",
+    "BLOXBERG_TESTNET_POX10_UNSAFE": "BLOXBERG_TESTNET_POX10",
+    "POLYGON_AMOY_POX10_UNSAFE": "POLYGON_AMOY_POX10",
 }
 TRUSTEDZONE_TAGS = {
     "BLOXBERG_MAINNET": "bloxberg",
@@ -124,6 +138,8 @@ TRUSTEDZONE_TAGS = {
 SESSION_TAGS = {
     "BLOXBERG_TESTNET_POX10": "bloxberg_testnet_pox10",
     "POLYGON_AMOY_POX10": "polygon_amoy_pox10",
+    "BLOXBERG_TESTNET_POX10_UNSAFE": "bloxberg_testnet_pox10_unsafe",
+    "POLYGON_AMOY_POX10_UNSAFE": "polygon_amoy_pox10_unsafe",
 }
 RUNNER_NETWORKS = {
     "BLOXBERG_MAINNET": ("BLOXBERG", "MAINNET"),
@@ -139,6 +155,8 @@ RUNNER_NETWORKS = {
     "LITVM_LITEFORGE_UNSAFE": ("LITVM", "LITEFORGE_UNSAFE"),
     "BLOXBERG_TESTNET_POX10": ("BLOXBERG", "TESTNET_POX10"),
     "POLYGON_AMOY_POX10": ("POLYGON", "AMOY_POX10"),
+    "BLOXBERG_TESTNET_POX10_UNSAFE": ("BLOXBERG", "TESTNET_POX10_UNSAFE"),
+    "POLYGON_AMOY_POX10_UNSAFE": ("POLYGON", "AMOY_POX10_UNSAFE"),
 }
 
 # What the SDK derives from each member: its session tag, the SDK registry
@@ -158,6 +176,8 @@ DERIVED = {
     "LITVM_LITEFORGE_UNSAFE": ("testnet_unsafe", "litvm_liteforge_unsafe", False, True),
     "BLOXBERG_TESTNET_POX10": ("bloxberg_testnet_pox10", "bloxberg_testnet_pox10", True, False),
     "POLYGON_AMOY_POX10": ("polygon_amoy_pox10", "polygon_amoy_pox10", True, False),
+    "BLOXBERG_TESTNET_POX10_UNSAFE": ("bloxberg_testnet_pox10_unsafe", "bloxberg_testnet_pox10_unsafe", False, True),
+    "POLYGON_AMOY_POX10_UNSAFE": ("polygon_amoy_pox10_unsafe", "polygon_amoy_pox10_unsafe", False, True),
 }
 
 EVERY_MEMBER = pytest.mark.parametrize("name", list(MEMBERS))
@@ -223,6 +243,14 @@ def test_what_the_sdk_derives_from_the_member(name):
     assert BlockchainNetworks.get_esr_contract_address(name) == ESR_CONTRACT_ADDRESSES[name]
     assert BlockchainNetworks.get_validator_registry_address(name) == VALIDATOR_REGISTRY_ADDRESSES.get(name, "")
     assert BlockchainNetworks.get_session_registry_address(name) == SESSION_REGISTRY_ADDRESSES.get(name, "")
+    assert member.extraction_network == UNSAFE_NETWORKS.get(name, name)
+
+
+def test_the_session_tags_differ_among_every_member_but_the_two_mainnets_and_the_unsafe_testnets_of_a_type():
+    """The tags the network type gives repeat (testnet, testnet_unsafe); a member of SESSION_TAGS has one no
+    other member has."""
+    for name, tag in SESSION_TAGS.items():
+        assert [member.name for member in BlockchainNetworks if member.session_tag == tag] == [name], name
 
 
 def test_the_session_tags_differ_among_the_networks_scontains_cas_provisions():

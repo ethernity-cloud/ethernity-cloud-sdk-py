@@ -398,6 +398,67 @@ class BlockchainNetworks(Enum):
         }
     )
 
+    BLOXBERG_TESTNET_POX10_UNSAFE = (
+        "Bloxberg Testnet PoX 1.0 unsafe (no CAS)", # Network display name
+        "bloxberg", # Network short name
+        # The -unsafe network of BLOXBERG_TESTNET_POX10,
+        # bloxberg_testnet_pox10_unsafe: its chain, PoX (the tE10 proxy) and
+        # V1 image registry, for hardware SGX platforms the CAS cannot attest.
+        # No CAS: the securelock and the -unsafe trustedzone are debug-signed
+        # and self-sign from MR_ENCLAVE, so a result proves which image ran,
+        # not that an enclave ran it. The securelock is registered as
+        # <project>-unsafe (UNSAFE_NETWORKS) on the V1 registry, with its
+        # certificate in one addImage call.
+        "testnet", # Network type
+        "0x69A7bEB5Da2d3dA711d52E491D71e51296b08745", # protocol contract address
+        "0x7dBC1b591cc3b7136D863bc7430C6Db50E929665", # Image Registry Contract Address (V1 ECImageRegistry)
+        "https://bloxberg.ethernity.cloud",
+        8995,  # Chain ID for bloxberg
+        False, # EIP-1559 SUPPORT
+        0.002,  # Gas Price in Gwei for Legacy Mode
+        0.002,  # maxFeePerGas in Gwei for EIP-1559
+        0.0001,    # maxPriorityFeePerGas in Gwei for EIP-1559
+        {  # template_images
+            dAppTypes.PYNITHY.value: TemplateConfig(
+                trusted_zone_image="etny-pynithy-testnet-pox10-unsafe",
+                docker_repo_url="registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/apps",
+                docker_login="",
+                docker_password="",
+                base_image_tag="python-3.14.6-alpine3.24-scone6.0.7"
+            ),
+        }
+    )
+
+    POLYGON_AMOY_POX10_UNSAFE = (
+        "Polygon Amoy PoX 1.0 unsafe (no CAS)", # Network display name
+        "polygon", # Network short name
+        # The -unsafe network of POLYGON_AMOY_POX10, polygon_amoy_pox10_unsafe:
+        # its chain, PoX, token and V1 image registry, with no CAS,
+        # debug-signed enclaves that self-sign from MR_ENCLAVE and the
+        # securelock registered as <project>-unsafe, as
+        # BLOXBERG_TESTNET_POX10_UNSAFE. The RPC, the chain id and the fees
+        # are POLYGON_AMOY_POX10's.
+        "testnet", # Network type
+        "0x9Aad82557c84c11C4031382d8Bf2cacF8f256a02", # protocol contract address
+        "0xa2EE2a9118d0011AF05a6196c862D37d8c29F8eC", # Image Registry Contract Address (V1 ECImageRegistry)
+        "https://polygon-amoy-bor-rpc.publicnode.com",
+        80002,  # Chain ID for Polygon Amoy Testnet
+        True, # EIP 1559 SUPPORT
+        100,  # Gas Price in Gwei
+        500,  # maxFeePerGas in Gwei -- the default ceiling of the fee per gas,
+              # as POLYGON_AMOY_POX10's: it admits a base fee up to 425.4 gwei.
+        32,  # maxPriorityFeePerGas in Gwei
+        {  # template_images
+            dAppTypes.PYNITHY.value: TemplateConfig(
+                trusted_zone_image="ecld-pynithy-amoy-pox10-unsafe",
+                docker_repo_url="registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/apps",
+                docker_login="",
+                docker_password="",
+                base_image_tag="python-3.14.6-alpine3.24-scone6.0.7"
+            ),
+        }
+    )
+
     def __init__(
         self,
         display_name,
@@ -568,6 +629,15 @@ class BlockchainNetworks(Enum):
         (RUNNER_NETWORKS): an -unsafe network is the runner's -unsafe type."""
         return RUNNER_NETWORKS[self.name]
 
+    @property
+    def extraction_network(self):
+        """The network name the certificate extraction service
+        (publickey.ethernity.cloud) is sent: the member name, and for an
+        -unsafe variant the name of the network it is the variant of, whose
+        image registry it publishes to. The -unsafe variant's compose names
+        no CAS, so the service runs its securelock without one."""
+        return UNSAFE_NETWORKS.get(self.name, self.name)
+
 
 # Canonical ESR (Enclave State Registry) deployments, keyed by BlockchainNetworks
 # member name. See contracts/esr/ for the contract, its ABI and the design
@@ -611,6 +681,10 @@ ESR_CONTRACT_ADDRESSES = {
     # POLYGON_MAINNET's, and ecld-build refuses an ESR-enabled enclave there.
     "BLOXBERG_TESTNET_POX10": "0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4",
     "POLYGON_AMOY_POX10": "",
+    # Their -unsafe networks, whose trustedzones bake the same values
+    # (etny-pynithy branch pox-1.0, v3/networks.yaml).
+    "BLOXBERG_TESTNET_POX10_UNSAFE": "0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4",
+    "POLYGON_AMOY_POX10_UNSAFE": "",
 }
 
 # ethernity-cas ValidatorRegistry deployments, keyed like the ESR map above
@@ -658,6 +732,8 @@ UNSAFE_NETWORKS = {
     "LITVM_LITEFORGE_UNSAFE": "LITVM_LITEFORGE",
     "ETHEREUM_SEPOLIA_UNSAFE": "ETHEREUM_SEPOLIA",
     "POLYGON_AMOY_UNSAFE": "POLYGON_AMOY",
+    "BLOXBERG_TESTNET_POX10_UNSAFE": "BLOXBERG_TESTNET_POX10",
+    "POLYGON_AMOY_POX10_UNSAFE": "POLYGON_AMOY_POX10",
 }
 
 # The members whose etny-pynithy networks.yaml key is not the member name in
@@ -672,12 +748,15 @@ TRUSTEDZONE_TAGS = {
 }
 
 # The members whose securelock session name carries the network's word instead
-# of the network type (see `session_tag`): the testnet PoX 1.0 networks. Their
+# of the network type (see `session_tag`): the testnet PoX 1.0 networks, whose
 # sessions are posted to Scontain's CAS, where the mainnets' sessions of the
-# same project are named <project>_SECURELOCK_V3_mainnet_<version>.
+# same project are named <project>_SECURELOCK_V3_mainnet_<version>, and their
+# -unsafe networks, whose word ends in _unsafe and which post no session.
 SESSION_TAGS = {
     "BLOXBERG_TESTNET_POX10": "bloxberg_testnet_pox10",
     "POLYGON_AMOY_POX10": "polygon_amoy_pox10",
+    "BLOXBERG_TESTNET_POX10_UNSAFE": "bloxberg_testnet_pox10_unsafe",
+    "POLYGON_AMOY_POX10_UNSAFE": "polygon_amoy_pox10_unsafe",
 }
 
 # The (network name, network type) each member is in the runner's network
@@ -697,4 +776,6 @@ RUNNER_NETWORKS = {
     "LITVM_LITEFORGE_UNSAFE": ("LITVM", "LITEFORGE_UNSAFE"),
     "BLOXBERG_TESTNET_POX10": ("BLOXBERG", "TESTNET_POX10"),
     "POLYGON_AMOY_POX10": ("POLYGON", "AMOY_POX10"),
+    "BLOXBERG_TESTNET_POX10_UNSAFE": ("BLOXBERG", "TESTNET_POX10_UNSAFE"),
+    "POLYGON_AMOY_POX10_UNSAFE": ("POLYGON", "AMOY_POX10_UNSAFE"),
 }
