@@ -23,7 +23,11 @@ LITVM = BlockchainNetworks.LITVM_LITEFORGE
 BLOXBERG = BlockchainNetworks.BLOXBERG_TESTNET
 VARIABLE = "ECLD_MAX_FEE_PER_GAS"
 KEY = "0x" + "11" * 32
-GAS_LIMIT = 1_200_000
+# The gas estimate _Fn gives, the gas of the addImage of 2026-12-08 on the
+# bloxberg testnet PoX 1.0 copy, and the gas limit a registry transaction is
+# built with from it: the estimate plus 30%.
+ESTIMATE = 1_074_333
+GAS_LIMIT = 1_396_632
 STEP = "Checking the fee per gas"
 
 REFUSAL_AT_500 = ("Polygon Mainnet: a base fee of 426 gwei puts the fee per gas at 500.6 gwei, "
@@ -128,14 +132,20 @@ class _Web3:
 
 
 class _Fn:
-    """A contract function whose simulation passes; `built` lists the options
-    of the transactions built from it."""
+    """A contract function whose simulation passes and whose gas estimate is
+    ESTIMATE; `built` lists the options of the transactions built from it,
+    `estimated` the transactions it was estimated for."""
 
     def __init__(self):
         self.built = []
+        self.estimated = []
 
     def call(self, tx):
         return None
+
+    def estimate_gas(self, tx):
+        self.estimated.append(tx)
+        return ESTIMATE
 
     def build_transaction(self, options):
         self.built.append(options)
@@ -308,15 +318,17 @@ def test_a_network_of_legacy_transactions_takes_its_gas_price_whatever_the_varia
     assert "get_block" not in w3.eth.calls
 
 
-def test_an_addimage_transaction_is_not_built_above_the_ceiling(monkeypatch, tmp_path, capsys):
-    """Polygon mainnet's registry takes an image by addImage:
-    build_transaction_add_image prints the refusal and gives no transaction,
-    with nothing signed."""
+def test_an_addimage_transaction_is_not_built_above_the_ceiling(monkeypatch, tmp_path):
+    """Polygon mainnet's registry takes an image by addImage, sent through
+    ImageRegistry._send: the simulation and the estimate pass, then the
+    refusal is raised with nothing built or signed."""
     w3 = _Web3(gwei(426))
     registry = _image_registry(monkeypatch, tmp_path, POLYGON, w3)
-    built = registry.build_transaction_add_image("certificate", "QmImage", "demo", "v3", "QmCompose", "session", 0)
-    assert built is False
-    assert f"\tFailed to prepare and sign transaction: {REFUSAL_AT_500}\n" in capsys.readouterr().out
+    function = _Fn()
+    with pytest.raises(Exception) as refusal:
+        registry._send(function, "Registering demo v3 as QmImage")
+    assert str(refusal.value) == REFUSAL_AT_500
+    assert function.built == []
     assert w3.eth.calls == ["get_transaction_count", "get_block"]
 
 
@@ -327,7 +339,7 @@ def test_a_registry_send_raises_the_refusal_before_a_transaction_is_built(monkey
     registry = _image_registry(monkeypatch, tmp_path, LITVM, w3)
     function = _Fn()
     with pytest.raises(Exception) as refusal:
-        registry._send(function, GAS_LIMIT, "Registering demo v3")
+        registry._send(function, "Registering demo v3")
     assert str(refusal.value) == LITVM_REFUSAL
     assert function.built == []
     assert w3.eth.calls == ["get_transaction_count", "get_block"]
