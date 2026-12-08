@@ -1,6 +1,7 @@
 """The registry a publish serves its own build's image tree from.
 
-ecld-build pushes the securelock, the trustedzone and the LAS to the
+ecld-build pushes the securelock, the trustedzone and, on every network but
+an -unsafe one, the LAS to the
 `localhost:5000` registry of the machine and snapshots that registry's data
 as `build/registry`, the image tree the publish uploads and registers. Every
 build on the machine replaces what `localhost:5000` serves, so the publish
@@ -22,7 +23,8 @@ from ethernity_cloud_sdk_py.commands.pynithy.local_kubo import free_port
 
 REGISTRY_IMAGE = "registry:2"
 READY_SECONDS = 30
-# The repositories ecld-build pushes, as the tree and the composes name them.
+# The repositories ecld-build pushes (etny-las on every network but an -unsafe
+# one), as the tree and the composes name them.
 REPOSITORIES = ("etny-las", "etny-securelock", "etny-trustedzone")
 
 

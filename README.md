@@ -367,9 +367,10 @@ The sdk has been tested on the following operating systems:
   contracts, for hardware SGX platforms the CAS cannot attest (EPID-only,
   SGX1). No CAS: enclaves are debug-signed and self-signed from their
   measurement, so a result proves which image ran but not that an enclave ran
-  it. You choose an unsafe network by name, and the runner runs an `-unsafe`
-  trustedzone on nothing else, so a dApp that runs without a CAS always says
-  so in the network it names. A dApp publishes one securelock per network from
+  it. No LAS either: neither the composes nor the image tree `ecld-build`
+  bundles carry one. You choose an unsafe network by name, and the runner
+  runs an `-unsafe` trustedzone on nothing else, so a dApp that runs without
+  a CAS always says so in the network it names. A dApp publishes one securelock per network from
   two project directories with the same project name: the unsafe one is
   registered as `<project>-unsafe` and runs on the `etny-pynithy-testnet-unsafe`
   (`ecld-pynithy-litvm-testnet-unsafe`) trustedzone. Mainnet has no unsafe
@@ -430,7 +431,8 @@ The sdk has been tested on the following operating systems:
   | Runner network | `("BLOXBERG", "TESTNET_POX10_UNSAFE")` | `("POLYGON", "AMOY_POX10_UNSAFE")` |
 
   `ecld-build` signs the securelock debug, with the network type `testnet`:
-  it signs its own certificate from its measurement. `ecld-publish` registers
+  it signs its own certificate from its measurement. The image tree it
+  bundles carries no LAS (from 1.10.1 on). `ecld-publish` registers
   no session anywhere and contacts no CAS; the composes carry no CAS address,
   no session and no LAS. The image is registered as `<project>-unsafe` with
   its certificate (`addImage`) on the V1 registry of the table, with the same
