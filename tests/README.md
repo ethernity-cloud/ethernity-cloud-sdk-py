@@ -259,3 +259,21 @@ and signed nothing; at a base fee the ceiling admits it goes on to the
 publish script; on bloxberg the step does not run.
 `test_session_registry_fees.py` holds the SessionRegistry's fees at the
 networks' default ceilings.
+
+## The gas limit of the image registry's transactions
+
+`test_registry_gas.py` runs the image registry's sends over the stand-ins of
+`test_fee_ceiling.py`, whose contract function gives a gas estimate of
+1,074,333 (the gas of the addImage of 2026-12-08 on the bloxberg testnet PoX
+1.0 copy). On every network of the table a send (`ImageRegistry._send`) and
+the `addImage` registration under both version keys are estimated from the
+publishing wallet and built with the estimate plus 30% (1,396,632), not the
+fixed 9,000,000 of bloxberg or 1,200,000 of the other networks;
+`registerImage`, `setImageCert` and `changeImageRewardAddress` take it too.
+An estimate the node does not give (a revert, a node error) raises
+`RegistryRefusal` with the transaction and the node's reason, with no nonce
+or fee read and nothing built, signed or sent; a simulation that reverts
+raises it before the estimate is asked. At the `addImage` registration such
+a refusal ends it after one attempt, and an image already in the registry
+is skipped under each version key with nothing sent. The only integer of
+five digits or more in `image_registry.py` is the 21000 of a plain transfer.
