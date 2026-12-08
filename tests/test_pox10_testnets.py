@@ -220,13 +220,14 @@ def test_a_publish_without_a_recorded_trustedzone_session_renders_no_compose(mon
 
 # ---- the image registry's transactions ----
 
-def test_the_bloxberg_copys_registration_is_sent_at_the_bloxberg_gas_price(monkeypatch, tmp_path):
+def test_the_bloxberg_copys_registration_is_sent_at_the_bloxberg_gas_price_with_the_estimate_plus_30_percent(
+        monkeypatch, tmp_path):
     w3 = _Web3()
     registry, function, _ = _addimage_registration(monkeypatch, tmp_path, BLOXBERG, w3)
     assert registry.image_registry_address == "0x7dBC1b591cc3b7136D863bc7430C6Db50E929665"
     assert registry.register_securelock_image("certificate") is True
     assert function.built == 2 * [{"nonce": 7, "chainId": 8995, "from": registry.acct.address,
-                                   "gasPrice": 2_000_000, "gas": 9_000_000}]
+                                   "gasPrice": 2_000_000, "gas": GAS_LIMIT}]
     assert "get_block" not in w3.eth.calls
 
 
@@ -236,7 +237,7 @@ def test_the_amoy_copys_transactions_are_type_2_within_amoys_ceiling(monkeypatch
     registry = _image_registry(monkeypatch, tmp_path, AMOY, _Web3(gwei(425)))
     assert registry.image_registry_address == "0xa2EE2a9118d0011AF05a6196c862D37d8c29F8eC"
     assert registry._transaction_options(GAS_LIMIT) == {
-        "nonce": 7, "chainId": 80002, "from": registry.acct.address,
+        "nonce": 7, "chainId": 80002, "from": registry.acct.address, "gas": GAS_LIMIT,
         "type": 2, "maxFeePerGas": 499_500_000_000, "maxPriorityFeePerGas": gwei(32)}
     refused = _image_registry(monkeypatch, tmp_path, AMOY, _Web3(gwei(426)))
     with pytest.raises(Exception) as refusal:

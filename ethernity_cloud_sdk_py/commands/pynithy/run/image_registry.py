@@ -15,10 +15,26 @@ from pathlib import Path
 from ethernity_cloud_sdk_py.commands import fees
 from ethernity_cloud_sdk_py.commands.config import Config, config
 from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
-from ethernity_cloud_sdk_py.commands.spinner import Spinner
 
 config = Config(Path(".config.json").resolve())
 config.load()
+
+# The gas limit of an image registry transaction is the node's gas estimate
+# times GAS_HEADROOM_NUMERATOR / GAS_HEADROOM_DENOMINATOR (plus 30%), the rule
+# of @ethernity-cloud/sdk-js's registry writes (nodenithy/run/image_registry.js
+# write) and of the SessionRegistry's transactions (session_registry._send): a
+# registry write's gas depends on the registry's state, which other publishers
+# change between the estimate and the block.
+GAS_HEADROOM_NUMERATOR = 13
+GAS_HEADROOM_DENOMINATOR = 10
+
+
+class RegistryRefusal(Exception):
+    """An image registry transaction that is not signed or sent: its
+    simulation reverts, or the node gives no gas estimate for it, which is a
+    call that would revert. str() names the transaction and the node's
+    reason."""
+
 
 class ImageRegistry:
     def __init__(self):
@@ -183,52 +199,6 @@ class ImageRegistry:
         with open(file_path, "r") as f:
             return json.load(f)
 
-    def add_trusted_zone_cert(
-        self,
-        cert_content,
-        ipfs_hash,
-        image_name,
-        docker_compose_hash,
-        enclave_name_trustedzone,
-        fee,
-    ):
-        print("Adding trusted zone cert to image registry")
-        try:
-            nonce = self.provider.eth.get_transaction_count(self.acct.address)
-            gas_price = GAS_PRICE if GAS_PRICE != 1 else self.provider.to_wei(1, "mwei")
-            txn = self.image_registry_contract.functions.addTrustedZoneImage(
-                ipfs_hash,
-                cert_content,
-                "v3",
-                image_name,
-                docker_compose_hash,
-                enclave_name_trustedzone,
-                int(fee),
-            ).build_transaction(
-                {
-                    "nonce": nonce,
-                    "gas": GAS,
-                    "gasPrice": gas_price,
-                    "chainId": CHAIN_ID,
-                    "from": self.acct.address,
-                }
-            )
-
-            signed_txn = self.provider.eth.account.sign_transaction(
-                txn, private_key=PRIVATE_KEY
-            )
-            tx_hash = self.provider.eth.send_raw_transaction(signed_txn.raw_transaction)
-            print(f"Transaction sent: {tx_hash.hex()}")
-
-            receipt = self.provider.eth.wait_for_transaction_receipt(tx_hash)
-            if receipt.status == 1:
-                print("Adding trusted zone cert transaction was successful!")
-            else:
-                print("Adding trusted zone cert transaction was UNSUCCESSFUL!")
-                exit(1)
-        except Exception as e:
-            print(f"An error occurred while sending transaction: {e}")
-
     def check_fee_per_gas(self):
         """On an EIP-1559 network, whether a transaction would be built at the
         latest block's base fee: fees.eip1559_fee_fields raises FeeCeilingError
@@ -239,67 +209,39 @@ class ImageRegistry:
         fees.eip1559_fee_fields(self.provider, self.blockchain_config)
         return True
 
+    def _gas_limit(self, function, label):
+        """The gas limit of `function` (a contract function) sent from the
+        publishing wallet: the node's gas estimate plus 30%
+        (GAS_HEADROOM_NUMERATOR / GAS_HEADROOM_DENOMINATOR). An estimate the
+        node does not give is a call that would revert: RegistryRefusal is
+        raised with the node's reason, before anything is signed or sent."""
+        try:
+            estimate = function.estimate_gas({"from": self.acct.address})
+        except Exception as e:
+            raise RegistryRefusal(f"{label}: no gas estimate, the transaction would revert ({e})")
+        return estimate * GAS_HEADROOM_NUMERATOR // GAS_HEADROOM_DENOMINATOR
+
     def _transaction_options(self, gas_limit):
         """The options of a transaction from the publishing wallet: its pending
-        nonce and the network's fee model, with `gas_limit` named where fees are
-        not quoted. On an EIP-1559 network the fee fields are those of
-        fees.eip1559_fee_fields, which raises FeeCeilingError above the ceiling
-        of the fee per gas."""
+        nonce, `gas_limit` as its gas and the network's fee model. On an
+        EIP-1559 network the fee fields are those of fees.eip1559_fee_fields,
+        which raises FeeCeilingError above the ceiling of the fee per gas; a
+        network of legacy transactions takes its gas price."""
         nonce = self.provider.eth.get_transaction_count(
             self.acct.address, "pending"
         )
-        if self.blockchain_config.is_eip1559:
-            return {
-                "nonce": nonce,
-                "chainId": self.blockchain_config.chain_id,
-                "from": self.acct.address,
-                **fees.eip1559_fee_fields(self.provider, self.blockchain_config),
-            }
-        return {
+        options = {
             "nonce": nonce,
             "chainId": self.blockchain_config.chain_id,
             "from": self.acct.address,
-            "gasPrice": self.provider.to_wei(self.blockchain_config.gas_price, 'gwei'),
             "gas": gas_limit,
         }
-
-    def build_transaction_add_image(
-        self,
-        cert_content,
-        ipfs_hash,
-        image_name,
-        version,
-        docker_compose_hash,
-        enclave_name_securelock,
-        fee,
-    ):
-        if self.blockchain_config.network == "bloxberg":
-            gasLimit = 9000000
+        if self.blockchain_config.is_eip1559:
+            options.update(fees.eip1559_fee_fields(self.provider, self.blockchain_config))
         else:
-            gasLimit = 1200000
+            options["gasPrice"] = self.provider.to_wei(self.blockchain_config.gas_price, 'gwei')
+        return options
 
-        try:
-            transaction_options = self._transaction_options(gasLimit)
-
-            txn = self.image_registry_contract.functions.addImage(
-            ipfs_hash,
-            cert_content,
-            version,
-            image_name,
-            docker_compose_hash,
-            enclave_name_securelock,
-            int(fee),
-            ).build_transaction(transaction_options)
-
-            signed_txn = self.provider.eth.account.sign_transaction(
-                txn, private_key=self.private_key
-            )
-            
-            return signed_txn
-        except Exception as e:
-            print (f"\tFailed to prepare and sign transaction: {e}")
-            return False
-        
     def process_transaction(self, txn):
         attempts = 0
         while True:
@@ -400,7 +342,6 @@ class ImageRegistry:
 
 
     def register_securelock_image(self, public_key):
-        spinner = Spinner()
         config.load()
         ipfs_hash = config.read("IPFS_HASH")
         ipfs_docker_compose_hash = config.read("IPFS_DOCKER_COMPOSE_HASH")
@@ -446,33 +387,32 @@ class ImageRegistry:
                 try:
                     time.sleep(5)
                     # A fee per gas above its ceiling ends the registration
-                    # with the refusal as its error. It is checked here, ahead
-                    # of build_transaction_add_image, which returns False for
-                    # any failure and is tried again.
+                    # with the refusal as its error, before the transaction
+                    # is simulated or estimated.
                     if self.blockchain_config.is_eip1559:
                         self.check_fee_per_gas()
-                    txn = spinner.spin_till_done(
-                        f"Building transaction for securelock registration (version '{version_key}')",
-                        self.build_transaction_add_image,
-                        public_key,
-                        ipfs_hash,
-                        self.enclave_name_securelock,
-                        version_key,
-                        ipfs_docker_compose_hash,
-                        self.securelock_session,
-                        fee,
-                    )
-                    if txn == False:
-                        if attempt >= max_retries:
-                            raise Exception("the addImage transaction could not be built")
-                        continue
-
-                    # Called directly: a transaction that reverts must raise
-                    # here, and the spinner returns None for any exception.
-                    print(f"\t   Processing transaction 0x{txn.hash.hex()}")
-                    last_result = self.process_transaction(txn)
+                    last_result = self._send(
+                        self.image_registry_contract.functions.addImage(
+                            ipfs_hash,
+                            public_key,
+                            version_key,
+                            self.enclave_name_securelock,
+                            ipfs_docker_compose_hash,
+                            self.securelock_session,
+                            int(fee),
+                        ),
+                        f"Registering {self.enclave_name_securelock} {version_key} as {ipfs_hash}")
                     break  # this channel registered successfully
                 except fees.FeeCeilingError:
+                    raise
+                except RegistryRefusal as e:
+                    # A refusal ends the registration with its reason: the
+                    # same call is refused again. The registry refuses a hash
+                    # it holds under the channel already with "Image hash is
+                    # already in registry".
+                    if "already in registry" in str(e).lower():
+                        print(f"\t✔  securelock already registered under version '{version_key}' (skipping)")
+                        break
                     raise
                 except Exception as e:
                     if "already in registry" in str(e).lower():
@@ -511,17 +451,19 @@ class ImageRegistry:
         except ContractLogicError:
             return None
 
-    def _send(self, txn_builder, gas_limit, label):
-        """Sign and send a transaction built by `txn_builder` from the
-        publishing wallet, waiting for its receipt; a transaction that
-        reverts raises. The call is simulated first: a transaction sent with a
-        fixed gas limit and reverted reports no reason, the simulation reports
-        the registry's."""
+    def _send(self, function, label):
+        """Sign and send `function` (a contract function) from the publishing
+        wallet with its gas estimate plus 30% (_gas_limit), waiting for its
+        receipt; a transaction that reverts raises. The call is simulated
+        first, which reports the registry's reason for a refusal. A
+        simulation that reverts or an estimate the node does not give raises
+        RegistryRefusal, with nothing signed or sent."""
         try:
-            txn_builder.call({"from": self.acct.address})
+            function.call({"from": self.acct.address})
         except ContractLogicError as e:
-            raise Exception(f"{label}: the image registry refuses it ({e})")
-        txn = txn_builder.build_transaction(self._transaction_options(gas_limit))
+            raise RegistryRefusal(f"{label}: the image registry refuses it ({e})")
+        gas_limit = self._gas_limit(function, label)
+        txn = function.build_transaction(self._transaction_options(gas_limit))
         signed = self.provider.eth.account.sign_transaction(txn, private_key=self.private_key)
         print(f"\t   {label}: transaction 0x{signed.hash.hex()}")
         return self.process_transaction(signed)
@@ -558,12 +500,10 @@ class ImageRegistry:
             raise Exception(f"the image name {self.enclave_name_securelock} belongs to {name_owner}; "
                             f"publish under another PROJECT_NAME")
         fee = int(config.read("DEVELOPER_FEE") or 0)
-        gas_limit = 9000000 if self.blockchain_config.network == "bloxberg" else 1200000
         self._send(
             self.image_registry_contract.functions.registerImage(
                 ipfs_hash, self.securelock_version, self.enclave_name_securelock,
                 docker_compose_hash, session, fee, ipfs_peer or ""),
-            gas_limit,
             f"Registering {self.enclave_name_securelock} {self.securelock_version} as {ipfs_hash}")
         reward_address = config.read("REWARD_ADDRESS")
         if reward_address:
@@ -577,9 +517,9 @@ class ImageRegistry:
         The RPC endpoint balances requests over nodes that can lag the chain
         by several blocks, and a read can fail outright, so an image this
         publish registered minutes earlier can read as missing, or be refused
-        as "Image not found" by the simulation: both are tried again every 15
-        seconds for `wait_secs` before the image is called missing."""
-        gas_limit = 9000000 if self.blockchain_config.network == "bloxberg" else 1200000
+        as "Image not found" by the simulation or the gas estimate: both are
+        tried again every 15 seconds for `wait_secs` before the image is
+        called missing."""
         deadline = time.time() + wait_secs
         while True:
             details = self.get_image_details(ipfs_hash)
@@ -592,7 +532,6 @@ class ImageRegistry:
                 try:
                     self._send(
                         self.image_registry_contract.functions.setImageCert(ipfs_hash, cert),
-                        gas_limit,
                         f"Registering the certificate of {ipfs_hash}")
                     return True
                 except Exception as e:
@@ -616,5 +555,4 @@ class ImageRegistry:
             return
         self._send(
             self.image_registry_contract.functions.changeImageRewardAddress(ipfs_hash, reward_address),
-            200000,
             f"Setting the reward address to {reward_address}")
