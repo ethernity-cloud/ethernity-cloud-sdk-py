@@ -1222,11 +1222,13 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
         # IPFS_HASH / IPFS_DOCKER_COMPOSE_HASH point at THIS build (added
         # above, before the extraction). The remote extraction service fetches
         # the image by them, from the publish's IPFS node or the bootnode.
-        # The service takes strings; VERSION is stored as a number.
+        # The service takes strings; VERSION is stored as a number. It is sent
+        # the network's extraction_network: an -unsafe variant is named as the
+        # network whose image registry it publishes to.
         ENCLAVE_PUBLIC_KEY = public_key_service.main(
             enclave_name=BLOCKCHAIN_CONFIG.securelock_name(config.read("PROJECT_NAME")),
             protocol_version="v3",
-            network=config.read("BLOCKCHAIN_NETWORK"),
+            network=BLOCKCHAIN_CONFIG.extraction_network,
             template_version=str(config.read("VERSION")),
             ipfs_hash=IPFS_HASH,
             docker_composer_hash=IPFS_DOCKER_COMPOSE_HASH,

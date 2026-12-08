@@ -62,7 +62,7 @@ def test_only_the_unsafe_members_are_unsafe():
         assert member.is_unsafe == member.name.endswith("_UNSAFE"), member.name
     assert {m.name for m in BlockchainNetworks if m.is_unsafe} == {
         "BLOXBERG_TESTNET_UNSAFE", "LITVM_LITEFORGE_UNSAFE", "ETHEREUM_SEPOLIA_UNSAFE",
-        "POLYGON_AMOY_UNSAFE"}
+        "POLYGON_AMOY_UNSAFE", "BLOXBERG_TESTNET_POX10_UNSAFE", "POLYGON_AMOY_POX10_UNSAFE"}
 
 
 def test_an_unsafe_network_names_the_cas_attested_one_beside_it():

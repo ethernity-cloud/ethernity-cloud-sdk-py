@@ -248,7 +248,17 @@ with the registry's trustedzone session, the image registry's transaction
 options (bloxberg's gas price; type 2 within Amoy's ceiling), the ESR gate
 of `ecld-build`, `ecld-init` taking either network by member name, word or
 display name, and `ecld-run` building the runner's network with `--ipfs`,
-refusing the payload intake and `--unsafe`.
+refusing the payload intake, and running the network's unsafe network with
+`--unsafe`. `test_pox10_unsafe_networks.py` covers those unsafe networks,
+`BLOXBERG_TESTNET_POX10_UNSAFE` and `POLYGON_AMOY_POX10_UNSAFE`: the chain,
+contracts and fees of their PoX 1.0 network, the type `testnet` and no CAS,
+the tags (`<member name in lower case>`), the securelock name
+`<project>-unsafe`, the session name `build.update_dockerfile` writes, the
+ESR gate, `ecld-init`'s notice, composes without a CAS, a session or a LAS,
+the `addImage` registration on the V1 registry, the name sent to the
+certificate extraction service (`extraction_network`, the PoX 1.0 network's),
+and `ecld-run` on the runner's -unsafe type. The runner's entries are read
+from ethernity-cloud-runner-py 1.10.0 or later.
 
 ## The fee per gas and its ceiling
 

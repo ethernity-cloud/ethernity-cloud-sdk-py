@@ -79,6 +79,8 @@ The sdk has been tested on the following operating systems:
       "The testnets and their unsafe networks").
     - Testnet PoX 1.0 - a copy of the mainnet's PoX 1.0 contracts on the
       same chain (see "The testnet PoX 1.0 networks").
+    - Testnet PoX 1.0 unsafe (no CAS) - the unsafe network beside it (see
+      "The testnet PoX 1.0 networks").
     - Mainnet - to be provided during the following updates
 - LitVM:
     - LiteForge - CAS-attested the same way, by LitVM's own ethernity-cas
@@ -89,6 +91,8 @@ The sdk has been tested on the following operating systems:
     - Amoy Testnet - to be provided during the following updates
     - Amoy PoX 1.0 - a copy of Polygon mainnet's PoX 1.0 contracts on Amoy
       (see "The testnet PoX 1.0 networks").
+    - Amoy PoX 1.0 unsafe (no CAS) - the unsafe network beside it (see "The
+      testnet PoX 1.0 networks").
     - Mainnet - to be provided during the following updates
 
 ### Scripts
@@ -390,8 +394,8 @@ The sdk has been tested on the following operating systems:
   trustedzone, and registers the image with its certificate (`addImage`); a
   publish that runs its own IPFS node pins the image on the public IPFS API
   first, which takes `IPFS_TOKEN` (see "How the image reaches the network").
-  Neither network has a SessionRegistry, a ValidatorRegistry or an unsafe
-  network. The bootnode's payload intake does not serve them: `ecld-run`
+  Neither network has a SessionRegistry or a ValidatorRegistry. The
+  bootnode's payload intake does not serve them: `ecld-run`
   takes `--ipfs <url>` (with `--ipfs-token` for an API that requires one),
   and `src/ethernity_task.py` calls `runner.set_storage_ipfs(url, token)` in
   place of `runner.set_public_intake()`. The token of
@@ -404,6 +408,34 @@ The sdk has been tested on the following operating systems:
   runner refuses the request before any transaction, with the amount of
   tECLD a transfer has to bring. runner-py 1.9.0 applies the same rule on
   `POLYGON_AMOY` and `POLYGON_AMOY_UNSAFE`, whose token is the same tECLD.
+
+  Each has an unsafe network beside it, for hardware SGX platforms the CAS
+  cannot attest: `Bloxberg Testnet PoX 1.0 unsafe (no CAS)`
+  (`BLOXBERG_TESTNET_POX10_UNSAFE`) and `Polygon Amoy PoX 1.0 unsafe (no
+  CAS)` (`POLYGON_AMOY_POX10_UNSAFE`), with the PoX, token, image registry,
+  RPC, fees and ESR of the table, as the unsafe networks of the other
+  testnets are (see "The testnets and their unsafe networks").
+
+  | | `BLOXBERG_TESTNET_POX10_UNSAFE` | `POLYGON_AMOY_POX10_UNSAFE` |
+  |---|---|---|
+  | Trustedzone, and its SDK registry tag | `etny-pynithy-testnet-pox10-unsafe`, `bloxberg_testnet_pox10_unsafe` | `ecld-pynithy-amoy-pox10-unsafe`, `polygon_amoy_pox10_unsafe` |
+  | Securelock | `<project>-unsafe`, session `<project>_SECURELOCK_V3_bloxberg_testnet_pox10_unsafe_<version>` | `<project>-unsafe`, session `<project>_SECURELOCK_V3_polygon_amoy_pox10_unsafe_<version>` |
+  | Name at the extraction service | `BLOXBERG_TESTNET_POX10` | `POLYGON_AMOY_POX10` |
+  | Runner network | `("BLOXBERG", "TESTNET_POX10_UNSAFE")` | `("POLYGON", "AMOY_POX10_UNSAFE")` |
+
+  `ecld-build` signs the securelock debug, with the network type `testnet`:
+  it signs its own certificate from its measurement. `ecld-publish` registers
+  no session anywhere and contacts no CAS; the composes carry no CAS address,
+  no session and no LAS. The image is registered as `<project>-unsafe` with
+  its certificate (`addImage`) on the V1 registry of the table, with the same
+  public API pins and `IPFS_TOKEN` as on the PoX 1.0 network. Without an SGX
+  host the publish asks publickey.ethernity.cloud for the certificate and
+  names the network as the PoX 1.0 network, whose image registry it publishes
+  to (the -unsafe variant of any network is named so, `extraction_network`).
+  `ecld-run --unsafe` on a PoX 1.0 network runs its unsafe network, which
+  needs ethernity-cloud-runner-py 1.10.0 or later. The voter of the PoX 1.0
+  testnet networks checks a result's format alone, so it judges an order run
+  by an -unsafe trustedzone as any other order of the network.
 
 - **Inspect (read-only)**: To read enclave and on-chain diagnostics — network,
   trustedzone/securelock registration, and ESR state — without spending gas, run:
