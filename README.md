@@ -233,6 +233,11 @@ The sdk has been tested on the following operating systems:
   way, with the variable and the value named; an empty one leaves the
   network's default. A network that sends legacy transactions (bloxberg)
   pays its fixed gas price and does not read the variable.
+
+  The gas limit: each image registry transaction of the publish carries the
+  node's gas estimate for it plus 30%, on every network. A transaction the
+  node gives no estimate for would revert, and the publish stops with the
+  node's reason before it signs or sends it.
   `ecld-run` and the dApp's `src/ethernity_task.py` send through the runner
   (ethernity-cloud-runner-py), which bounds the fee of its own transactions:
   500 gwei on Polygon mainnet and on Amoy by default, and the same variable
