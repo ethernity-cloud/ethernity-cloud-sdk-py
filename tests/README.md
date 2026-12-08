@@ -130,7 +130,11 @@ y satisfy the curve equation modulo p, so the range check refuses them.
 the command runner replaced: `SECURELOCK_IMAGE_DIGEST` is the local
 registry's RepoDigest of the pushed securelock and `MRENCLAVE_SECURELOCK_SIGNED`
 the image's `/signed_mrenclave.txt`, and a build that can read neither
-fails. `test_local_registry.py` runs `LocalRegistry` over a recorded
+fails. `test_build_las.py` runs `build.push_las_image` with the command
+runner replaced: on every -unsafe network it runs no command, so the tree
+carries no LAS, and on every other network (the CAS networks among them) it
+pulls the SCONE 6.0.7 LAS, tags it `localhost:5000/etny-las` and pushes it;
+`build.main` pushes the LAS through it alone. `test_local_registry.py` runs `LocalRegistry` over a recorded
 `subprocess.run`: the `ecld-registry-<project>` container over the tree,
 mounted read-only and published on the loopback interface at a port free
 there (`local_kubo.free_port`; the daemon under Docker Desktop does not reach
