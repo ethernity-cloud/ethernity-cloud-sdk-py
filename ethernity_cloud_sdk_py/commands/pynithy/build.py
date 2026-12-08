@@ -304,6 +304,39 @@ def record_securelock_image():
     return True
 
 
+# The SCONE 6.0.7 LAS the composes of every network but an -unsafe one run
+# beside the enclaves.
+LAS_IMAGE = ("registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/"
+             "sconecuratedimages/las:scone6.0.7")
+
+
+def push_las_image(network):
+    """Push the LAS to the local registry as localhost:5000/etny-las, into the
+    image tree ecld-publish uploads, on `network` (a BlockchainNetworks
+    member) unless it is an -unsafe variant: an -unsafe network's compose
+    runs no LAS (pynithy/publish.py generate_compose_data), so its tree
+    carries none. Returns whether the LAS was pushed."""
+    if network.is_unsafe:
+        print()
+        print(f"❯❯ No las image: {network.display_name} runs no LAS")
+        print()
+        return False
+
+    print()
+    print(f"❯❯ Building las image")
+    print()
+
+    run_command(f"docker pull {LAS_IMAGE}")
+    run_command(f"docker tag {LAS_IMAGE} localhost:5000/etny-las")
+
+    print()
+    print(f"❯❯ Pushing las image to local registry")
+    print()
+
+    run_command("docker push localhost:5000/etny-las")
+    return True
+
+
 def build_and_push_services(build_dir: str):
     """
     Scan build_dir/svc, build each service via its Dockerfile,
@@ -647,23 +680,7 @@ def main():
     # run_command("docker tag etny-validator localhost:5000/etny-validator")
     # run_command("docker push localhost:5000/etny-validator")
 
-    # Build etny-las
-    print()
-    print(f"\u276f\u276f Building las image")
-    print()
-
-    run_command(
-        "docker pull registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/las:scone6.0.7"
-    )
-    run_command(
-        "docker tag registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/las:scone6.0.7 localhost:5000/etny-las"
-    )
-
-    print()
-    print(f"\u276f\u276f Pushing las image to local registry")
-    print()
-
-    run_command("docker push localhost:5000/etny-las")
+    push_las_image(BLOCKCHAIN_CONFIG)
 
 
     print()
