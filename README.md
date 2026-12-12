@@ -381,6 +381,15 @@ To use the SDK:
 def hello(msg='World'):
     return "Hello "+msg
 ```
+- a folder `src/serverless/svc` of services of the project's own is neither
+  built nor published: `ecld-build` builds and pushes no image of it, and the
+  compose `ecld-publish` publishes holds the services `las`,
+  `etny-securelock` and `etny-trustedzone` (an unsafe network's no `las`) and
+  no other, the same file as for the project without the folder. A node runs
+  the services of an order and no other. Each command prints a notice once
+  for the folder and goes on; its files are copied into the securelock image
+  with the rest of `src/serverless`.
+
 From your py application, using the ethernity cloud runner library, you will be calling the function as seen in the below example, where we pass `hello("World")` to be executed on the backend which will run in the Blockchain:
 ```py
 import os
