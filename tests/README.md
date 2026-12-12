@@ -124,6 +124,25 @@ refused with `ECIES public point rejected: not on secp384r1` before any
 multiplication. x equal to p (with y the square root of b) and the negative
 y satisfy the curve equation modulo p, so the range check refuses them.
 
+## The securelock's bucket .env
+
+`test_securelock_env.py` runs the template's main block, rendered for a
+mainnet network without a ValidatorRegistry, to its exit over a store that
+holds the `.env` of a case, with web3 contracts that record each call and
+answer none: the files the node agent's releases write for an order (a
+runner's challenge of each padding, with and without `ETNY_PROBE_FIRST`, the
+order ids 0 and 2^64 - 1, a release before 3f7af23) start the order, whose
+chain reads carry the file's order id as an int; the integration test's and
+the probe's files are read without a refusal; the certificate harvest's file
+of etny-nodenithy and every file that breaks a clause of `read_env_file`
+(a line between the challenge's and the order id's, the order id on two
+lines or with white space round its key, an order id outside 1 to 20
+decimal digits, a file above 131072 bytes or not UTF-8, a value of the
+environment outside the form) end the start with the rule's line, exit code
+0, nothing read from the chain or stored. `load_node_env` and
+`read_env_file` are also run alone, and over `src/swift_stream_service.py`
+streaming the object in two chunks.
+
 ## The build's image at the publish
 
 `test_build_records_securelock.py` runs `build.record_securelock_image` with
