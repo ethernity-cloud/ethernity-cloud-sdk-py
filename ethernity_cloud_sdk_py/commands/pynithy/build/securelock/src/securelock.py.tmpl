@@ -183,26 +183,165 @@ class EtnySecureLock:
     # Everything else the securelock trusts is a per-network build constant
     # (chain id, PoX contract, Image Registry, Web3 provider, ValidatorRegistry,
     # bucket) set in __set_initializers, or a variable the CAS injects into the
-    # enclave process environment (ECAS_*, SCONE_*). Any key outside this set,
-    # and any key already present in the environment, is ignored.
+    # enclave process environment (ECAS_*, SCONE_*). The securelock reads the
+    # .env of its network's bucket, an order's, into which the node agent
+    # writes the order id (mvp-pox-node utils.order_env). read_env_file takes
+    # it from that file and takes no other key; a value the environment holds
+    # for it is kept (load_node_env).
     NODE_ENV_ALLOWLIST = frozenset({
         'ETNY_ORDER_ID',
     })
+    # The keys the writers of a bucket .env write: the node agent
+    # (utils.order_env, utils.integration_env; ETNY_NGROK_AUTHTOKEN in the
+    # releases before mvp-pox-node 3f7af23), the probe of the agent's
+    # feature/matching (probe_run.probe_env) and the certificate harvest of
+    # etny-nodenithy's .gitlab/run.sh (ETNY_MODE, VERSION). load_node_env logs
+    # the key of a line it does not take by name where it is one of these, and
+    # counts the others.
+    WRITTEN_ENV_KEYS = frozenset({
+        'ETNY_CHAIN_ID',
+        'ETNY_SMART_CONTRACT_ADDRESS',
+        'ETNY_WEB3_PROVIDER',
+        'ETNY_CLIENT_CHALLENGE',
+        'ETNY_ORDER_ID',
+        'ETNY_NODE_ADDRESS',
+        'ETNY_PROBE_FIRST',
+        'ETNY_NGROK_AUTHTOKEN',
+        'ETNY_RUN_INTEGRATION_TEST',
+        'ETNY_STORAGE_FREE_BYTES',
+        'ETNY_EPC_MIB',
+        'ETNY_MODE',
+        'VERSION',
+    })
+    # An order id of a .env: 1 to 20 decimal digits.
+    ORDER_ID_FORM = re.compile(r'[0-9]{1,20}')
+    # The most bytes of a .env. The longest .env the node agent writes is an
+    # order's: the line of a challenge of 65,536 bytes (65,559 bytes with its
+    # key, '=' and LF), the lines of the PoX address (71), the order id (at
+    # most 93), the node wallet (61) and the probe flag (19), and the lines of
+    # the chain id and the Web3 provider (35 bytes besides the chain id's
+    # digits and the provider's URL): 65,838 bytes and those two values, for
+    # which the bound leaves 65,234 bytes.
+    ENV_FILE_MAX_BYTES = 131072
+    # The white space read_env_file looks for at the ends of a key: the
+    # characters str.isspace() holds, and U+FEFF, which String.prototype.trim
+    # of JavaScript also removes.
+    ENV_KEY_SPACE = ''.join(map(chr, (
+        0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85,
+        0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a,
+        0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff)))
 
     @staticmethod
-    def read_env_str(env_str: str):
-        with io.StringIO(env_str) as f:
-            for line in f:
-                if '=' not in line:
-                    continue
-                key, value = line.split('=', 1)
-                key = key.strip()
-                if key not in EtnySecureLock.NODE_ENV_ALLOWLIST:
-                    logging.info(f"Ignoring non-allowlisted .env key from the node bucket: {key}")
-                    continue
-                if key in os.environ:
-                    continue
-                os.environ[key] = re.sub(r'\n', '', value.strip())
+    def env_value_refusal(key: str, value: str):
+        """
+        The rule a value of the admitted key `key` breaks, or None where
+        `value` is in its form: ETNY_ORDER_ID ORDER_ID_FORM, which admits no
+        NUL.
+        """
+        if key == 'ETNY_ORDER_ID' and not EtnySecureLock.ORDER_ID_FORM.fullmatch(value):
+            return "ETNY_ORDER_ID is not 1 to 20 decimal digits"
+        return None
+
+    @staticmethod
+    def read_env_file(content: bytes):
+        """
+        The values of the network bucket's .env, an order's, given as its
+        bytes: (taken, ignored), taken a dict of the keys of
+        NODE_ENV_ALLOWLIST and their values, ignored the keys of the other
+        lines in the file's order.
+
+        The file is at most ENV_FILE_MAX_BYTES bytes of UTF-8. Its text is
+        split into lines at LF alone, the text after the last LF a line where
+        it is not empty; a CR right before an LF is dropped with it. A line
+        is KEY=VALUE: the key is the text before its first '=' and the value
+        the rest of the line, both as they stand. A line without '=', an
+        empty line among them, gives nothing.
+
+        Raises ValueError('.env refused: <rule>'), the rule naming no byte of
+        the file, by the first of these that holds: the file is longer than
+        ENV_FILE_MAX_BYTES; it is not UTF-8; a key is an admitted key with
+        characters of ENV_KEY_SPACE at its ends; an admitted key stands on
+        two or more lines; the line after a line of ETNY_CLIENT_CHALLENGE is
+        not the line of ETNY_ORDER_ID, or there is none; a taken value is
+        outside its form (env_value_refusal, the keys in sorted order).
+
+        Args:
+            content (bytes): The bytes of the .env.
+        """
+        if len(content) > EtnySecureLock.ENV_FILE_MAX_BYTES:
+            raise ValueError(".env refused: the .env is longer than 131072 bytes")
+        try:
+            text = content.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError(".env refused: the .env is not UTF-8") from None
+        pieces = text.split('\n')
+        last = pieces.pop()
+        lines = []
+        for piece, ended in [(piece, True) for piece in pieces] + ([(last, False)] if last else []):
+            key, equals, value = piece.partition('=')
+            if not equals:
+                lines.append(None)
+                continue
+            if ended and value.endswith('\r'):
+                value = value[:-1]
+            lines.append((key, value))
+        keyed = [line for line in lines if line is not None]
+        keys = [key for key, _ in keyed]
+        for key in keys:
+            bare = key.strip(EtnySecureLock.ENV_KEY_SPACE)
+            if bare != key and bare in EtnySecureLock.NODE_ENV_ALLOWLIST:
+                raise ValueError(f".env refused: a key is {bare} with white space at its ends")
+        for key in sorted(EtnySecureLock.NODE_ENV_ALLOWLIST):
+            if keys.count(key) > 1:
+                raise ValueError(f".env refused: {key} stands on more than one line")
+        for i, line in enumerate(lines):
+            if line is not None and line[0] == 'ETNY_CLIENT_CHALLENGE':
+                after = lines[i + 1] if i + 1 < len(lines) else None
+                if after is None or after[0] != 'ETNY_ORDER_ID':
+                    raise ValueError(".env refused: the line after ETNY_CLIENT_CHALLENGE's is not ETNY_ORDER_ID's")
+        taken = {key: value for key, value in keyed if key in EtnySecureLock.NODE_ENV_ALLOWLIST}
+        for key in sorted(taken):
+            rule = EtnySecureLock.env_value_refusal(key, taken[key])
+            if rule is not None:
+                raise ValueError(f".env refused: {rule}")
+        return taken, [key for key in keys if key not in EtnySecureLock.NODE_ENV_ALLOWLIST]
+
+    @staticmethod
+    def load_node_env(content: bytes):
+        """
+        Takes into the environment the values of the network bucket's .env,
+        given as the bytes the store holds (read_env_file). A taken key that
+        the environment holds keeps the environment's value. Logs the key of
+        each line not taken (a key of WRITTEN_ENV_KEYS by name, the others
+        counted).
+
+        Raises, before the environment is changed, ValueError('.env refused:
+        <rule>') when read_env_file refuses the file, and
+        ValueError('process environment refused: <rule>') when a value the
+        environment holds for a key of NODE_ENV_ALLOWLIST is outside its form
+        (env_value_refusal, the keys in sorted order). A rule names no value.
+
+        Args:
+            content (bytes): The bytes of the .env.
+        """
+        taken, ignored = EtnySecureLock.read_env_file(content)
+        for key in sorted(EtnySecureLock.NODE_ENV_ALLOWLIST):
+            if key in os.environ:
+                rule = EtnySecureLock.env_value_refusal(key, os.environ[key])
+                if rule is not None:
+                    raise ValueError(f"process environment refused: {rule}")
+        others = 0
+        for key in ignored:
+            if key in EtnySecureLock.WRITTEN_ENV_KEYS:
+                logging.info(f"Ignoring non-allowlisted .env key from the node bucket: {key}")
+            else:
+                others += 1
+        if others:
+            logging.info(f"Ignoring {others} .env lines whose key no writer writes")
+        for key, value in taken.items():
+            if key not in os.environ:
+                os.environ[key] = value
+
     def load_order_metadata(self, max_retries: int = 5):
         """The order and its DO request from the PoX contract, in up to
         max_retries attempts; the last failure is the task's SYSTEM_ERROR."""
@@ -679,6 +818,8 @@ class EtnySecureLock:
         # build constants of __set_initializers and are never read from the
         # environment: the node supplies the environment, and an override would
         # let it choose the registry the trustedzone's certificate comes from.
+        # The order id is 1 to 20 decimal digits (load_node_env), read as the
+        # int of that decimal number.
         self.order_id = int(os.getenv('ETNY_ORDER_ID'))
 
     def save_result(self):
@@ -1109,17 +1250,23 @@ if __name__ == '__main__':
     # extractor captures the cert from stdout when this process exits.)
     try:
         swiftStreamClient = SwiftStreamService("etny-swift-stream:9000", "swiftstreamadmin", "swiftstreamadmin")
-        status, env_content = swiftStreamClient.get_file_content("__BUCKET_NAME__", ".env")
+        status, env_content = swiftStreamClient.get_file_content_bytes("__BUCKET_NAME__", ".env")
     except Exception as e:
         logging.info(f"SwiftStream unavailable ({e}); public key emitted, exiting (cert-harvest mode)")
         exit(0)
     if not status:
         logging.info("No .env in SwiftStream; public key emitted, exiting (cert-harvest mode)")
         exit(0)
+    # A refused .env, or a value of the environment outside its form, ends
+    # the start as a .env that cannot be read does: the one line of the rule,
+    # nothing read from the chain, signed or stored, exit code 0.
+    try:
+        EtnySecureLock.load_node_env(env_content)
+    except ValueError as refusal:
+        logging.error(str(refusal))
+        exit(0)
 
     try:
-        EtnySecureLock.read_env_str(env_content)
-
         app = EtnySecureLock(cert_pem, private_key_pem, swiftStreamClient)
 
         # The order metadata, the trustedzone's certificate and the task
