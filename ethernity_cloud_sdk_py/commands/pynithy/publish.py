@@ -21,7 +21,7 @@ from requests.packages.urllib3 import disable_warnings
 
 
 from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
-from ethernity_cloud_sdk_py.commands.pynithy import cas_resolver, session_registry
+from ethernity_cloud_sdk_py.commands.pynithy import cas_resolver, project_services, session_registry
 import ethernity_cloud_sdk_py.commands.pynithy.run.public_key_service as public_key_service
 from ethernity_cloud_sdk_py.commands.pynithy.run.image_registry import ImageRegistry
 from ethernity_cloud_sdk_py.commands.pynithy.ipfs_client import IPFSClient
@@ -289,9 +289,10 @@ def get_docker_server_info():
         return False
 def update_docker_compose_files(dest_dir: Path, local_registry_host: str) -> bool:
     """
-    1) Restore .tmpl → .yml
-    2) Replace placeholders by blind text substitution (like sed)
-    3) Merge in any services under src/serverless/svc/*/docker-compose.yml
+    Writes docker-compose.yml and docker-compose-final.yml into `dest_dir`
+    (a copy of the run directory), each holding the services las,
+    etny-securelock and etny-trustedzone (an -unsafe network's no las) and
+    no other: a project's src/serverless/svc adds none (project_services).
 
     docker-compose.yml, which the publish measures and harvests with, names
     its images at `local_registry_host` (`127.0.0.1:<port>`, the registry
@@ -305,7 +306,6 @@ def update_docker_compose_files(dest_dir: Path, local_registry_host: str) -> boo
 
     try:
         # --- prepare workspace ---
-        project_root = Path.cwd()
         run_src = Path(__file__).resolve().parent / "run"
         if dest_dir.exists():
             shutil.rmtree(dest_dir)
@@ -495,28 +495,6 @@ def update_docker_compose_files(dest_dir: Path, local_registry_host: str) -> boo
             data = generate_compose_data(is_final)
             with open(fpath, 'w', encoding="utf-8") as f:
                 yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False, allow_unicode=True)
-
-        # --- 3) merge in serverless services ---
-        svc_root = project_root / "src" / "serverless" / "svc"
-        if not svc_root.is_dir():
-            return True
-
-        final_file = dest_dir / "docker-compose-final.yml"
-        with final_file.open("r") as f:
-            main = yaml.safe_load(f) or {}
-        services = main.setdefault("services", {})
-
-        for svc_dir in svc_root.iterdir():
-            comp = svc_dir / "docker-compose.yml"
-            if not comp.is_file():
-                continue
-            with comp.open("r") as sf:
-                svc_data = yaml.safe_load(sf) or {}
-            for name, svc_def in svc_data.get("services", {}).items():
-                services[name] = svc_def
-
-        with final_file.open("w") as f:
-            yaml.safe_dump(main, f, default_flow_style=False)
 
         return True
 
@@ -948,6 +926,8 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
 
     if not spinner.spin_till_done("Serving this build's image tree", local_registry.start):
         exit(1)
+
+    project_services.svc_notice(current_dir, "ecld-publish")
 
     if not spinner.spin_till_done("Updating docker composer files", update_docker_compose_files, build_dir, local_registry.host):
         exit(1)

@@ -143,6 +143,16 @@ environment outside the form) end the start with the rule's line, exit code
 `read_env_file` are also run alone, and over `src/swift_stream_service.py`
 streaming the object in two chunks.
 
+## A project's own services
+
+`test_project_services.py`: the composes `update_docker_compose_files`
+writes for a project with `src/serverless/svc/hgecr` (a compose and a
+Dockerfile) equal byte for byte those of the same project without it, with
+the services `las`, `etny-securelock` and `etny-trustedzone`; `_publish` and
+`build.main` (the command runner and the docker steps replaced) print
+`project_services.SVC_NOTICE` once for the folder, and the build gives the
+same commands with and without it.
+
 ## The build's image at the publish
 
 `test_build_records_securelock.py` runs `build.record_securelock_image` with

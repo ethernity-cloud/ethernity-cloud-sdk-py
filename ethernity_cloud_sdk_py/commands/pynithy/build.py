@@ -7,6 +7,7 @@ from pathlib import Path
 from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
 from ethernity_cloud_sdk_py.commands.config import Config, config
 from ethernity_cloud_sdk_py.commands.spinner import Spinner
+from ethernity_cloud_sdk_py.commands.pynithy import project_services
 
 config = Config(Path(".config.json").resolve())
 config.load()
@@ -337,37 +338,6 @@ def push_las_image(network):
     return True
 
 
-def build_and_push_services(build_dir: str):
-    """
-    Scan build_dir/svc, build each service via its Dockerfile,
-    and push to the local registry at localhost:5000.
-    """
-    svc_root = os.path.join(build_dir, 'securelock', 'src', 'serverless', 'svc')
-    if not os.path.isdir(svc_root):
-        print(f"No svc directory found at {svc_root!r}")
-        return True
-
-    for svc_name in os.listdir(svc_root):
-        svc_path = os.path.join(svc_root, svc_name)
-        if not os.path.isdir(svc_path):
-            continue
-
-        image_tag = f"localhost:5000/{svc_name}:latest"
-
-        # Build the Docker image
-        subprocess.run(
-            ["docker", "build", "-t", image_tag, svc_path],
-            check=True
-        )
-
-        # Push to local registry
-        subprocess.run(
-            ["docker", "push", image_tag],
-            check=True
-        )
-
-    return True
-
 def validate_esr_config():
     """ESR fail-fast gate (RFC §5.4): never build an ESR-enabled enclave with
     an unresolved registry address — inside the sealed image it would read as
@@ -525,6 +495,8 @@ def main():
 
     spinner.spin_till_done("Copy backend files from src to build directory", copy_backend_to_build_dir, build_dir)
 
+    project_services.svc_notice(current_dir, "ecld-build")
+
     spinner.spin_till_done("Start local registry", start_local_registry)
 
     
@@ -681,13 +653,6 @@ def main():
     # run_command("docker push localhost:5000/etny-validator")
 
     push_las_image(BLOCKCHAIN_CONFIG)
-
-
-    print()
-    print(f"\u276f\u276f Building svc image(s)")
-    print()
-
-    build_and_push_services(build_dir)
 
     print()
     print(f"\u276f\u276f Cleaning up")
