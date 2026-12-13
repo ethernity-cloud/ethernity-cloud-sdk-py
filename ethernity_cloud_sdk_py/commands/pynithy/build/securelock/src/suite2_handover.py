@@ -1,0 +1,326 @@
+"""The hand-over of suite 2 at the securelock (pox-smart-contract-litvm spec
+handover.json; MATCHING-DESIGN.md D302): both enclaves proved, no signature
+carried between them.
+
+- task.securelock, from the trustedzone: an envelope ECE2 (spec
+  suite2-envelope.json) of kind 0x05, mode base, orderId the order, sealed to
+  the securelock's suite-2 key, one message. The securelock opens it with the
+  opener's tests in their order and reads its plaintext, the members
+  {"order_id":<n>,"challenge":"<the enclave challenge>","caller":"0x<40
+  lower-case hex>","handover":3} in this order with no white space. From its
+  context psk = Export("ecld-s2-handover-psk" 0x00, 48), and
+  psk_id = "ecld-s2-handover" 0x00 || SHA-256 of the bytes of task.securelock
+  as the securelock read them.
+- The ready object, to the trustedzone: an envelope ECE2 of kind 0x06, mode
+  PSK, orderId the order, sealed to the trustedzone's suite-2 key (its key
+  set in the Image Registry, keyVersion that set's) by SetupPSKS with psk and
+  psk_id, one message; its plaintext the ready object of the heartbeat
+  (spec heartbeat.json ready). From its context Kf = Export(
+  "ecld-s2-handover-forward" 0x00, 32) and Kb = Export(
+  "ecld-s2-handover-back" 0x00, 32), held in memory alone.
+- Every later object, in either direction, is an ECH2 object: "ECH2", the
+  format 0x01, the direction (0x01 the trustedzone to the securelock under
+  Kf, 0x02 the securelock to the trustedzone under Kb), the length n of the
+  name (1 to 255), the object's store name (ASCII), the counter (8 bytes,
+  the count of objects its writer sealed before it in this direction), ctLen
+  (4 bytes, the plaintext's length and 16 for each chunk) and the chunks:
+  AES-256-GCM of 1,048,576-byte chunks, the last of 1 to 1,048,576 (an empty
+  plaintext one empty chunk), each under the nonce counter (8) || the chunk's
+  number from 0 (4) and the associated data of the object's bytes 0 to 18 + n
+  and one byte, 0x01 on the last chunk and 0x00 on every other.
+
+The envelope's info is "ecld-s2-seal" 0x00, the chain id (32 bytes), the PoX
+(20) and the envelope's bytes 0 to 24: 90 bytes; its associated data its
+header, bytes 0 to 30.
+"""
+
+import hashlib
+import json
+import re
+import struct
+from typing import NamedTuple
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+import suite2_hpke
+import suite2_kem
+from suite2_key_set import KEM_MLKEM1024_P384, P384_POINT_BYTES, p384_point_valid
+
+ENVELOPE_MAGIC = b"ECE2"
+ENVELOPE_FORMAT = 0x01
+HEADER_BYTES = 31
+KIND_TASK = 0x05
+KIND_READY = 0x06
+# The mode of each of the envelope's six kinds (spec suite2-envelope.json
+# kinds): 0x01 (PSK) for the ready object, kind 0x06; 0x00 for every other.
+MODE_OF_KIND = {0x01: suite2_hpke.MODE_BASE, 0x02: suite2_hpke.MODE_BASE, 0x03: suite2_hpke.MODE_BASE,
+                0x04: suite2_hpke.MODE_BASE, KIND_TASK: suite2_hpke.MODE_BASE, KIND_READY: suite2_hpke.MODE_PSK}
+# The opener's tests in their order (spec suite2-envelope.json opener.tests)
+# that an envelope of kind 0x05 or 0x06, one message, can fail.
+OPENER_TESTS = ("form", "suite", "kind", "orderId", "lengths", "point", "aead")
+
+SEAL_LABEL = b"ecld-s2-seal\x00"
+HANDOVER_LABEL = b"ecld-s2-handover\x00"
+PSK_LABEL = b"ecld-s2-handover-psk\x00"
+FORWARD_LABEL = b"ecld-s2-handover-forward\x00"
+BACK_LABEL = b"ecld-s2-handover-back\x00"
+PSK_BYTES = 48
+DIRECTION_KEY_BYTES = 32
+
+OBJECT_MAGIC = b"ECH2"
+OBJECT_FORMAT = 0x01
+FORWARD = 0x01
+BACK = 0x02
+CHUNK_BYTES = 1048576
+# The ECH2 reading's tests in their order (spec handover.json objects.reading).
+OBJECT_TESTS = ("form", "direction", "name", "counter", "lengths", "aead")
+
+TASK_KEYS = ["order_id", "challenge", "caller", "handover"]
+TASK_HANDOVER = 3
+CALLER_FORM = re.compile(r"0x[0-9a-f]{40}")
+
+
+class EnvelopeRefused(ValueError):
+    """An envelope that does not open; `why` is the first test of
+    OPENER_TESTS it fails."""
+
+    def __init__(self, why):
+        super().__init__(f"the envelope does not open ({why})")
+        self.why = why
+
+
+class TaskRefused(ValueError):
+    """A task.securelock that opened and whose plaintext is not the form of
+    handover.json task.rule for this order."""
+
+
+class ObjectRefused(ValueError):
+    """An ECH2 object that does not open; `why` is the first test of
+    OBJECT_TESTS it fails."""
+
+    def __init__(self, name, why):
+        super().__init__(f"{name} does not open ({why})")
+        self.why = why
+
+
+class TaskBinding(NamedTuple):
+    """What task.securelock binds the order to: the order, the enclave
+    challenge the trustedzone drew and the task caller."""
+    order_id: int
+    challenge: str
+    caller: str
+
+
+def envelope_header(kind: int, key_version: int, order_id: int, ct_len: int) -> bytes:
+    """The 31-byte header of an envelope of `kind`, its mode the kind's."""
+    return ENVELOPE_MAGIC + struct.pack(
+        ">BHHHBBIQHI", ENVELOPE_FORMAT, KEM_MLKEM1024_P384, suite2_hpke.KDF_HKDF_SHA384,
+        suite2_hpke.AEAD_AES_256_GCM, MODE_OF_KIND[kind], kind, key_version, order_id, suite2_kem.ENC_BYTES, ct_len)
+
+
+def seal_info(chain_id: int, pox: str, header: bytes) -> bytes:
+    """The 90-byte info of an envelope of kind 0x05 or 0x06: "ecld-s2-seal"
+    0x00, the chain id (32 bytes, unsigned big-endian), the PoX's address
+    `pox` (20) and the header's bytes 0 to 24."""
+    return SEAL_LABEL + chain_id.to_bytes(32, "big") + bytes.fromhex(pox[2:]) + bytes(header[:25])
+
+
+def _keyless_refusal(envelope: bytes, kind: int, order_id: int):
+    if len(envelope) < HEADER_BYTES or envelope[:4] != ENVELOPE_MAGIC or envelope[4] != ENVELOPE_FORMAT:
+        return "form"
+    kem_id, kdf_id, aead_id = struct.unpack(">HHH", envelope[5:11])
+    if (kem_id != KEM_MLKEM1024_P384 or kdf_id != suite2_hpke.KDF_HKDF_SHA384
+            or aead_id != suite2_hpke.AEAD_AES_256_GCM or envelope[11] != MODE_OF_KIND.get(envelope[12])):
+        return "suite"
+    if envelope[12] != kind:
+        return "kind"
+    if int.from_bytes(envelope[17:25], "big") != order_id:
+        return "orderId"
+    enc_len, ct_len = struct.unpack(">HI", envelope[25:31])
+    if enc_len != suite2_kem.ENC_BYTES or len(envelope) != HEADER_BYTES + enc_len + ct_len:
+        return "lengths"
+    if not p384_point_valid(envelope[HEADER_BYTES + enc_len - P384_POINT_BYTES:HEADER_BYTES + enc_len]):
+        return "point"
+    return None
+
+
+def open_envelope(envelope: bytes, kind: int, order_id: int, private_key, chain_id: int, pox: str,
+                  psk: bytes = b"", psk_id: bytes = b"", kem=suite2_kem.KEM):
+    """(plaintext, context) of `envelope` read as an object of `kind` (0x05 or
+    0x06, one message) for `order_id`, opened under `private_key`, a key of
+    kem.key_pair, in the order of OPENER_TESTS: the tests that need no key,
+    then the decapsulation, the key schedule (mode PSK with `psk` and
+    `psk_id` for kind 0x06) and the AEAD. Raises EnvelopeRefused at the first
+    test that fails."""
+    envelope = bytes(envelope)
+    why = _keyless_refusal(envelope, kind, order_id)
+    if why is not None:
+        raise EnvelopeRefused(why)
+    header = envelope[:HEADER_BYTES]
+    enc = envelope[HEADER_BYTES:HEADER_BYTES + suite2_kem.ENC_BYTES]
+    context = suite2_hpke.key_schedule(KEM_MLKEM1024_P384, MODE_OF_KIND[kind],
+                                       kem.decapsulate(private_key, enc), seal_info(chain_id, pox, header),
+                                       psk, psk_id)
+    try:
+        plaintext = AESGCM(context.key).decrypt(context.base_nonce,
+                                                envelope[HEADER_BYTES + suite2_kem.ENC_BYTES:], header)
+    except InvalidTag:
+        raise EnvelopeRefused("aead") from None
+    return plaintext, context
+
+
+def seal_envelope(public_key: bytes, kind: int, key_version: int, order_id: int, plaintext: bytes,
+                  chain_id: int, pox: str, psk: bytes = b"", psk_id: bytes = b"", kem=suite2_kem.KEM):
+    """(envelope, context) of `plaintext` sealed as one message of `kind`
+    (0x05 or 0x06) to `public_key` at `key_version`, the encapsulation's
+    randomness kem.encapsulate's."""
+    header = envelope_header(kind, key_version, order_id, len(plaintext) + suite2_hpke.NT)
+    enc, secret = kem.encapsulate(public_key)
+    context = suite2_hpke.key_schedule(KEM_MLKEM1024_P384, MODE_OF_KIND[kind], secret,
+                                       seal_info(chain_id, pox, header), psk, psk_id)
+    return header + enc + AESGCM(context.key).encrypt(context.base_nonce, plaintext, header), context
+
+
+def read_task(plaintext: bytes, order_id: int) -> TaskBinding:
+    """The task binding of task.securelock's plaintext: UTF-8, the members
+    order_id, challenge, caller and handover in this order with no white
+    space, order_id the order `order_id`, challenge a string of at least one
+    character, caller 0x and 40 lower-case hex digits, handover 3. Raises
+    TaskRefused for any other."""
+    try:
+        text = plaintext.decode("utf-8")
+        task = json.loads(text)
+    except ValueError:
+        raise TaskRefused("task.securelock is not JSON of UTF-8 text") from None
+    if not isinstance(task, dict) or list(task) != TASK_KEYS:
+        raise TaskRefused("task.securelock does not hold order_id, challenge, caller and handover in this order")
+    if json.dumps(task, separators=(",", ":"), ensure_ascii=False) != text:
+        raise TaskRefused("task.securelock is not compact JSON")
+    if type(task["order_id"]) is not int or task["order_id"] != order_id:
+        raise TaskRefused(f"task.securelock is not of order {order_id}")
+    if not isinstance(task["challenge"], str) or not task["challenge"]:
+        raise TaskRefused("task.securelock holds no enclave challenge")
+    if not isinstance(task["caller"], str) or not CALLER_FORM.fullmatch(task["caller"]):
+        raise TaskRefused("task.securelock's caller is not 0x and 40 lower-case hex digits")
+    if type(task["handover"]) is not int or task["handover"] != TASK_HANDOVER:
+        raise TaskRefused("task.securelock is not of hand-over 3")
+    return TaskBinding(task["order_id"], task["challenge"], task["caller"])
+
+
+def open_task(envelope: bytes, order_id: int, private_key, chain_id: int, pox: str, kem=suite2_kem.KEM):
+    """(binding, psk, psk_id) of task.securelock, `envelope` its bytes as the
+    securelock read them, for the order `order_id`. Raises EnvelopeRefused
+    or TaskRefused."""
+    plaintext, context = open_envelope(envelope, KIND_TASK, order_id, private_key, chain_id, pox, kem=kem)
+    binding = read_task(plaintext, order_id)
+    return (binding, suite2_hpke.export(context, PSK_LABEL, PSK_BYTES),
+            HANDOVER_LABEL + hashlib.sha256(bytes(envelope)).digest())
+
+
+def seal_ready(public_key: bytes, key_version: int, order_id: int, plaintext: bytes, psk: bytes, psk_id: bytes,
+               chain_id: int, pox: str, kem=suite2_kem.KEM):
+    """(the ready object's envelope, Kf, Kb): `plaintext` sealed as kind 0x06
+    in mode PSK to the trustedzone's `public_key` at `key_version`, and the
+    two direction keys exported from its context."""
+    envelope, context = seal_envelope(public_key, KIND_READY, key_version, order_id, plaintext,
+                                      chain_id, pox, psk, psk_id, kem)
+    return (envelope, suite2_hpke.export(context, FORWARD_LABEL, DIRECTION_KEY_BYTES),
+            suite2_hpke.export(context, BACK_LABEL, DIRECTION_KEY_BYTES))
+
+
+def _object_head(direction: int, name: str, counter: int, ct_len: int) -> bytes:
+    name_bytes = name.encode("ascii")
+    if not 1 <= len(name_bytes) <= 255:
+        raise ValueError("an ECH2 object's name is 1 to 255 bytes")
+    return (OBJECT_MAGIC + bytes([OBJECT_FORMAT, direction, len(name_bytes)]) + name_bytes
+            + counter.to_bytes(8, "big") + ct_len.to_bytes(4, "big"))
+
+
+def seal_object(key: bytes, direction: int, name: str, counter: int, plaintext: bytes) -> bytes:
+    """The ECH2 object of `plaintext` under `key` in `direction`, its store
+    name `name` and its writer's `counter`."""
+    chunks = [plaintext[at:at + CHUNK_BYTES] for at in range(0, len(plaintext), CHUNK_BYTES)] or [b""]
+    head = _object_head(direction, name, counter, len(plaintext) + suite2_hpke.NT * len(chunks))
+    aead = AESGCM(key)
+    return head + b"".join(
+        aead.encrypt(counter.to_bytes(8, "big") + i.to_bytes(4, "big"), chunk,
+                     head + bytes([1 if i == len(chunks) - 1 else 0]))
+        for i, chunk in enumerate(chunks))
+
+
+def open_object(data: bytes, key: bytes, direction: int, name: str, last_counter=None):
+    """(plaintext, counter) of the ECH2 object `data` read under `name` in
+    `direction` with `key`, `last_counter` the counter last taken under that
+    name (None for none), in the order of OBJECT_TESTS: the form, the
+    direction, the name (n of 1 to 255 and `name`), a counter above
+    `last_counter`, the length 19 + n + ctLen, and every chunk opened before
+    any of its bytes is taken (a last flag on another chunk than the last, an
+    empty chunk other than the one chunk of an empty plaintext and a chunk
+    shorter than its tag fail "aead"; an object of no chunk fails "lengths").
+    Raises ObjectRefused at the first test that fails."""
+    data = bytes(data)
+    if len(data) < 7 or data[:4] != OBJECT_MAGIC or data[4] != OBJECT_FORMAT:
+        raise ObjectRefused(name, "form")
+    if data[5] != direction:
+        raise ObjectRefused(name, "direction")
+    n = data[6]
+    if n == 0 or len(data) < 19 + n or data[7:7 + n] != name.encode("ascii"):
+        raise ObjectRefused(name, "name")
+    counter = int.from_bytes(data[7 + n:15 + n], "big")
+    if last_counter is not None and counter <= last_counter:
+        raise ObjectRefused(name, "counter")
+    ct_len = int.from_bytes(data[15 + n:19 + n], "big")
+    if len(data) != 19 + n + ct_len:
+        raise ObjectRefused(name, "lengths")
+    head = data[:19 + n]
+    body = data[19 + n:]
+    if not body:
+        raise ObjectRefused(name, "lengths")
+    aead = AESGCM(key)
+    chunks = []
+    at = 0
+    i = 0
+    while at < len(body):
+        size = min(CHUNK_BYTES + suite2_hpke.NT, len(body) - at)
+        last = at + size == len(body)
+        if size < suite2_hpke.NT:
+            raise ObjectRefused(name, "aead")
+        try:
+            chunk = aead.decrypt(counter.to_bytes(8, "big") + i.to_bytes(4, "big"), body[at:at + size],
+                                 head + bytes([1 if last else 0]))
+        except InvalidTag:
+            raise ObjectRefused(name, "aead") from None
+        if not chunk and not (last and i == 0):
+            raise ObjectRefused(name, "aead")
+        chunks.append(chunk)
+        at += size
+        i += 1
+    return b"".join(chunks), counter
+
+
+class Directions:
+    """One run's ECH2 objects at the securelock: the forward objects it reads
+    under Kf, the counter last taken under each name kept, and the back
+    objects it writes under Kb, numbered by its own counter from 0, which
+    never returns to a value it used."""
+
+    def __init__(self, kf: bytes, kb: bytes):
+        self._kf = kf
+        self._kb = kb
+        self._taken = {}
+        self._counter = 0
+
+    def read(self, name: str, data: bytes) -> bytes:
+        """The plaintext of the forward object `data` read under `name`;
+        raises ObjectRefused (open_object)."""
+        plaintext, counter = open_object(data, self._kf, FORWARD, name, self._taken.get(name))
+        self._taken[name] = counter
+        return plaintext
+
+    def write(self, name: str, plaintext: bytes) -> bytes:
+        """The back object of `plaintext` under `name`, its counter the next
+        of this run's."""
+        sealed = seal_object(self._kb, BACK, name, self._counter, plaintext)
+        self._counter += 1
+        return sealed

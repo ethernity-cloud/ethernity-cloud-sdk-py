@@ -1,0 +1,393 @@
+"""The securelock's suite-2 primitives (securelock src suite2_kem.py,
+suite2_hpke.py, suite2_handover.py) against pox-smart-contract-litvm
+spec/handover.json and spec/key-set.json at c4a7d918 (read by
+tests/litvm_checkout.suite2_spec): the key pairs of the vectors' seeds,
+task.securelock opened with its PSK and psk_id, the ready object sealed to
+the trustedzone's key with Kf and Kb, the ECH2 objects read and written, the
+forgery, the second start and the envelopes' refusals.
+
+The library the securelock runs (suite2_kem.KEM, pyca/cryptography) draws
+its encapsulation's randomness itself, so the envelopes the vectors fix are
+sealed again by the securelock's own code (suite2_handover.seal_envelope,
+seal_ready) over a KEM of the test side that takes the vector's 80 bytes
+(the ML-KEM part's 32 with tests/mlkem_reference.py, a copy of etny-pynithy
+v3/build/trustedzone/test/mlkem_reference.py, then the P-384 scalar's 48);
+every decapsulation and every key pair is the library's."""
+import hashlib
+import importlib
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from eth_utils import keccak
+
+import tests.mlkem_reference as mlkem_reference
+from tests.litvm_checkout import suite2_spec
+
+SRC = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py/commands/pynithy/build/securelock/src"
+MODULES = ("suite2_key_set", "suite2_kem", "suite2_hpke", "suite2_handover", "securelock_probe")
+CHAIN_ID = 31337
+POX = "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707"
+ORDER = 7
+
+
+def unhex(text):
+    return bytes.fromhex(text[2:] if text.startswith("0x") else text)
+
+
+@pytest.fixture(scope="module")
+def s():
+    """The vectors (handover.json's `v`, key-set.json's images, the files
+    whole) and the securelock's modules loaded anew."""
+    handover = suite2_spec("handover.json")
+    v = handover["vectors"]
+    assert (v["chainId"], v["pox"], v["orderId"]) == (CHAIN_ID, POX, ORDER)
+    sys.path.insert(0, str(SRC))
+    try:
+        for name in MODULES:
+            sys.modules.pop(name, None)
+        modules = {name: importlib.import_module(name) for name in MODULES}
+    finally:
+        sys.path.remove(str(SRC))
+    return SimpleNamespace(handover=handover, v=v, images=suite2_spec("key-set.json")["vectors"]["images"],
+                           envelope=suite2_spec("suite2-envelope.json"), kem=modules["suite2_kem"],
+                           hpke=modules["suite2_hpke"], h=modules["suite2_handover"],
+                           probe=modules["securelock_probe"])
+
+
+def labelled(label, count):
+    """The `count` bytes of keccak256 of "handover <label>", chained."""
+    out = b""
+    h = keccak(text=f"handover {label}")
+    while len(out) < count:
+        out += h
+        h = keccak(h)
+    return out[:count]
+
+
+class GivenRandomness:
+    """MLKEM1024-P384's encapsulation with the 80 bytes of `randomness`."""
+
+    def __init__(self, kem_module, randomness):
+        self.kem = kem_module
+        self.randomness = randomness
+
+    def encapsulate(self, public_key):
+        k = self.kem
+        recipient_point = bytes(public_key[k.MLKEM1024_KEY_BYTES:])
+        pq_secret, pq_ciphertext = mlkem_reference.encaps(
+            1024, bytes(public_key[:k.MLKEM1024_KEY_BYTES]), self.randomness[:32])
+        ephemeral = ec.derive_private_key(int.from_bytes(self.randomness[32:80], "big"), ec.SECP384R1())
+        sender_point = k._point(ephemeral)
+        ecdh_x = ephemeral.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(
+            ec.SECP384R1(), recipient_point))
+        return pq_ciphertext + sender_point, k.shared_secret(pq_secret, ecdh_x, sender_point, recipient_point)
+
+
+def keys(s, image):
+    return s.kem.KEM.key_pair(unhex(s.images[image]["seed"]))
+
+
+def psk_of(s):
+    return unhex(s.v["task"]["psk"]), unhex(s.v["task"]["pskId"])
+
+
+@pytest.mark.parametrize("image", ["securelock", "trustedzone", "anotherTrustedzone", "unsafeTrustedzone",
+                                   "unsafeSecurelock"])
+def test_the_key_pair_of_each_image_s_seed_is_the_file_s_public_key(s, image):
+    _, public_key = keys(s, image)
+    assert public_key == unhex(s.images[image]["publicKey"])
+    assert len(public_key) == s.images[image]["publicKeyBytes"] == s.kem.PUBLIC_KEY_BYTES
+
+
+def test_task_securelock_opens_at_the_securelock_with_its_psk_and_psk_id(s):
+    h = s.h
+    private_key, _ = keys(s, "securelock")
+    envelope = unhex(s.v["task"]["envelope"])
+    binding, psk, psk_id = h.open_task(envelope, ORDER, private_key, CHAIN_ID, POX)
+    assert binding == h.TaskBinding(ORDER, s.v["enclaveChallenge"], s.v["caller"])
+    assert (psk, psk_id) == psk_of(s) and len(psk) == 48
+    plaintext, _ = h.open_envelope(envelope, h.KIND_TASK, ORDER, private_key, CHAIN_ID, POX)
+    assert plaintext.decode("utf-8") == s.v["task"]["plaintext"]
+    assert h.seal_info(CHAIN_ID, POX, envelope[:31]) == unhex(s.v["task"]["info"])
+
+
+def test_the_securelock_s_seal_of_kind_5_gives_the_file_s_task_envelope(s):
+    h = s.h
+    _, public_key = keys(s, "securelock")
+    kem = GivenRandomness(s.kem, unhex(s.v["task"]["randomness"]))
+    envelope, context = h.seal_envelope(public_key, h.KIND_TASK, s.v["keys"]["securelockKeyVersion"], ORDER,
+                                        s.v["task"]["plaintext"].encode("utf-8"), CHAIN_ID, POX, kem=kem)
+    assert envelope == unhex(s.v["task"]["envelope"])
+    assert s.hpke.export(context, h.PSK_LABEL, 48) == unhex(s.v["task"]["psk"])
+    assert kem.encapsulate(public_key)[1] == unhex(s.v["task"]["sharedSecret"])
+
+
+def ready_of(s, randomness_label, psk, psk_id):
+    _, tz_public = keys(s, "trustedzone")
+    return s.h.seal_ready(tz_public, s.v["keys"]["trustedzoneKeyVersion"], ORDER,
+                          s.v["ready"]["plaintext"].encode("utf-8"), psk, psk_id, CHAIN_ID, POX,
+                          kem=GivenRandomness(s.kem, labelled(randomness_label, 80)))
+
+
+def test_the_ready_object_is_the_file_s_envelope_with_its_kf_and_kb(s):
+    assert labelled("ready randomness", 80) == unhex(s.v["ready"]["randomness"])
+    key = unhex(json.loads(s.v["ready"]["plaintext"])["key"])
+    assert s.probe.ready_plaintext(ORDER, key) == s.v["ready"]["plaintext"]
+    envelope, kf, kb = ready_of(s, "ready randomness", *psk_of(s))
+    assert envelope == unhex(s.v["ready"]["envelope"])
+    assert kf == unhex(s.v["ready"]["kf"]) and kb == unhex(s.v["ready"]["kb"])
+    assert s.h.seal_info(CHAIN_ID, POX, envelope[:31]) == unhex(s.v["ready"]["info"])
+    assert envelope[11] == 0x01 and envelope[12] == 0x06
+
+
+def test_the_trustedzone_opens_the_ready_object_under_the_psk_with_the_same_keys(s):
+    h = s.h
+    tz_private, _ = keys(s, "trustedzone")
+    plaintext, context = h.open_envelope(unhex(s.v["ready"]["envelope"]), h.KIND_READY, ORDER, tz_private,
+                                         CHAIN_ID, POX, *psk_of(s))
+    assert plaintext.decode("utf-8") == s.v["ready"]["plaintext"]
+    assert context.key == unhex(s.v["ready"]["key"]) and context.base_nonce == unhex(s.v["ready"]["baseNonce"])
+    assert s.hpke.export(context, h.FORWARD_LABEL, 32) == unhex(s.v["ready"]["kf"])
+    assert s.hpke.export(context, h.BACK_LABEL, 32) == unhex(s.v["ready"]["kb"])
+    assert s.kem.KEM.decapsulate(tz_private, unhex(s.v["ready"]["envelope"])[31:31 + 1665]) == unhex(
+        s.v["ready"]["sharedSecret"])
+
+
+def test_the_envelopes_refusals_at_each_enclave(s):
+    h = s.h
+    sl_private, _ = keys(s, "securelock")
+    tz_private, _ = keys(s, "trustedzone")
+    task, ready = unhex(s.v["task"]["envelope"]), unhex(s.v["ready"]["envelope"])
+    _, *forged_psk = h.open_task(unhex(s.v["forgery"]["forgedTask"]), ORDER, sl_private, CHAIN_ID, POX)
+    cases = {
+        "task-for-order-8": lambda: h.open_task(task, ORDER + 1, sl_private, CHAIN_ID, POX),
+        "ready-of-another-run": lambda: h.open_envelope(ready, h.KIND_READY, ORDER, tz_private, CHAIN_ID, POX,
+                                                        *forged_psk),
+        "task-as-ready": lambda: h.open_envelope(task, h.KIND_READY, ORDER, tz_private, CHAIN_ID, POX, *psk_of(s)),
+    }
+    assert sorted(cases) == sorted(case["name"] for case in s.v["refusals"])
+    for case in s.v["refusals"]:
+        with pytest.raises(h.EnvelopeRefused) as refused:
+            cases[case["name"]]()
+        assert refused.value.why == case["expected"], case["name"]
+
+
+def object_plaintext(case):
+    if case["plaintext"] is None:
+        return None
+    if "text" in case["plaintext"]:
+        return case["plaintext"]["text"].encode("utf-8")
+    label = case["plaintext"]["rule"].split('"handover ')[1].split('"')[0]
+    return labelled(label, case["plaintext"]["bytes"])
+
+
+def cases_of(s):
+    return {c["name"]: c for c in s.v["objects"]}
+
+
+def test_the_securelock_writes_the_back_objects_of_the_file_with_its_counters(s):
+    directions = s.h.Directions(unhex(s.v["ready"]["kf"]), unhex(s.v["ready"]["kb"]))
+    cases = cases_of(s)
+    result = directions.write("result.txt.securelock", object_plaintext(cases["result"]))
+    code = directions.write("result_code.txt.securelock", object_plaintext(cases["result-code"]))
+    assert result == unhex(cases["result"]["hex"]) and len(result) == cases["result"]["objectBytes"]
+    assert code == unhex(cases["result-code"]["hex"]) and len(code) == cases["result-code"]["objectBytes"]
+
+
+def test_the_forward_objects_the_trustedzone_seals_are_the_file_s(s):
+    kf = unhex(s.v["ready"]["kf"])
+    cases = cases_of(s)
+    for name, store_name, counter in (("payload", "payload.etny.securelock", 0), ("input", "input.txt.securelock", 1),
+                                      ("payload-one-full-chunk", "payload.etny.securelock", 0)):
+        sealed = s.h.seal_object(kf, s.h.FORWARD, store_name, counter, object_plaintext(cases[name]))
+        assert len(sealed) == cases[name]["objectBytes"], name
+        if "hex" in cases[name]:
+            assert sealed == unhex(cases[name]["hex"]), name
+        else:
+            assert hashlib.sha256(sealed).digest() == unhex(cases[name]["sha256"]), name
+
+
+def object_bytes(s, case):
+    """The object's bytes: given, or sealed again from the generator's labels
+    and held to the file's SHA-256."""
+    if "hex" in case:
+        return unhex(case["hex"])
+    h = s.h
+    kf = unhex(s.v["ready"]["kf"])
+    if case["name"] == "payload-last-flag-first":
+        plaintext = labelled("payload", 1052672)
+        chunks = [plaintext[:h.CHUNK_BYTES], plaintext[h.CHUNK_BYTES:]]
+        head = h._object_head(h.FORWARD, "payload.etny.securelock", 0, len(plaintext) + 32)
+        sealed = head + b"".join(AESGCM(kf).encrypt(bytes(8) + i.to_bytes(4, "big"), c, head + b"\x01")
+                                 for i, c in enumerate(chunks))
+    else:
+        sealed = h.seal_object(kf, h.FORWARD, "payload.etny.securelock", 0, object_plaintext(case))
+    assert hashlib.sha256(sealed).digest() == unhex(case["sha256"])
+    return sealed
+
+
+# How each object of the file is read: the name it is read under, the
+# counter last taken under that name, the key and the direction.
+READS = {
+    "payload": ("payload.etny.securelock", None, "kf", "FORWARD"),
+    "input": ("input.txt.securelock", None, "kf", "FORWARD"),
+    "payload-one-full-chunk": ("payload.etny.securelock", None, "kf", "FORWARD"),
+    "result": ("result.txt.securelock", None, "kb", "BACK"),
+    "result-code": ("result_code.txt.securelock", None, "kb", "BACK"),
+    "input-under-another-name": ("payload.etny.securelock", None, "kf", "FORWARD"),
+    "input-counter-not-above": ("input.txt.securelock", 1, "kf", "FORWARD"),
+    "payload-last-flag-first": ("payload.etny.securelock", None, "kf", "FORWARD"),
+    "input-chunk-bit": ("input.txt.securelock", None, "kf", "FORWARD"),
+    "result-as-forward": ("result.txt.securelock", None, "kb", "FORWARD"),
+    "input-under-kb": ("input.txt.securelock", None, "kb", "FORWARD"),
+}
+
+
+def test_every_object_of_the_file_is_read(s):
+    assert sorted(READS) == sorted(cases_of(s))
+
+
+@pytest.mark.parametrize("name", sorted(READS))
+def test_each_ech2_object_of_the_file_reads_as_it_states(s, name):
+    h = s.h
+    case = cases_of(s)[name]
+    store_name, last, key, direction = READS[name]
+    data = object_bytes(s, case)
+    read = lambda: h.open_object(data, unhex(s.v["ready"][key]), getattr(h, direction), store_name, last)
+    if case["expected"]["opens"]:
+        plaintext, counter = read()
+        assert str(counter) == case["expected"]["counter"]
+        assert hashlib.sha256(plaintext).digest() == unhex(case["expected"]["plaintextSha256"])
+    else:
+        with pytest.raises(h.ObjectRefused) as refused:
+            read()
+        assert refused.value.why == case["expected"]["why"]
+
+
+def test_a_forward_object_is_taken_once_under_its_name(s):
+    h = s.h
+    directions = h.Directions(unhex(s.v["ready"]["kf"]), unhex(s.v["ready"]["kb"]))
+    data = unhex(cases_of(s)["input"]["hex"])
+    assert directions.read("input.txt.securelock", data) == b'{"input":"session-free task input"}'
+    with pytest.raises(h.ObjectRefused) as refused:
+        directions.read("input.txt.securelock", data)
+    assert refused.value.why == "counter"
+
+
+def test_an_object_of_no_chunk_and_a_chunk_shorter_than_its_tag_are_refused(s):
+    h = s.h
+    kf = unhex(s.v["ready"]["kf"])
+    head = h._object_head(h.FORWARD, "input.txt.securelock", 0, 0)
+    with pytest.raises(h.ObjectRefused) as refused:
+        h.open_object(head, kf, h.FORWARD, "input.txt.securelock")
+    assert refused.value.why == "lengths"
+    short = h._object_head(h.FORWARD, "input.txt.securelock", 0, 15) + bytes(15)
+    with pytest.raises(h.ObjectRefused) as refused:
+        h.open_object(short, kf, h.FORWARD, "input.txt.securelock")
+    assert refused.value.why == "aead"
+    empty = h.seal_object(kf, h.FORWARD, "input.txt.securelock", 0, b"")
+    assert len(empty) == 19 + len("input.txt.securelock") + 16
+    assert h.open_object(empty, kf, h.FORWARD, "input.txt.securelock") == (b"", 0)
+
+
+def test_a_party_without_the_trustedzone_s_key_gets_nothing_run(s):
+    h = s.h
+    f = s.v["forgery"]
+    sl_private, _ = keys(s, "securelock")
+    forged = unhex(f["forgedTask"])
+    _, psk, psk_id = h.open_task(forged, ORDER, sl_private, CHAIN_ID, POX)
+    assert f["securelockOpensTask"] is True
+    envelope, kf, _ = ready_of(s, "ready to forged randomness", psk, psk_id)
+    assert envelope == unhex(f["readyToForged"]) and kf == unhex(f["securelockKf"])
+    _, context = h.open_envelope(forged, h.KIND_TASK, ORDER, sl_private, CHAIN_ID, POX)
+    assert s.hpke.export(context, h.FORWARD_LABEL, 32) == unhex(f["partyKey"])
+    with pytest.raises(h.ObjectRefused) as refused:
+        h.Directions(kf, b"\0" * 32).read("payload.etny.securelock", unhex(f["partyPayload"]))
+    assert refused.value.why == f["expected"]
+
+
+def test_a_second_start_makes_another_ready_object_and_other_keys(s):
+    h = s.h
+    second = s.v["secondStart"]
+    envelope, kf, kb = ready_of(s, "second ready randomness", *psk_of(s))
+    assert envelope == unhex(second["ready"]) and kf == unhex(second["kf"]) and kb == unhex(second["kb"])
+    assert (kf != unhex(s.v["ready"]["kf"]) and kb != unhex(s.v["ready"]["kb"])) is second["differ"]
+    back = h.Directions(kf, kb).write("result.txt.securelock", b"Hello, World!")
+    assert back == unhex(second["backObject"])
+    with pytest.raises(h.ObjectRefused) as refused:
+        h.open_object(back, unhex(s.v["ready"]["kb"]), h.BACK, "result.txt.securelock")
+    assert refused.value.why == second["expected"]
+
+
+def test_the_library_s_encapsulation_opens_under_the_recipient_s_seed(s):
+    tz_private, tz_public = keys(s, "trustedzone")
+    enc, secret = s.kem.KEM.encapsulate(tz_public)
+    assert len(enc) == 1665 and s.kem.KEM.decapsulate(tz_private, enc) == secret
+    _, psk, psk_id = s.h.open_task(unhex(s.v["task"]["envelope"]), ORDER, keys(s, "securelock")[0], CHAIN_ID, POX)
+    envelope, kf, kb = s.h.seal_ready(tz_public, 1, ORDER, b"{}", psk, psk_id, CHAIN_ID, POX)
+    plaintext, context = s.h.open_envelope(envelope, s.h.KIND_READY, ORDER, tz_private, CHAIN_ID, POX, psk, psk_id)
+    assert plaintext == b"{}" and s.hpke.export(context, s.h.FORWARD_LABEL, 32) == kf
+
+
+def test_the_securelock_image_pins_the_library_the_python_trustedzone_pins():
+    dockerfile = (SRC.parent / "Dockerfile.tpl").read_text(encoding="utf-8")
+    pins = [word for line in dockerfile.splitlines() if line.strip().startswith("python-dotenv")
+            for word in line.split() if word.startswith("cryptography")]
+    assert pins == ["cryptography==50.0.2"]
+
+
+def test_the_opener_s_and_the_reading_s_tests_are_the_file_s_in_their_order(s):
+    whys = [t["why"] for t in s.envelope["opener"]["tests"]]
+    assert list(s.h.OPENER_TESTS) == [w for w in whys if w != "utf8"]
+    assert list(s.h.OBJECT_TESTS) == [r.split(":")[0] for r in s.handover["objects"]["reading"]]
+    assert [(k["kind"], k["mode"]) for k in s.envelope["kinds"]] == sorted(s.h.MODE_OF_KIND.items())
+
+
+MUTATIONS = {
+    "short": (lambda e: e[:30], "form"),
+    "magic": (lambda e: b"ECE3" + e[4:], "form"),
+    "kem": (lambda e: e[:5] + b"\x00\x50" + e[7:], "suite"),
+    "mode": (lambda e: e[:11] + b"\x01" + e[12:], "suite"),
+    "lengths": (lambda e: e + b"\x00", "lengths"),
+    "point": (lambda e: e[:31 + 1664] + bytes([e[31 + 1664] ^ 1]) + e[31 + 1665:], "point"),
+    "aead": (lambda e: e[:-1] + bytes([e[-1] ^ 1]), "aead"),
+}
+
+
+@pytest.mark.parametrize("mutation", sorted(MUTATIONS))
+def test_task_securelock_is_refused_at_the_first_test_it_fails(s, mutation):
+    mutate, why = MUTATIONS[mutation]
+    sl_private, _ = keys(s, "securelock")
+    with pytest.raises(s.h.EnvelopeRefused) as refused:
+        s.h.open_task(mutate(unhex(s.v["task"]["envelope"])), ORDER, sl_private, CHAIN_ID, POX)
+    assert refused.value.why == why
+
+
+TASKS = {
+    "handover-2": '{"order_id":7,"challenge":"c","caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":2}',
+    "other-order": '{"order_id":8,"challenge":"c","caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":3}',
+    "order-of-members":
+        '{"challenge":"c","order_id":7,"caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":3}',
+    "no-challenge": '{"order_id":7,"challenge":"","caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":3}',
+    "caller-upper-case":
+        '{"order_id":7,"challenge":"c","caller":"0x37DF13749926d9d069beeb2c58bee59f3683c10f","handover":3}',
+    "white-space": '{"order_id":7, "challenge":"c","caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":3}',
+    "order-id-text":
+        '{"order_id":"7","challenge":"c","caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":3}',
+    "fifth-member":
+        '{"order_id":7,"challenge":"c","caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":3,"x":1}',
+    "not-utf8": b'{"order_id":7,"challenge":"\xff"}',
+}
+
+
+@pytest.mark.parametrize("name", sorted(TASKS))
+def test_a_task_plaintext_outside_its_form_is_refused(s, name):
+    text = TASKS[name]
+    with pytest.raises(s.h.TaskRefused):
+        s.h.read_task(text if isinstance(text, bytes) else text.encode("utf-8"), 7)
+    assert s.h.read_task(s.v["task"]["plaintext"].encode("utf-8"), 7).caller == s.v["caller"]
