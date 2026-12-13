@@ -2,3 +2,6 @@
 # Byte-identical copies of pox-smart-contract-litvm/spec, checked against
 # tests/spec/MANIFEST.sha256: no line-ending conversion on any platform.
 tests/spec/** -text
+# The byte-identical copy of pox-smart-contract-litvm abi/ECImageRegistryV4.json
+# (tests/test_image_registry_abi.py): no line-ending conversion.
+ethernity_cloud_sdk_py/commands/pynithy/run/image_registry.abi -text

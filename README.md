@@ -106,6 +106,24 @@ The sdk has been tested on the following operating systems:
   ecld-publish
   ```
   Required after build, to build and integrate the secure certificates that will be used during executions and to register the project to the Ethernity Cloud Image Register.
+  The publish first reads whether the network's image registry is seeding
+  the owners of its securelock names (ECImageRegistryV4's `seedingOpen()`):
+  such a registry refuses every securelock registration with `SeedingOpen()`
+  until its owner closes seeding, so the publish stops there, naming
+  `SeedingOpen()`, before anything is started; it stops too when the
+  registry's answer cannot be read. A registry without seeding (V1 to V3)
+  takes the publish as before.
+  `ECLD_EPC_MIB` (the environment) is the EPC your securelock's work needs,
+  in MiB, a whole number of 1 to 4,194,240; the publish stops at its start on
+  any other value. Rounded up to units of 64 MiB, a need above one unit is
+  recorded with the image on ECImageRegistryV4 (`setImageEpcUnits`), once,
+  after the image's registration and before its certificate, and every
+  runner's request for the image states at least that need. A need of one
+  unit (64 MiB, or the setting left out) records none. The record is written
+  once: a publish of an image whose recorded need equals the setting leaves
+  it, and one whose recorded need differs stops, naming both. A registry
+  without the record (V1 to V3) records no need, and the publish says so when
+  the setting states one above a unit.
 
   What the publish measures: `ecld-build` records the securelock it pushed in
   `.config.json` (`SECURELOCK_IMAGE_DIGEST`, the digest of the pushed
@@ -284,7 +302,20 @@ The sdk has been tested on the following operating systems:
   `--keep-open` / `--no-keep-open`, `--renew` / `--no-renew`,
   `--max-renewals`, `--expected-commits` over both;
   `--relays-per-hour` replaces its computed default. An unknown option is a
-  usage error.
+  usage error. The claims flags, the same in ethernity-cloud-sdk-js's
+  `ecld-run`, go to the runner: `--bid-wei <wei>` (the bid per CU-hour, in
+  wei of the network token) adds the request with V2 terms, whose GFLOPS
+  ceiling is `--max-gflops` and whose relays per hour are
+  `--relays-per-hour` (or its default), with `--bid-ceiling-wei` (the most a
+  raise of the bid goes to), `--escrow-wei` (the most the add pulls),
+  `--required-gflops`, `--gas-level` (1e18 when not given) and `--epc-mib`
+  (the EPC the task needs, in MiB; the runner states it in units of 64 MiB,
+  at least one, and at least the dApp's recorded need); each of them needs
+  `--bid-wei`, and a value outside the runners' bounds is a usage error
+  (exit 2). `--min-node-score <0-5.00>` and `--allow-marked-image` are the
+  claims path's own options. On a network that serves requests by claims
+  the runner refuses a run without `--bid-wei` before anything is sent, and
+  `ecld-run` prints that refusal and exits 1.
   `--input <file>` / `--input-text <string>` send the task's input dataset, read
   as `___etny_data_set___` (`ecld.input`); it travels encrypted, and the
   trustedzone checks it against the sha256 the request carries.
