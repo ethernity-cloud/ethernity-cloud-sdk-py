@@ -78,6 +78,7 @@ def chain(monkeypatch):
     before = {k: reg.state(wallet, kh[k]) for k in kh}
 
     moved = {"k1": False}
+    late_cid = ecld_state.cidv1_raw(b"the predecessor's late commit")
 
     def landing(enclave, key_hash, cid, expected_version, nonce=0):
         """The node's relay, one block later; the first fence attempt on k1
@@ -85,7 +86,7 @@ def chain(monkeypatch):
         reg.land_at(reg.block_number + 1)
         if key_hash == kh["k1"] and not moved["k1"]:
             moved["k1"] = True
-            reg.apply_commit(enclave, key_hash, "bafkreilatecommitofthepredecessorxxxxxxxxxxxxxxxxxxxxxxxx", expected_version, 0)
+            reg.apply_commit(enclave, key_hash, late_cid, expected_version, 0)
             return
         reg.apply_commit(enclave, key_hash, cid, expected_version, nonce)
 
@@ -104,10 +105,11 @@ def test_the_holders_keys_are_re_committed_as_of_the_bound(chain):
     assert sorted(r["keyHash"] for r in ledger) == sorted("0x" + chain.kh[k].hex() for k in ("k1", "k3", "k5"))
     assert len(ledger) == 3
     reg, wallet, kh = chain.reg, chain.wallet, chain.kh
-    # k1: v1, v2, v3, the predecessor's late v4, the fence's v5 at the state of v2.
+    # k1: v1, v2, v3, the predecessor's late v4 at block BOUND + 30, the
+    # fence's v5 at the state of v2 at block BOUND + 31.
     k1 = next(r for r in ledger if r["keyHash"] == "0x" + kh["k1"].hex())
     assert (k1["expectedVersion"], k1["relayNonce"], k1["nonce"], k1["owned"], k1["callerUsed"]) == (4, 4, 5, True, H)
-    assert reg.state(wallet, kh["k1"]) == (k1["cid"], 5, 0) and reg.idem_nonce(wallet, kh["k1"]) == 5
+    assert reg.state(wallet, kh["k1"]) == (k1["cid"], 5, BOUND + 31) and reg.idem_nonce(wallet, kh["k1"]) == 5
     assert k1["cid"] not in chain.cids.values()
     blob = _blob(chain, "k1")
     assert (blob["data"], blob["nonce"], blob["acl"]["owner"], blob["committedBy"]) == ({"n": 2}, 5, H, H)

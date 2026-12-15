@@ -1,19 +1,19 @@
 """The step commit hold and the output envelope (PHASE-D-PLAN.md F.2) against
 tests/spec/session-commits.json: the fixture's ESR wallet signs over the
-registry's commitDigest (chain 31337, registry 0x1dc5...) through esr_local
-with the key hashes, CIDs, versions and nonces of the fixture, so a
-two-commit step produces exactly the fixture's two session.commit files and
-an envelope byte-identical to envelopeJson; nothing of the step is in the
-bucket before its session.output.<n>; a step without commits emits the
-empty lists; esr.authorizations.json is the concatenation of the staged
-steps' records after each envelope; the fence's file keeps the esr.commit
-name beside them and stays out of that file; an ecld-test run (local_api)
-stages a plain task's commit at once."""
+commitDigest esr_local's registry computes by record.digestRule (the CID's
+pointer kind and digest, chain 31337, registry 0x1dc5...) with the key
+hashes, CIDs, versions and nonces of the fixture, so a two-commit step
+produces exactly the fixture's two session.commit files and an envelope
+byte-identical to envelopeJson; nothing of the step is in the bucket before
+its session.output.<n>; a step without commits emits the empty lists;
+esr.authorizations.json is the concatenation of the staged steps' records
+after each envelope; the fence's file keeps the esr.commit name beside them
+and stays out of that file; an ecld-test run (local_api) stages a plain
+task's commit at once."""
 import json
 from types import SimpleNamespace
 
 import pytest
-from eth_abi import encode
 from eth_account import Account
 
 from tests.f_session_support import BUCKET, ORDER_ID, SPEC, FakeApp, content, load_modules, names
@@ -45,21 +45,6 @@ ___etny_result___("committed")
 """
 
 
-def _keccak(data):
-    from Crypto.Hash import keccak
-    h = keccak.new(digest_bits=256)
-    h.update(data)
-    return h.digest()
-
-
-def commit_digest(enclave, key_hash, cid, expected_version, relay_nonce, nonce):
-    """EnclaveStateRegistry.commitDigest: keccak256(abi.encode(...))."""
-    return _keccak(encode(
-        ["string", "uint256", "address", "address", "bytes32", "bytes32", "uint256", "uint256", "uint256"],
-        ["EnclaveStateRegistry.commitFor", F["chainId"], F["registry"], enclave, key_hash,
-         _keccak(cid.encode("utf-8")), expected_version, relay_nonce, nonce]))
-
-
 class CidQueue:
     """unixfs_cid as the fixture's CIDs: a new blob takes the next queued
     CID, a blob seen before answers its own."""
@@ -79,25 +64,23 @@ def env(monkeypatch):
     m = load_modules(monkeypatch)
     ecld_state, esr_local, esr_wallet, exec_mod = m["ecld_state"], m["esr_local"], m["esr_wallet"], m["etny_session_exec"]
     swift = esr_local.MemSwift()
-    reg = esr_local.MemRegistry(address=F["registry"])
+    reg = esr_local.MemRegistry(address=F["registry"], chain_id=F["chainId"])
     web3 = esr_local.MemWeb3(reg)
     # Key a at version 7, relay nonce 7, nonce 7; key b never committed.
+    previous = [ecld_state.cidv1_raw(b"key a version %d" % (version + 1)) for version in range(7)]
     for version in range(7):
-        reg.apply_commit(WALLET, KEYS["a"], f"bafkreiprev{version}", version, 0)
-    monkeypatch.setattr(esr_local._Functions, "commitDigest",
-                        lambda self, enclave, kh, cid, ev, rn, nonce=0:
-                        esr_local._Callable(commit_digest(enclave, kh, cid, ev, rn, nonce)))
+        reg.apply_commit(WALLET, KEYS["a"], previous[version], version, 0)
     monkeypatch.setattr(esr_wallet, "_derive_wallet_private_key", lambda identity: PRIV)
     monkeypatch.setattr(esr_wallet, "derive_wallet_address", lambda identity: WALLET)
     monkeypatch.setattr(ecld_state, "_key_hash", lambda key: KEYS[key])
-    cids = CidQueue([RECORDS[0]["cid"], RECORDS[1]["cid"], F["fence"]["content"] and json.loads(F["fence"]["content"])["cid"],
-                     "bafkreifenceofkeybxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"])
+    cids = CidQueue([RECORDS[0]["cid"], RECORDS[1]["cid"], json.loads(F["fence"]["content"])["cid"],
+                     ecld_state.cidv1_raw(b"the fence of key b")])
     monkeypatch.setattr(ecld_state, "unixfs_cid", cids)
     acl = ecld_state._new_acl(CALLER)
 
     def read_container(self, key, default=None, block_identifier=None):
         if key == "a":
-            return dict(acl), {"balance": 1}, 7, "bafkreiprev6"
+            return dict(acl), {"balance": 1}, 7, previous[6]
         return None, {}, 0, None
     monkeypatch.setattr(ecld_state.StateRegistry, "_read_container", read_container)
     ecld_state.configure(identity_priv=b"ecld-local-test-identity-key-0001", swift_stream_service=swift,
@@ -169,7 +152,9 @@ def test_the_fences_file_keeps_the_esr_commit_name_and_stays_out_of_the_ledger(e
     assert names(env.swift, "esr.commit.") == sorted([F["fence"]["name"], "esr.commit.294581730c448338.1.json"])
     assert content(env.swift, "esr.authorizations.json") == F["authorizations"]["ledgerJson"].encode("utf-8")
     assert ecld_state.ledger_attestation()["commits"] == RECORDS
-    assert env.reg.state(WALLET, KEYS["a"]) == (fence["cid"], 9, 0)
+    # Setup at block 1, the step's two commits at blocks 2 and 3, the fence's
+    # re-commit of key a at block 4.
+    assert env.reg.state(WALLET, KEYS["a"]) == (fence["cid"], 9, 4)
 
 
 def test_an_ecld_test_run_stages_a_plain_tasks_commit_at_once(monkeypatch):

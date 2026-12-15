@@ -101,7 +101,9 @@ the idle tail, a tick overrun by a put skipped). `test_f_securelock_boot.py`
 reads the template's wiring from `securelock.py.tmpl` (the boot order, the
 transfer exit, the tail after a reported failure, and the methods of the
 hand-over of suite 2 below). `test_f_session_commits.py` signs with
-`session-commits.json`'s ESR wallet over the real `commitDigest` and checks
+`session-commits.json`'s ESR wallet over the `commitDigest` esr_local's
+registry computes by the fixture's `record.digestRule` (the CID's pointer
+kind and digest under the fixture's chain id and registry) and checks
 the step's `session.commit.<n>.<key16>.<relayNonce>.json` files, the output
 envelope and `esr.authorizations.json` byte for byte, the fence's file kept
 as `esr.commit.*.json`, and an `ecld-test` run unchanged.

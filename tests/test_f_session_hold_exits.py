@@ -29,7 +29,7 @@ def _staged_boot_commit(env):
     assert record["callerUsed"] == CALLER
     assert json.loads(content(env.swift, "esr.authorizations.json")) == [record]
     assert env.ecld_state.ledger_attestation()["commits"] == [record]
-    assert env.ecld_state._held is None and env.reg.entry_count() == 1
+    assert env.ecld_state._held is None and env.reg.commit_seq() == 1
 
 
 def test_a_payload_that_cannot_set_up_leaves_its_boot_commits_staged(monkeypatch):

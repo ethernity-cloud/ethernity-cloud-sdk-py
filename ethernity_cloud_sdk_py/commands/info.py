@@ -7,8 +7,9 @@ Reads your project's identity from .config.json (or --name / --ipfs) and reports
   TRUSTEDZONE   the gatekeeper enclave's Image Registry record (published,
                 validated, image hash, MRENCLAVE session, reward address)
   SECURELOCK    the executor enclave's Image Registry record
-  ESR           registry address, total keys, and -- with --enclave <wallet> --
-                this enclave's state keys and recent StateCommitted events
+  ESR           registry address, its number of commits, and -- with
+                --enclave <wallet> -- this enclave's number of keys and its
+                recent StateCommitted events
   EXECUTION     the project's execution object (.config.json EXECUTION block,
                 tests/spec/execution-spec.json) and the relays per hour its
                 orders need
@@ -23,11 +24,16 @@ Subcommands (default: the full summary):
 
 ESR inspection lives under the `esr` subcommand:
   ecld-info esr address
-  ecld-info esr count
+  ecld-info esr count   [--enclave A]
   ecld-info esr state   --enclave A --key K
   ecld-info esr version --enclave A --key K
   ecld-info esr nonce   --enclave A --key K
-  ecld-info esr list    [--start N] [--limit M]
+  ecld-info esr list    --enclave A [--start N] [--limit M]
+
+The registry is pox-smart-contract-litvm's EnclaveStateRegistry, read with
+the securelock's copy of its ABI (esr.abi); a key's CID is held as its
+pointer (kind, digest), turned back into the CID's text by the securelock's
+ecld_state.pointer_cid.
 
 Registration lookup: the Image Registry is keyed by the image's IPFS hash.
 Pass --ipfs <hash> for an exact record, or --name <n> to resolve the latest
@@ -39,11 +45,15 @@ BLOCKCHAIN_NETWORK, else BLOXBERG_TESTNET.
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import sys
+from pathlib import Path
 
 from ethernity_cloud_sdk_py.commands import execution
+
+SECURELOCK_SRC = Path(__file__).resolve().parent / "pynithy" / "build" / "securelock" / "src"
 
 # The ESR section reads an enclave's StateCommitted logs in eth_getLogs
 # ranges of at most LOG_RANGE_BLOCKS blocks, inclusive (the LitVM LiteForge
@@ -76,37 +86,23 @@ IMAGE_REGISTRY_ABI = [
      "inputs": [{"type": "string"}, {"type": "uint256"}], "outputs": [{"type": "string"}]},
 ]
 
-ESR_ABI = [
-    {"name": "getState", "stateMutability": "view", "type": "function",
-     "inputs": [{"name": "enclave", "type": "address"}, {"name": "key", "type": "bytes32"}],
-     "outputs": [{"name": "cid", "type": "string"}, {"name": "version", "type": "uint256"},
-                 {"name": "updatedAt", "type": "uint64"}]},
-    {"name": "getVersion", "stateMutability": "view", "type": "function",
-     "inputs": [{"name": "enclave", "type": "address"}, {"name": "key", "type": "bytes32"}],
-     "outputs": [{"name": "", "type": "uint256"}]},
-    {"name": "exists", "stateMutability": "view", "type": "function",
-     "inputs": [{"name": "enclave", "type": "address"}, {"name": "key", "type": "bytes32"}],
-     "outputs": [{"name": "", "type": "bool"}]},
-    # The idempotency nonce is PUBLIC on-chain data, recorded next to the
-    # version and enforced strictly in-order per (enclave, key).
-    {"name": "getNonce", "stateMutability": "view", "type": "function",
-     "inputs": [{"name": "enclave", "type": "address"}, {"name": "key", "type": "bytes32"}],
-     "outputs": [{"name": "", "type": "uint256"}]},
-    {"name": "entryCount", "stateMutability": "view", "type": "function",
-     "inputs": [], "outputs": [{"name": "", "type": "uint256"}]},
-    {"name": "getEntriesFrom", "stateMutability": "view", "type": "function",
-     "inputs": [{"name": "start", "type": "uint256"}, {"name": "limit", "type": "uint256"}],
-     "outputs": [{"name": "enclaves", "type": "address[]"}, {"name": "keys", "type": "bytes32[]"},
-                 {"name": "cids", "type": "string[]"}, {"name": "versions", "type": "uint256[]"},
-                 {"name": "updatedAts", "type": "uint64[]"}, {"name": "total", "type": "uint256"}]},
-    {"anonymous": False, "type": "event", "name": "StateCommitted",
-     "inputs": [{"name": "enclave", "type": "address", "indexed": True},
-                {"name": "key", "type": "bytes32", "indexed": True},
-                {"name": "cid", "type": "string", "indexed": False},
-                {"name": "version", "type": "uint256", "indexed": False},
-                {"name": "seq", "type": "uint256", "indexed": False},
-                {"name": "nonce", "type": "uint256", "indexed": False}]},
-]
+def _securelock_state():
+    """The securelock's ecld_state, loaded by its file path; its module scope
+    imports the standard library only."""
+    spec = importlib.util.spec_from_file_location("ecld_info_state", SECURELOCK_SRC / "ecld_state.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ESR_ABI = json.loads((SECURELOCK_SRC / "esr.abi").read_text(encoding="utf-8"))
+_STATE = _securelock_state()
+
+
+def _pointer_cid(kind, digest):
+    """The CID text of a registry pointer; None for kind 0, a key never
+    committed."""
+    return _STATE.pointer_cid(int(kind), bytes(digest)) if int(kind) else None
 
 
 # ---- shared helpers ---------------------------------------------------------
@@ -142,10 +138,6 @@ def _w3(rpc):
 def _key_hash(key):
     from web3 import Web3
     return Web3.keccak(text=key)
-
-
-def _looks_like_cid(cid):
-    return isinstance(cid, str) and (cid.startswith("Qm") or cid.startswith("bafk")) and len(cid) > 20
 
 
 def _reg_contract(w3, details):
@@ -239,20 +231,25 @@ def section_esr(w3, esr_addr, enclave_wallet, events_n):
     from web3 import Web3
     if not esr_addr:
         return {"note": "ESR is not deployed on this network"}
-    esr = w3.eth.contract(address=Web3.to_checksum_address(esr_addr), abi=ESR_ABI)
+    esr = _esr_contract(w3, esr_addr)
     out = {"esr_contract": esr_addr}
     try:
-        out["total_registry_entries"] = int(esr.functions.entryCount().call())
+        out["registry_commits"] = int(esr.functions.commitSeq().call())
     except Exception:
         pass
     if enclave_wallet:
+        enclave = Web3.to_checksum_address(enclave_wallet)
         try:
-            logs = _recent_commits(w3, esr, Web3.to_checksum_address(enclave_wallet), events_n)
+            out["enclave_keys"] = int(esr.functions.keyCount(enclave).call())
+        except Exception:
+            pass
+        try:
+            logs = _recent_commits(w3, esr, enclave, events_n)
             out["recent_commits"] = [{
                 "key_hash": "0x" + l["args"]["key"].hex(),
                 "version": int(l["args"]["version"]),
-                "cid": l["args"]["cid"],
-                "seq": int(l["args"]["seq"]),
+                "cid": _pointer_cid(l["args"]["kind"], l["args"]["digest"]),
+                "sequence": int(l["args"]["sequence"]),
                 # PUBLIC per-key nonce (advances by 1 on every commit).
                 "nonce": int(l["args"]["nonce"]),
                 "block": l["blockNumber"],
@@ -323,7 +320,11 @@ def esr_query(args):
     c = _esr_contract(w3, esr_addr)
 
     if sub == "count":
-        return {"network": net_name, "entry_count": int(c.functions.entryCount().call())}
+        out = {"network": net_name, "registry_commits": int(c.functions.commitSeq().call())}
+        if args.enclave:
+            out["enclave"] = args.enclave
+            out["enclave_keys"] = int(c.functions.keyCount(Web3.to_checksum_address(args.enclave)).call())
+        return out
     if sub == "version":
         v = int(c.functions.getVersion(Web3.to_checksum_address(args.enclave),
                                        _key_hash(args.key)).call())
@@ -340,26 +341,25 @@ def esr_query(args):
     if sub == "state":
         enclave = Web3.to_checksum_address(args.enclave)
         kh = _key_hash(args.key)
-        cid, version, updated = c.functions.getState(enclave, kh).call()
-        exists = bool(c.functions.exists(enclave, kh).call())
+        kind, digest, version, committed_block = c.functions.getState(enclave, kh).call()
         return {
             "network": net_name, "enclave": args.enclave, "key": args.key,
-            "key_hash": "0x" + kh.hex(), "exists": exists, "version": int(version),
+            "key_hash": "0x" + kh.hex(), "exists": int(version) != 0, "version": int(version),
             # PUBLIC per-key nonce; 0 = key never committed.
             "nonce": int(c.functions.getNonce(enclave, kh).call()),
-            "cid": cid or None, "cid_valid": _looks_like_cid(cid),
-            "updated_at": int(updated),
+            "cid": _pointer_cid(kind, digest), "pointer_kind": int(kind),
+            "committed_block": int(committed_block),
             "note": "cid points at ENCRYPTED state; only the enclave can decrypt it"}
     if sub == "list":
-        encs, keys, cids, versions, updated, total = c.functions.getEntriesFrom(
-            int(args.start), int(args.limit)).call()
-        entries = [{
-            "enclave": encs[i],
-            "key_hash": "0x" + keys[i].hex() if isinstance(keys[i], (bytes, bytearray)) else keys[i],
-            "cid": cids[i] or None, "version": int(versions[i]), "updated_at": int(updated[i]),
-        } for i in range(len(encs))]
-        return {"network": net_name, "total": int(total), "start": int(args.start),
-                "returned": len(entries), "entries": entries}
+        enclave = Web3.to_checksum_address(args.enclave)
+        keys, total = c.functions.keysOf(enclave, int(args.start), int(args.limit)).call()
+        entries = []
+        for kh in keys:
+            kind, digest, version, committed_block = c.functions.getState(enclave, kh).call()
+            entries.append({"key_hash": "0x" + bytes(kh).hex(), "cid": _pointer_cid(kind, digest),
+                            "version": int(version), "committed_block": int(committed_block)})
+        return {"network": net_name, "enclave": args.enclave, "total": int(total),
+                "start": int(args.start), "returned": len(entries), "entries": entries}
     raise SystemExit("unknown esr subcommand: %s" % sub)
 
 
@@ -410,13 +410,15 @@ def _print_full(info):
         print("  %s" % e["note"])
     else:
         print("  registry:     %s" % e.get("esr_contract"))
-        if "total_registry_entries" in e:
-            print("  total keys:   %s (all enclaves)" % e["total_registry_entries"])
+        if "registry_commits" in e:
+            print("  commits:      %s (all enclaves)" % e["registry_commits"])
+        if "enclave_keys" in e:
+            print("  keys:         %s (this enclave)" % e["enclave_keys"])
         if "recent_commits" in e:
             print("  recent state commits for this enclave: %d" % len(e["recent_commits"]))
             for c in e["recent_commits"]:
-                print("    v%s  seq %s  nonce %s  %s  %s  (block %s)"
-                      % (c["version"], c["seq"], c["nonce"],
+                print("    v%s  sequence %s  nonce %s  %s  %s  (block %s)"
+                      % (c["version"], c["sequence"], c["nonce"],
                          c["key_hash"], c["cid"], c["block"]))
         elif e.get("recent_commits_note"):
             print("  %s" % e["recent_commits_note"])
@@ -482,14 +484,16 @@ def build_parser():
 def _add_esr_subs(parent, common):
     esr_sub = parent.add_subparsers(dest="esr_cmd")
     esr_sub.add_parser("address", parents=[common], help="ESR registry address")
-    for name in ("count",):
-        esr_sub.add_parser(name, parents=[common])
+    count = esr_sub.add_parser("count", parents=[common])
+    count.add_argument("--enclave", help="also the number of this enclave's keys")
+    count.add_argument("--contract"); count.add_argument("--rpc")
     for name in ("state", "version", "nonce"):
         sp = esr_sub.add_parser(name, parents=[common])
         sp.add_argument("--enclave", required=True)
         sp.add_argument("--key", required=True)
         sp.add_argument("--contract"); sp.add_argument("--rpc")
     ls = esr_sub.add_parser("list", parents=[common])
+    ls.add_argument("--enclave", required=True)
     ls.add_argument("--start", default=0, type=int)
     ls.add_argument("--limit", default=50, type=int)
     ls.add_argument("--contract"); ls.add_argument("--rpc")

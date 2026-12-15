@@ -418,7 +418,8 @@ The sdk has been tested on the following operating systems:
   trustedzone/securelock registration, and ESR state — without spending gas, run:
   ```sh
   ecld-info
-  ecld-info esr state <key>
+  ecld-info esr state --enclave <ESR wallet> --key <key>
+  ecld-info esr list --enclave <ESR wallet>
   ```
 
 ## Usage

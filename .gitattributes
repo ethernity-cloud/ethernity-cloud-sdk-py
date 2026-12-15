@@ -5,3 +5,5 @@ tests/spec/** -text
 # The byte-identical copy of pox-smart-contract-litvm abi/ECImageRegistryV4.json
 # (tests/test_image_registry_abi.py): no line-ending conversion.
 ethernity_cloud_sdk_py/commands/pynithy/run/image_registry.abi -text
+# The byte-identical copy of pox-smart-contract-litvm abi/EnclaveStateRegistry.json.
+ethernity_cloud_sdk_py/commands/pynithy/build/securelock/src/esr.abi -text

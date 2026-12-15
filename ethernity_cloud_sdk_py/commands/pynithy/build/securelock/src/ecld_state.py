@@ -9,8 +9,9 @@ Gives payload code durable, encrypted state across tasks:
     state.commit("my-key", lambda s: {**s, "n": s.get("n", 0) + 1})
 
 State is encrypted inside the enclave, stored as an IPFS object, and only a
-POINTER (the CID) plus a version goes on-chain. The registry contract keeps one
-entry per (enclave, key) with monotonic versions and optimistic concurrency.
+POINTER (the CID's kind and digest) plus a version goes on-chain. The registry
+contract keeps one entry per (enclave, key) with monotonic versions and
+optimistic concurrency.
 
 ## Why the enclave computes the CID itself
 
@@ -497,8 +498,8 @@ MAX_COMMITS_PER_TASK = 256
 STATE_STAGE_WAIT_SECONDS = 120
 STATE_STAGE_POLL_SECONDS = 2
 
-# The fence (RESERVATION-DESIGN.md section 2): getEntriesFrom is paged by
-# ENTRIES_PAGE entries; StateCommitted logs are read in ranges of at most
+# The fence (RESERVATION-DESIGN.md section 2): keysOf is paged by
+# ENTRIES_PAGE keys; StateCommitted logs are read in ranges of at most
 # LOG_RANGE_BLOCKS blocks, inclusive (the LitVM LiteForge RPC hosted by Zeeve
 # refuses a wider eth_getLogs range: "eth_getLogs range exceeds 3000 blocks;
 # split the range"); a re-commit is looked for every FENCE_POLL_SECONDS and
@@ -609,27 +610,6 @@ def _state_key() -> bytes:
     return _keccak256(DOMAIN_SEP_STATE + material)
 
 
-def looks_like_cid(value) -> bool:
-    """True only for values shaped like an IPFS CID.
-
-    The contract accepts any non-empty string as the pointer, so a buggy writer
-    can commit something that is not a CID (the live registry currently holds
-    one 0x… digest). That is a defect in the writer, not a supported format:
-    such an entry is rejected here rather than fetched, because passing it on
-    means an error at best and a retry-loop at worst.
-
-    CIDv0 is 46 chars starting "Qm"; CIDv1 is base32 starting "b".
-    """
-    cid = (value or "").strip()
-    if not cid or cid.startswith("0x"):
-        return False
-    if cid.startswith("Qm") and len(cid) == 46:
-        return True
-    if cid.startswith("b") and len(cid) >= 46 and cid.islower():
-        return True
-    return False
-
-
 # A state object is stored as the node's Kubo stores it with `add
 # --cid-version=1 --raw-leaves` and its default chunker: in raw sha256 blocks
 # of BLOCK_SIZE bytes (the last one shorter), a single block as it is, several
@@ -695,6 +675,79 @@ def unixfs_cid(content: bytes, block_size: int = BLOCK_SIZE) -> str:
     while len(nodes) > 1:
         nodes = [_pb_file_node(nodes[i:i + LINKS_PER_NODE]) for i in range(0, len(nodes), LINKS_PER_NODE)]
     return _cid_b32(nodes[0][0])
+
+
+# The pointer kinds of a CID whose multihash is sha2-256, in which the
+# EnclaveStateRegistry holds a key's CID (pox-smart-contract-litvm
+# spec/session-rows.json pointerKinds; KIND_CIDV0, KIND_CIDV1_RAW and
+# KIND_CIDV1_DAG_PB of abi/EnclaveStateRegistry.json): a CIDv0 (base58btc of
+# 0x12 0x20 || digest, 46 characters), a CIDv1 of codec raw (0x55) and of
+# codec dag-pb (0x70), each "b" and the base32 of 0x01 codec 0x12 0x20 ||
+# digest (59 characters); the digest is the multihash's 32 bytes.
+KIND_CIDV0 = 1
+KIND_CIDV1_RAW = 2
+KIND_CIDV1_DAG_PB = 3
+_CIDV1_CODEC_OF_KIND = {KIND_CIDV1_RAW: 0x55, KIND_CIDV1_DAG_PB: 0x70}
+_BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def _base58_encode(data: bytes) -> str:
+    n = int.from_bytes(data, "big")
+    out = ""
+    while n:
+        n, r = divmod(n, 58)
+        out = _BASE58[r] + out
+    return "1" * (len(data) - len(data.lstrip(b"\0"))) + out
+
+
+def _base58_decode(text: str) -> bytes:
+    n = 0
+    for c in text:
+        i = _BASE58.find(c)
+        if i < 0:
+            raise ValueError("not base58")
+        n = n * 58 + i
+    body = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    return b"\0" * (len(text) - len(text.lstrip("1"))) + body
+
+
+def cid_pointer(cid: str):
+    """(kind, digest) of `cid`, the pointer the registry holds for it.
+    Raises ValueError for a CID of no pointer kind: of another length, not
+    base58btc or canonical base32, or not a sha2-256 multihash of the kinds'
+    codecs."""
+    text = str(cid)
+    if len(text) == 46 and text.startswith("Qm"):
+        raw = _base58_decode(text)
+        if len(raw) != 34 or raw[:2] != b"\x12\x20" or _base58_encode(raw) != text:
+            raise ValueError(f"{text} is not a CIDv0 of sha2-256")
+        return KIND_CIDV0, raw[2:]
+    if len(text) == 59 and text.startswith("b"):
+        try:
+            raw = base64.b32decode(text[1:].upper() + "=" * (-len(text[1:]) % 8))
+        except ValueError:
+            raise ValueError(f"{text} is not base32") from None
+        if len(raw) != 36 or raw[0] != 0x01 or raw[2:4] != b"\x12\x20" or _cid_b32(raw) != text:
+            raise ValueError(f"{text} is not a CIDv1 of sha2-256")
+        kind = {codec: kind for kind, codec in _CIDV1_CODEC_OF_KIND.items()}.get(raw[1])
+        if kind is None:
+            raise ValueError(f"{text} is a CIDv1 of neither raw nor dag-pb")
+        return kind, raw[4:]
+    raise ValueError(f"{text} is not a CID of a pointer kind")
+
+
+def pointer_cid(kind: int, digest: bytes) -> str:
+    """The CID text of the registry's pointer (kind, digest). Raises
+    ValueError for a kind outside the table or a digest that is not 32
+    bytes."""
+    digest = bytes(digest)
+    if len(digest) != 32:
+        raise ValueError("a pointer's digest is 32 bytes")
+    if kind == KIND_CIDV0:
+        return _base58_encode(b"\x12\x20" + digest)
+    if kind in _CIDV1_CODEC_OF_KIND:
+        return _cid_b32(bytes([0x01, _CIDV1_CODEC_OF_KIND[kind], 0x12, 0x20]) + digest)
+    raise ValueError(f"no pointer kind {kind}")
 
 
 def cidv1_raw(content: bytes) -> str:
@@ -816,7 +869,7 @@ class StateRegistry:
             default = {}
         contract = self._contract()
         kh = _key_hash(key)
-        cid, version, _updated = contract.functions.getState(
+        kind, digest, version, _committed_block = contract.functions.getState(
             self.wallet_address, kh).call(block_identifier=block_identifier)
         own = _task_writes.get(key)
         if own is not None and own[2] > int(version or 0):
@@ -824,15 +877,15 @@ class StateRegistry:
         fenced = _fence_points.get(kh.hex())
         if fenced is not None and fenced[2] >= int(version or 0):
             return fenced
-        if not version or not cid:
+        if not version or not kind:
             return None, default, 0, None
-        if not looks_like_cid(cid):
+        try:
+            cid = pointer_cid(int(kind), digest)
+        except ValueError as refused:
             # Fail loudly rather than returning `default`: treating a broken
             # pointer as "no state" would let the next commit overwrite state
-            # that may still be recoverable once the writer is fixed.
-            raise RuntimeError(
-                f"ESR entry for '{key}' holds a pointer that is not a CID "
-                f"({cid[:32]}…). The committing code is writing a non-CID value.")
+            # that may still be recoverable.
+            raise RuntimeError(f"ESR entry for '{key}' holds no pointer of a CID ({refused})") from None
         blob = self._fetch(key, cid)
         stored = json.loads(_decrypt(blob).decode("utf-8"))
         acl, data = _unwrap(stored)
@@ -1128,8 +1181,11 @@ class StateRegistry:
         # relaying node can only broadcast, or not, exactly what was signed --
         # it cannot alter the nonce the registry will record. 0 = no guard,
         # preserve the stored value. NOTE: the recorded nonce is PUBLIC on-chain.
+        # The CID enters the digest as its pointer (kind, digest), as the
+        # registry holds it (spec/session-commits.json record.digestRule).
+        kind, cid_digest = cid_pointer(cid)
         digest = contract.functions.commitDigest(
-            enclave, key_hash, cid, expected_version, relay_nonce, int(nonce)).call()
+            enclave, key_hash, kind, cid_digest, expected_version, relay_nonce, int(nonce)).call()
 
         from eth_account.messages import encode_defunct
         signature = acct.sign_message(encode_defunct(digest)).signature
@@ -1173,16 +1229,14 @@ class StateRegistry:
         return logs
 
     def _keys(self):
-        """The key hashes of the identity's entries, from getEntriesFrom."""
+        """The key hashes of the identity's entries, from keysOf."""
         contract = self._contract()
-        wallet = self.wallet_address.lower()
         keys, start = [], 0
         while True:
-            enclaves, hashes, _cids, _versions, _updated, total = contract.functions.getEntriesFrom(
-                start, ENTRIES_PAGE).call()
-            keys.extend(kh for enclave, kh in zip(enclaves, hashes) if str(enclave).lower() == wallet)
+            page, total = contract.functions.keysOf(self.wallet_address, start, ENTRIES_PAGE).call()
+            keys.extend(page)
             start += ENTRIES_PAGE
-            if start >= int(total) or not enclaves:
+            if start >= int(total) or not page:
                 return keys
 
     def _log_at_bound(self, key_hash, bound, head):
@@ -1229,7 +1283,8 @@ class StateRegistry:
             log = self._log_at_bound(kh, int(bound), head)
             if log is None:
                 continue
-            stored = json.loads(_decrypt(self._fetch_cid(log.args.cid)).decode("utf-8"))
+            stored = json.loads(_decrypt(self._fetch_cid(
+                pointer_cid(int(log.args.kind), log.args.digest))).decode("utf-8"))
             acl, data = _unwrap(stored)
             if acl is None or (_task_caller != _norm_addr(acl.get("owner"))
                                and _task_caller not in _acl_members(acl, "write")):
@@ -1259,7 +1314,7 @@ class StateRegistry:
                 _apply_locally(record)
             landed = [log for log in self._logs(key_hash, since_block + 1, int(_web3.eth.block_number))
                       if int(log.args.version) > version]
-            if any(log.args.cid == cid for log in landed):
+            if any((int(log.args.kind), bytes(log.args.digest)) == cid_pointer(cid) for log in landed):
                 _fence_points[kh_hex] = (acl, data, version + 1, cid)
                 return record
             if landed:

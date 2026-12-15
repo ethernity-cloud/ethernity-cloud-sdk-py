@@ -101,7 +101,7 @@ def test_a_transfer_mid_step_stops_the_step_and_discards_its_commits(env):
     assert names(env.swift, "session.output.") == [] and names(env.swift, "session.commit.") == []
     assert names(env.swift, "esr.") == [] and names(env.swift, "result") == []
     assert env.ecld_state._held == [] and env.ecld_state._task_relay_nonces == {}
-    assert env.ecld_state._task_writes == {} and env.reg.entry_count() == 0
+    assert env.ecld_state._task_writes == {} and env.reg.commit_seq() == 0
     assert run.app.probe.state()[1:3] == (1, 2)
     # The abandoned handler keeps the beats busy until the tail: stop() beats
     # busy 0 and phase E, the trustedzone deciding 41 or 42 from its outputs.
@@ -137,7 +137,7 @@ def test_close_after_a_finished_step_keeps_the_summary_result(env):
     assert names(env.swift, "session.commit.") == envelope["commits"]
     assert envelope["esr"]["wallet"] == env.ecld_state.StateRegistry().wallet_address.lower()
     assert json.loads(content(env.swift, "esr.authorizations.json")) == envelope["esr"]["commits"]
-    assert names(env.swift, "esr.commit.") == [] and env.reg.entry_count() == 1
+    assert names(env.swift, "esr.commit.") == [] and env.reg.commit_seq() == 1
     assert run.app.probe.state()[1:3] == (0, 2)
 
 
@@ -149,7 +149,7 @@ def test_close_before_any_output_stages_the_boot_commits_as_esr_commit_files(env
     files = names(env.swift, "esr.commit.")
     assert len(files) == 1 and files[0].endswith(".0.json") and names(env.swift, "session.commit.") == []
     assert json.loads(content(env.swift, "esr.authorizations.json")) == [json.loads(content(env.swift, files[0]))]
-    assert env.ecld_state._held is None and env.reg.entry_count() == 1
+    assert env.ecld_state._held is None and env.reg.commit_seq() == 1
 
 
 def test_a_control_that_does_not_open_is_ignored(env):
