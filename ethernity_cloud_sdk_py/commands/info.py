@@ -10,7 +10,7 @@ Reads your project's identity from .config.json (or --name / --ipfs) and reports
   ESR           registry address, total keys, and -- with --enclave <wallet> --
                 this enclave's state keys and recent StateCommitted events
   EXECUTION     the project's execution object (.config.json EXECUTION block,
-                tests/spec/execution-spec.json) and the relays per hour its
+                pox-smart-contract-litvm spec/execution-spec.json) and the relays per hour its
                 orders need
 
 Subcommands (default: the full summary):

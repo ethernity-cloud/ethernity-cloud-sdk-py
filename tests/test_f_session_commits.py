@@ -1,5 +1,7 @@
 """The step commit hold and the output envelope (PHASE-D-PLAN.md F.2) against
-tests/spec/session-commits.json: the fixture's ESR wallet signs over the
+pox-smart-contract-litvm spec/session-commits.json at SOURCE_COMMIT
+(tests/litvm_checkout.py; the module skips where no checkout holds the
+commit): the fixture's ESR wallet signs over the
 registry's commitDigest (chain 31337, registry 0x1dc5...) through esr_local
 with the key hashes, CIDs, versions and nonces of the fixture, so a
 two-commit step produces exactly the fixture's two session.commit files and
@@ -16,9 +18,12 @@ import pytest
 from eth_abi import encode
 from eth_account import Account
 
-from tests.f_session_support import BUCKET, ORDER_ID, SPEC, FakeApp, content, load_modules, names
+from tests.f_session_support import BUCKET, ORDER_ID, FakeApp, content, load_modules, names
+from tests.litvm_checkout import not_held, spec_json
 
-F = json.loads((SPEC / "session-commits.json").read_text(encoding="utf-8"))
+F = spec_json("session-commits.json")
+if F is None:
+    pytest.skip(not_held(), allow_module_level=True)
 WITH = F["steps"]["withCommits"]
 WITHOUT = F["steps"]["withoutCommits"]
 RECORDS = WITH["envelope"]["esr"]["commits"]

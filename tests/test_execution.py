@@ -1,20 +1,36 @@
-"""commands/execution.py against tests/spec/execution-spec.json (the copy of
-pox-smart-contract-litvm's fixture): the defaults and the schema rows, the
-three normalization cases, the ten validation cases with their exact
-messages, the EXEC_* parsing and export, the refusal of an EXEC_* or
-ECLD_EXEC_* variable outside ENV_KEYS and of a stored maxCu key, and the
-relays-per-hour default."""
-import json
-from pathlib import Path
-
+"""commands/execution.py against pox-smart-contract-litvm
+spec/execution-spec.json at SOURCE_COMMIT (tests/litvm_checkout.py): the
+defaults and the schema rows, the three normalization cases, the ten
+validation cases with their exact messages, the EXEC_* parsing and export,
+the refusal of an EXEC_* or ECLD_EXEC_* variable outside ENV_KEYS and of a
+stored maxCu key, and the relays-per-hour default. The tests that read the
+file skip where no checkout holds the commit."""
 import pytest
 
 from ethernity_cloud_sdk_py.commands import execution
 from ethernity_cloud_sdk_py.commands.execution import ExecutionError
+from tests.litvm_checkout import not_held, spec_json
 
-SPEC = json.loads((Path(__file__).resolve().parent / "spec" / "execution-spec.json").read_text(encoding="utf-8"))
+SPEC = spec_json("execution-spec.json")
+needs_spec = pytest.mark.skipif(SPEC is None, reason=not_held())
 
 
+def spec_cases(*keys):
+    """The cases at the path `keys` of SPEC, or one placeholder case where no
+    checkout holds the commit (its test skips)."""
+    if SPEC is None:
+        return [None]
+    cases = SPEC
+    for key in keys:
+        cases = cases[key]
+    return cases
+
+
+def case_id(case):
+    return "spec" if case is None else case["name"]
+
+
+@needs_spec
 def test_defaults_are_the_fixtures():
     assert execution.DEFAULTS == SPEC["defaults"]
     assert execution.validate() == SPEC["defaults"]
@@ -22,6 +38,7 @@ def test_defaults_are_the_fixtures():
     assert execution.validate() is not execution.DEFAULTS
 
 
+@needs_spec
 def test_schema_rows_are_the_fixtures_in_order():
     assert [row["key"] for row in execution.SCHEMA] == [row["key"] for row in SPEC["schema"]]
     for ours, theirs in zip(execution.SCHEMA, SPEC["schema"]):
@@ -34,12 +51,14 @@ def test_schema_rows_are_the_fixtures_in_order():
             assert list(ours["values"]) == theirs["values"]
 
 
-@pytest.mark.parametrize("case", SPEC["normalization"]["cases"], ids=lambda c: c["name"])
+@needs_spec
+@pytest.mark.parametrize("case", spec_cases("normalization", "cases"), ids=case_id)
 def test_normalization_case(case):
     assert execution.normalize(case["input"]) == case["output"]
 
 
-@pytest.mark.parametrize("case", SPEC["validationCases"], ids=lambda c: c["name"])
+@needs_spec
+@pytest.mark.parametrize("case", spec_cases("validationCases"), ids=case_id)
 def test_validation_case_names_the_fixtures_message(case):
     with pytest.raises(ExecutionError) as raised:
         execution.validate(case["input"])
@@ -142,6 +161,7 @@ def test_an_ecld_exec_variable_outside_env_keys_is_refused_naming_it():
     execution.check_env({"ECLD_EXEC_MAX_GFLOPS": "150", "EXEC_MAX_CU": "150"}, "ECLD_")
 
 
+@needs_spec
 def test_env_keys_are_the_ten_exec_variables_in_schema_order():
     assert [env for env, _ in execution.ENV_KEYS] == [
         "EXEC_MODE", "EXEC_DURATION_HOURS", "EXEC_PARALLELISM", "EXEC_MAX_GFLOPS",

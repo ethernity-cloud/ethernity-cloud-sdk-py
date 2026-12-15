@@ -1,5 +1,5 @@
 """ecld-init's execution step: the EXECUTION block it writes to .config.json
-is complete (every key of tests/spec/execution-spec.json), ECLD_EXEC_* strings
+is complete (every key of pox-smart-contract-litvm spec/execution-spec.json), ECLD_EXEC_* strings
 are parsed into numbers and booleans, a stored block is kept, and a value
 outside the schema, a stored unknown key or an ECLD_EXEC_* variable outside
 the execution variables ends the run with its message. ecld-init is

@@ -1,15 +1,16 @@
 # Tests
 
-## `spec/` — the shared fixtures, byte for byte
+## The shared fixtures of pox-smart-contract-litvm
 
-`tests/spec/` holds copies of `pox-smart-contract-litvm/spec/*.json` and
-`spec/metadata-keys.md` with that directory's `MANIFEST.sha256` (the
-`sha256sum` text format). The copies are made with a plain file copy, never
-re-serialised, and `.gitattributes` exempts them from line-ending conversion.
-`test_spec_manifest.py` hashes every copy against the manifest and, when a
-`pox-smart-contract-litvm` checkout sits beside this repository, compares the
-bytes with the source. Regenerate the source fixtures there (`spec/make/`,
-`manifest.js` last), then copy the changed files and the manifest here.
+The tests read `pox-smart-contract-litvm`'s `spec/` files with
+`git show <commit>:spec/<name>` at the commit `tests/litvm_checkout.py`
+names (`SOURCE_COMMIT`, 4ec996e6), from the checkout `POX_SMART_CONTRACT_LITVM`
+names, else a `pox-smart-contract-litvm` beside this repository or beside a
+directory above it; each file is held to its line of that commit's
+`spec/MANIFEST.sha256`. Where no checkout holds the commit, the tests that
+read a spec file skip, naming the commit and `POX_SMART_CONTRACT_LITVM`.
+`test_spec_manifest.py` holds the spec files the SDK is held to to that
+manifest.
 
 ## `e2e_testnet_cas.sh` — the CAS-attested testnet, end to end
 

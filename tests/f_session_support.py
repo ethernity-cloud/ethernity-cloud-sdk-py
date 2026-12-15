@@ -1,6 +1,6 @@
 """Stand-ins shared by the WS-F tests (test_f_*.py): the securelock sources
 loaded fresh, a recording MemSwift, the heartbeat reader of
-tests/spec/heartbeat.json, a session environment over esr_local with the
+pox-smart-contract-litvm spec/heartbeat.json, a session environment over esr_local with the
 state registry configured, and the securelock app as the session executor
 and the probe see it (the trustedzone objects it verifies, the objects it
 pushes)."""
@@ -15,7 +15,6 @@ from types import SimpleNamespace
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 SRC = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py/commands/pynithy/build/securelock/src"
-SPEC = Path(__file__).resolve().parent / "spec"
 MODULES = ("etny_exec", "esr_wallet", "ecld_state", "esr_local", "securelock_probe",
            "etny_session_exec", "local_api")
 

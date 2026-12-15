@@ -68,7 +68,7 @@ aliases; new examples, the developer guide, and the build lint all use the
 
 ## The execution object's names
 
-The execution object (`tests/spec/execution-spec.json`, shared with the
+The execution object (pox-smart-contract-litvm `spec/execution-spec.json`, shared with the
 runners and the JS SDK) has one spelling per surface, in schema order:
 
 | Key | `.config.json` (`EXECUTION` block) | `src/.env` (exported by `ecld-publish`) | `ecld-init` env | `ecld-run` flag |

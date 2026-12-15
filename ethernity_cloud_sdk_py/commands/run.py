@@ -25,7 +25,7 @@ funded key (it pays for the order):
     2. ENC_PRIVATE_KEY (.config/.env) -- encrypted; decrypted with ECLD_KEY_PASSWORD
                                      or an interactive prompt
 
-The execution object (commands/execution.py, tests/spec/execution-spec.json)
+The execution object (commands/execution.py, pox-smart-contract-litvm spec/execution-spec.json)
 comes from .config.json's EXECUTION block, the EXEC_* variables of the
 environment over it, and the flags over both: --mode, --duration-hours (or
 --duration), --parallelism, --max-gflops, --headroom, --expected-inputs,

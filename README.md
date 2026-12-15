@@ -307,7 +307,7 @@ The sdk has been tested on the following operating systems:
 
 - **Execution (how an order runs)**: `ecld-init` writes an `EXECUTION` block to
   `.config.json` with every key of the execution object
-  (`tests/spec/execution-spec.json`, shared with the runners and the JS SDK):
+  (pox-smart-contract-litvm `spec/execution-spec.json`, shared with the runners and the JS SDK):
   ```json
   "EXECUTION": {
     "mode": "task",
