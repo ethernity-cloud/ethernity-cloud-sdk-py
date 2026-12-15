@@ -24,7 +24,7 @@ isolated execution.
 
 import hashlib
 import json
-import random
+import secrets
 import string
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -58,9 +58,10 @@ TASK_STATUS_NAMES = {
 
 
 def _challenge(length=20):
-    # Same shape as the trustedzone's enclave challenge (base36).
+    # Same shape as the trustedzone's enclave challenge (base36), drawn from
+    # the operating system's CSPRNG as the PoX 2.0 trustedzones draw theirs.
     alphabet = string.ascii_lowercase + string.digits
-    return "".join(random.choice(alphabet) for _ in range(length))
+    return "".join(secrets.choice(alphabet) for _ in range(length))
 
 
 def _install_esr(default_caller=None, persist=True):
