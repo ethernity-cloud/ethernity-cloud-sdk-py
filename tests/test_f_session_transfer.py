@@ -6,8 +6,8 @@ handler thread cannot be stopped) until the probe's stop() writes the idle
 tail with busy 0 and phase E; a transfer between inputs does the same
 with the boot commits; close after a finished step keeps the summary result
 with the step's commit file (regression); close before any output stages
-the boot commits as esr.commit.*.json (A25); a control failing signature
-verification is ignored; a handler abandoned at its deadline leaves no held
+the boot commits as esr.commit.*.json (A25); a control that does not open
+is ignored; a handler abandoned at its deadline leaves no held
 commit."""
 import json
 import threading
@@ -152,9 +152,9 @@ def test_close_before_any_output_stages_the_boot_commits_as_esr_commit_files(env
     assert env.ecld_state._held is None and env.reg.entry_count() == 1
 
 
-def test_a_control_failing_verification_is_ignored(env):
+def test_a_control_that_does_not_open_is_ignored(env):
     run = env.start(close_after=0.5)
-    run.app.stage("session.control.securelock", "transfer", bad_signature=True)
+    run.app.stage("session.control.securelock", "transfer", refused=True)
     code, result = _run(env, run, lambda: run.app.stage("session.input.0.securelock", "go"))
     assert (code, json.loads(result)["reason"]) == (0, "RUNNING_PERIOD_COMPLETE")
     assert "session.output.0" in run.app.pushed_names()

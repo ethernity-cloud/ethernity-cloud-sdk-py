@@ -112,6 +112,51 @@ class TaskBinding(NamedTuple):
     caller: str
 
 
+class StoreNames(NamedTuple):
+    """The store names of the hand-over's objects; session_input and
+    session_output take the object's number."""
+    task: str
+    ready: str
+    payload: str
+    input: str
+    session_config: str
+    session_input: str
+    session_control: str
+    session_ready: str
+    session_output: str
+    result: str
+    result_code: str
+
+
+def store_names() -> StoreNames:
+    """The names under which the Python trustedzone (etny-pynithy) and this
+    securelock store the hand-over's objects: the Python stack's names (spec
+    heartbeat.json objects.pynithy, securelock.ready bare; the trustedzone's
+    objects for the securelock with the suffix .securelock, the
+    securelock's bare), each object under its store name of today as spec
+    handover.json objects.rule writes it. handover.json objects.names lists
+    the names of etny-nodenithy main, the JavaScript stack's. The fence's
+    name, session.fence.securelock, is etny_session_exec.FENCE_OBJECT (spec
+    session-fence.json objects.pynithy.fence). The securelock reads no
+    object under another name."""
+    return StoreNames(
+        task="task.securelock",
+        ready="securelock.ready",
+        payload="payload.securelock",
+        input="input.securelock",
+        session_config="session.config.securelock",
+        session_input="session.input.{}.securelock",
+        session_control="session.control.securelock",
+        session_ready="session.ready",
+        session_output="session.output.{}",
+        result="result.trustedzone",
+        result_code="result_code.trustedzone",
+    )
+
+
+NAMES = store_names()
+
+
 def envelope_header(kind: int, key_version: int, order_id: int, ct_len: int) -> bytes:
     """The 31-byte header of an envelope of `kind`, its mode the kind's."""
     return ENVELOPE_MAGIC + struct.pack(

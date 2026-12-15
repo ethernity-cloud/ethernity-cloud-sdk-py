@@ -20,18 +20,21 @@ while the template's securelock runs as its __main__ block:
   - the uncaught-exception hooks the template installs.
 
 securelock.py.tmpl is rendered for a mainnet network with no
-ValidatorRegistry, so it loads the key and the certificate from the session
-paths, which the test maps to files of its own, and is executed as __main__
-with stand-ins for etny_crypto (AES-256-GCM sealing under the SHA-256 of the
-recipient's public key, ECDSA over P-384 with SHA-256), web3 (the PoX and
-Image Registry answers of one order), swift_stream_service (esr_local's
-MemSwift), exit() and time.sleep (capped at 0.02 s). The securelock modules
-are loaded anew from src/. The last tests read the template and its modules:
-they write to stdout and stderr only through the logging module and print()
-at the places KNOWN_PRINTS names, and no comment holds a print or logging
-call."""
+ValidatorRegistry, so it loads the key, the certificate and its suite-2 seed
+from the session paths, which the test maps to files of its own, reads the
+trustedzone's key set on the -unsafe road (K1 to K5), and is executed as
+__main__ with stand-ins for web3 (the PoX and Image Registry answers of one
+order, the trustedzone's key set among them), swift_stream_service
+(esr_local's MemSwift, which plays the trustedzone of the hand-over of suite
+2: it holds task.securelock sealed to the securelock's key, opens the ready
+object the securelock writes and then seals the payload, the input and the
+session's objects under Kf), exit() and time.sleep (capped at 0.02 s). The
+securelock modules are loaded anew from src/. No key of the hand-over (the
+seed, the PSK, Kf, Kb) is written either. The last tests read the template
+and its modules: they write to stdout and stderr only through the logging
+module and print() at the places KNOWN_PRINTS names, and no comment holds a
+print or logging call."""
 import ast
-import base64
 import builtins
 import hashlib
 import io
@@ -50,10 +53,8 @@ from types import SimpleNamespace
 
 import pytest
 from cryptography import x509
-from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.x509.oid import NameOID
 
 from tests.f_session_support import SRC, load_modules
@@ -64,6 +65,7 @@ ORDER_ID = 4101
 CHALLENGE = "k7p2x9qv4m1zr8t3hw6n"
 SESSION_NAME = "etny-suite-securelock"
 POX = "0x00000000000000000000000000000000000000A1"
+CHAIN_ID = 8995
 REGISTRY = "0x00000000000000000000000000000000000000B2"
 OWNER = "0x" + "11" * 20
 NODE = "0x" + "22" * 20
@@ -79,6 +81,9 @@ RENDERED = {
 }
 KEY_FILE = f"/private/{SESSION_NAME}/key.pem"
 CERT_FILE = f"/app/{SESSION_NAME}/cert.pem"
+SEED_FILE = f"/private/{SESSION_NAME}/SUITE2_KEY"
+SL_SEED = hashlib.sha256(b"log confidentiality securelock seed").digest()
+TZ_SEED = hashlib.sha256(b"log confidentiality trustedzone seed").digest()
 
 PAYLOAD_MARK = "zq9PAYLOADsecret"
 INPUT = "zq9INPUTsecret"
@@ -103,66 +108,13 @@ def _key_and_cert(name):
 
 
 SL_KEY, SL_CERT = _key_and_cert("SecureLock Enclave")
-TZ_KEY, TZ_CERT = _key_and_cert("Trustedzone Enclave")
+TZ_CERT = _key_and_cert("Trustedzone Enclave")[1]
 # The base64 lines of the securelock's private key.
 KEY_TEXT = tuple(line for line in SL_KEY.decode("ascii").splitlines() if not line.startswith("-----"))
 
 
 def _bytes(value):
     return value.encode("utf-8") if isinstance(value, str) else value
-
-
-def _seal_key(public_key):
-    der = public_key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
-    return hashlib.sha256(der).digest()
-
-
-class _Sealing:
-    """etny_crypto.etny_crypto as the template calls it."""
-
-    @staticmethod
-    def encrypt_with_pub_key(cert_pem, message):
-        cert = x509.load_pem_x509_certificate(_bytes(cert_pem))
-        nonce = os.urandom(12)
-        return AESGCM(_seal_key(cert.public_key())).encrypt(nonce, message, None), nonce
-
-    @staticmethod
-    def encrypted_data_to_base64_json(sealed):
-        ciphertext, nonce = sealed
-        return base64.b64encode(json.dumps({"ciphertext": ciphertext.hex(), "nonce": nonce.hex()}).encode("utf-8"))
-
-    @staticmethod
-    def encrypted_data_from_base64_json(data):
-        fields = json.loads(base64.b64decode(data).decode("utf-8"))
-        return bytes.fromhex(fields["ciphertext"]), bytes.fromhex(fields["nonce"])
-
-    @staticmethod
-    def decrypt(private_key_pem, sealed):
-        key = serialization.load_pem_private_key(_bytes(private_key_pem), None)
-        ciphertext, nonce = sealed
-        return AESGCM(_seal_key(key.public_key())).decrypt(nonce, ciphertext, None)
-
-    @staticmethod
-    def sign_data(private_key_pem, data):
-        return serialization.load_pem_private_key(_bytes(private_key_pem), None).sign(data, ec.ECDSA(hashes.SHA256()))
-
-    @staticmethod
-    def verify_signature(public_key_hex, data, sig_der):
-        point = bytes.fromhex(public_key_hex[2:] if public_key_hex.startswith("0x") else public_key_hex)
-        key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP384R1(), b"\x04" + point)
-        try:
-            key.verify(sig_der, data, ec.ECDSA(hashes.SHA256()))
-        except InvalidSignature:
-            return False
-        return True
-
-
-def _sealed_for_securelock(plaintext):
-    return _Sealing.encrypted_data_to_base64_json(_Sealing.encrypt_with_pub_key(SL_CERT, _bytes(plaintext)))
-
-
-def _opened_by_trustedzone(stored):
-    return _Sealing.decrypt(TZ_KEY, _Sealing.encrypted_data_from_base64_json(stored)).decode("utf-8")
 
 
 def _web3_modules(answers):
@@ -239,13 +191,17 @@ SESSION_CONFIG = {"order_id": ORDER_ID, "close_after_seconds": 1.0, "input_cutof
 
 def _run(monkeypatch, capsys, tmp_path, payload, input_data=INPUT, session=None, inputs=(), config_text=None):
     """The template's securelock run as __main__ over one order: `payload`
-    and `input_data` staged and signed as the trustedzone stages them, the
-    order's metadata their checksums; with `session` (a session.config, or
-    `config_text` as its plain text) a session whose inputs are `inputs`
-    (text, or bytes staged as they are). Returns what was written (text,
-    and messages: the logging module's), the exit code, the payload's
-    signature, and the result and code as the trustedzone opens them."""
+    and `input_data` sealed under Kf as the trustedzone hands them over once
+    the securelock's ready object opened, the order's metadata their
+    checksums; with `session` (a session.config, or `config_text` as its
+    plain text) a session whose inputs are `inputs` (text, or bytes sealed
+    as they are). Returns what was written (text, and messages: the logging
+    module's), the exit code, the keys of the hand-over, and the result and
+    code as the trustedzone opens them under Kb."""
     mods = load_modules(monkeypatch)
+    kem, handover, key_set = mods["suite2_kem"].KEM, mods["suite2_handover"], mods["suite2_key_set"]
+    _, sl_public = kem.key_pair(SL_SEED)
+    tz_private, tz_public = kem.key_pair(TZ_SEED)
     for name in ("models", "log_text"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     monkeypatch.setattr(mods["etny_session_exec"], "TICK_SECONDS", 0.02)
@@ -259,26 +215,40 @@ def _run(monkeypatch, capsys, tmp_path, payload, input_data=INPUT, session=None,
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("ETNY_ORDER_ID", str(ORDER_ID))
 
-    store = mods["esr_local"].MemSwift()
     sha = lambda text: hashlib.sha256(_bytes(text)).hexdigest()
-
-    def put(name, data):
-        store._store[f"{BUCKET}/{name}"] = _bytes(data)
-
-    def stage(name, plaintext):
-        signature = _Sealing.sign_data(TZ_KEY, _bytes(plaintext)).hex()
-        put(name + ".sig", _sealed_for_securelock(signature))
-        put(name, _sealed_for_securelock(plaintext))
-        return signature
-
-    put(".env", "ETNY_ORDER_ID=%d\n" % ORDER_ID)
-    stage("task.securelock", json.dumps({"order_id": ORDER_ID, "challenge": CHALLENGE}))
-    payload_signature = stage("payload.securelock", payload)
-    stage("input.securelock", input_data)
+    task_text = json.dumps({"order_id": ORDER_ID, "challenge": CHALLENGE, "caller": OWNER, "handover": 3},
+                           separators=(",", ":"))
+    task, task_context = handover.seal_envelope(sl_public, handover.KIND_TASK, 1, ORDER_ID, task_text.encode("utf-8"),
+                                                CHAIN_ID, POX)
+    psk = mods["suite2_hpke"].export(task_context, handover.PSK_LABEL, handover.PSK_BYTES)
+    psk_id = handover.HANDOVER_LABEL + hashlib.sha256(task).digest()
+    keys = SimpleNamespace(kb=None, kf=None, psk=psk)
+    forward = []
     if session is not None or config_text is not None:
-        stage("session.config.securelock", config_text if config_text is not None else json.dumps(session))
-    for seq, data in enumerate(inputs):
-        stage(f"session.input.{seq}.securelock", data)
+        forward.append(("session.config.securelock", config_text if config_text is not None else json.dumps(session)))
+    forward += [(f"session.input.{seq}.securelock", data) for seq, data in enumerate(inputs)]
+    forward += [("payload.securelock", payload), ("input.securelock", input_data)]
+
+    class _Trustedzone(mods["esr_local"].MemSwift):
+        """The store, and the trustedzone's end of the hand-over: once the
+        ready object is written it opens it and seals the forward objects
+        under Kf."""
+
+        def put_file_content(self, bucket, object_name, prefix, io_obj):
+            answer = super().put_file_content(bucket, object_name, prefix, io_obj)
+            if object_name == "securelock.ready":
+                _, context = handover.open_envelope(io_obj.getvalue(), handover.KIND_READY, ORDER_ID, tz_private,
+                                                    CHAIN_ID, POX, psk, psk_id)
+                keys.kf = mods["suite2_hpke"].export(context, handover.FORWARD_LABEL, 32)
+                keys.kb = mods["suite2_hpke"].export(context, handover.BACK_LABEL, 32)
+                for counter, (name, plaintext) in enumerate(forward):
+                    self._store[f"{BUCKET}/{name}"] = handover.seal_object(keys.kf, handover.FORWARD, name, counter,
+                                                                           _bytes(plaintext))
+            return answer
+
+    store = _Trustedzone()
+    store._store[f"{BUCKET}/.env"] = b"ETNY_ORDER_ID=%d\n" % ORDER_ID
+    store._store[f"{BUCKET}/task.securelock"] = task
 
     answers = {
         POX: {
@@ -290,20 +260,19 @@ def _run(monkeypatch, capsys, tmp_path, payload, input_data=INPUT, session=None,
         REGISTRY: {
             "getLatestTrustedZoneImageCertPublicKey":
                 lambda name, version: ("QmTrustedzone", TZ_CERT.decode("ascii"), "QmCompose"),
+            "trustedZoneImageKeySet": lambda image_hash, suite: key_set.build_value(tz_public, 1),
         },
     }
     web3, middleware = _web3_modules(answers)
-    crypto = types.ModuleType("etny_crypto")
-    crypto.etny_crypto = _Sealing
     swift = types.ModuleType("swift_stream_service")
     swift.SwiftStreamService = lambda *args, **kwargs: store
-    for name, module in (("web3", web3), ("web3.middleware", middleware),
-                         ("etny_crypto", crypto), ("swift_stream_service", swift)):
+    for name, module in (("web3", web3), ("web3.middleware", middleware), ("swift_stream_service", swift)):
         monkeypatch.setitem(sys.modules, name, module)
 
-    files = {KEY_FILE: tmp_path / "key.pem", CERT_FILE: tmp_path / "cert.pem"}
+    files = {KEY_FILE: tmp_path / "key.pem", CERT_FILE: tmp_path / "cert.pem", SEED_FILE: tmp_path / "SUITE2_KEY"}
     files[KEY_FILE].write_bytes(SL_KEY)
     files[CERT_FILE].write_bytes(SL_CERT)
+    files[SEED_FILE].write_bytes(SL_SEED.hex().encode("ascii"))
     real_exists = os.path.exists
     monkeypatch.setattr(os.path, "exists", lambda path: path in files or real_exists(path))
 
@@ -326,11 +295,11 @@ def _run(monkeypatch, capsys, tmp_path, payload, input_data=INPUT, session=None,
         except SystemExit as stop:
             run.exit_code = stop.code
     run.store = store
-    run.payload_signature = payload_signature
+    run.keys = keys
     stored = lambda name: store._store.get(f"{BUCKET}/{name}")
-    run.result = _opened_by_trustedzone(stored("result.trustedzone")) if stored("result.trustedzone") else None
-    run.code = _opened_by_trustedzone(stored("result_code.trustedzone")) if stored("result_code.trustedzone") else None
-    run.opened = lambda name: _opened_by_trustedzone(stored(name))
+    run.opened = lambda name: handover.open_object(stored(name), keys.kb, handover.BACK, name)[0].decode("utf-8")
+    run.result = run.opened("result.trustedzone") if stored("result.trustedzone") else None
+    run.code = run.opened("result_code.trustedzone") if stored("result_code.trustedzone") else None
     return run
 
 
@@ -340,7 +309,8 @@ def _result_line(code, text):
 
 
 def _secrets_of(run):
-    return SECRETS + (run.payload_signature,)
+    keys = [run.keys.psk.hex(), SL_SEED.hex()] + [key.hex() for key in (run.keys.kf, run.keys.kb) if key]
+    return SECRETS + tuple(keys)
 
 
 def test_a_plain_task_that_succeeds_writes_its_code_length_and_sha256_alone(monkeypatch, capsys, tmp_path):

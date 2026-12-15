@@ -130,7 +130,6 @@ def test_a_two_commit_step_stages_exactly_the_fixtures_files_and_envelope(env):
         assert content(env.swift, f["name"]) == f["content"].encode("utf-8")
     assert env.app.pushed_names() == ["session.output.3"]
     assert env.app.pushed_data("session.output.3") == WITH["envelopeJson"]
-    assert env.app.pushed[0][2] == f"k7p2x9qv4m1zr8t3hw6n:{ORDER_ID}:session.output.3:"
     assert json.loads(env.app.pushed_data("session.output.3"))["commits"] == WITH["envelope"]["commits"]
     assert content(env.swift, "esr.authorizations.json") == F["authorizations"]["afterSteps"][0]["content"].encode()
     assert names(env.swift, "esr.commit.") == []

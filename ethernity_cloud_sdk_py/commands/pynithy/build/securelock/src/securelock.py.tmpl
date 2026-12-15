@@ -26,7 +26,6 @@ from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.backends import default_backend
 from cryptography.x509.extensions import UnrecognizedExtension
-from etny_crypto import etny_crypto as crypto
 from web3 import Web3
 from web3.middleware import ExtraDataToPOAMiddleware
 from etny_exec import execute_task_v3, TaskStatus
@@ -37,7 +36,11 @@ from swift_stream_service import SwiftStreamService
 # only at runtime, inside the enclave, where it cannot be diagnosed).
 import esr_wallet
 import securelock_probe
+import suite2_handover
+import suite2_kem
+import suite2_key_set
 from log_text import error_class, result_digest
+from suite2_handover import NAMES
 # Suppress pkg_resources warning if using web3
 import warnings
 warnings.filterwarnings("ignore", category=UserWarning, module="web3")
@@ -63,13 +66,36 @@ threading.excepthook = _log_uncaught_thread_exception
 
 
 class EtnySecureLock:
-    def __init__(self, cert_pem: str, private_key_pem: str, swiftStreamClient: SwiftStreamService):
+    # The Image Registry's reads of a trustedzone image's suite-2 key set
+    # and session name (ECImageRegistryV4; spec key-set.json registry), and
+    # the key store's of the members' record of a key set's digest
+    # (ethernity-cas ValidatorRegistry keyStore(), CasKeyStore identityKey).
+    KEY_SET_ABI = [
+        {"name": "trustedZoneImageKeySet", "type": "function", "stateMutability": "view",
+         "inputs": [{"type": "string"}, {"type": "uint8"}], "outputs": [{"type": "bytes"}]},
+        {"name": "getTrustedZoneImageSession", "type": "function", "stateMutability": "view",
+         "inputs": [{"type": "string"}], "outputs": [{"type": "string"}]},
+    ]
+    KEY_STORE_ABI = [
+        {"name": "keyStore", "type": "function", "stateMutability": "view",
+         "inputs": [], "outputs": [{"type": "address"}]},
+        {"name": "identityKey", "type": "function", "stateMutability": "view",
+         "inputs": [{"type": "string"}],
+         "outputs": [{"type": "uint32"}, {"type": "bytes"}, {"type": "uint64"}]},
+    ]
+    # The suite of the key sets the securelock reads.
+    SUITE = 2
+
+    def __init__(self, cert_pem: str, private_key_pem: str, suite2_key, swiftStreamClient: SwiftStreamService):
         self.swift_stream_service = swiftStreamClient
         self.version = 'v3'
         logging.info(f'ETNY Pynithy [{self.version}]')
         self.__set_initializers()
         self.private_key_pem = private_key_pem
         self.cert_pem = cert_pem
+        # The securelock's suite-2 decapsulation key (suite2_kem), held in
+        # memory alone; None where the enclave holds no seed.
+        self.suite2_key = suite2_key
         self.save_pub_cert()
         self.__load_env()
         self.read_contract_abi()
@@ -78,10 +104,6 @@ class EtnySecureLock:
         self.print_env()
     def __set_initializers(self):
         self.is_valid_client_data = False
-        self.payload = 'payload.securelock'
-        self.input = 'input.securelock'
-        self.result = 'result.trustedzone'
-        self.result_code = 'result_code.trustedzone'
         self.result_file = '/app/result.txt'
         self.transaction_file = '/app/transaction.txt'
         # Chain identity, substituted at BUILD by pyfreeze.sh from the selected
@@ -98,11 +120,19 @@ class EtnySecureLock:
         self.chain_id = __CHAIN_ID__
         self.web3_provider = '__RPC_URL__'
         self.etny_bucket = "__BUCKET_NAME__"
-        self.trustedzone_public_key = ''
-        self.trustedzone_public_key_pem = ''
-        self.trustedzone_image_hash = ''
-        self.trustedzone_composer_hash = ''
+        # The trustedzone's suite-2 public key and its key set's keyVersion,
+        # from its key set in the Image Registry.
+        self.trustedzone_key = None
+        self.trustedzone_key_version = None
+        # task.securelock's binding (order_id, challenge) and task caller.
         self.task_binding = None
+        self.task_caller = None
+        # The hand-over's PSK and psk_id, from task.securelock, until the
+        # ready object is sealed; then the directions' keys (Kf, Kb) and
+        # counters, held in memory alone.
+        self.psk = None
+        self.psk_id = None
+        self.directions = None
         # The ready object and heartbeat (securelock_probe), started once the
         # trustedzone bound the task; None without a binding.
         self.probe = None
@@ -178,6 +208,54 @@ class EtnySecureLock:
         cert_pem = certificate.public_bytes(encoding=serialization.Encoding.PEM)
         logging.info("Generated key and cert in memory based on MR_ENCLAVE")
         return private_key_pem, cert_pem
+
+    # The suite-2 seed as the session injects it: the secret of kind
+    # hybrid-kem-seed as 64 lower-case hex digits (spec secret-kinds.json
+    # injection).
+    SEED_FORM = re.compile(r'[0-9a-f]{64}')
+
+    @staticmethod
+    def suite2_seed_of(text: bytes):
+        """The 32-byte seed of the injected file's bytes `text`, or None for
+        a text outside SEED_FORM."""
+        try:
+            value = text.decode('ascii')
+        except UnicodeDecodeError:
+            return None
+        return bytes.fromhex(value) if EtnySecureLock.SEED_FORM.fullmatch(value) else None
+
+    @staticmethod
+    def unsafe_suite2_seed():
+        """The suite-2 seed of an enclave that signs its own certificate
+        (spec key-set.json value.unsafeSeed): derive_suite2_seed(0) of the
+        compiled key-generation module, the securelock's role, which derives
+        it from the measurement (etny-nodenithy main 429b606
+        v3/build/trustedzone/src/get_sgx_report.c), as 64 hex digits. None
+        where the module exports no derive_suite2_seed or answers none: the
+        enclave then holds no suite-2 key."""
+        sgx_lib = ctypes.CDLL('/etny-securelock/get_sgx_report.so')
+        try:
+            derive = sgx_lib.derive_suite2_seed
+        except AttributeError:
+            logging.error("the key-generation module derives no suite-2 seed")
+            return None
+        derive.restype = ctypes.c_char_p
+        derive.argtypes = [ctypes.c_int]
+        seed_hex = derive(0)
+        return EtnySecureLock.suite2_seed_of(seed_hex) if seed_hex else None
+
+    @staticmethod
+    def suite2_key_pair(seed):
+        """(decapsulation key, public key) of `seed`, or (None, None) for no
+        seed and for a seed that gives no key pair (its P-384 scalar 0 or not
+        below the group order)."""
+        if seed is None:
+            return None, None
+        try:
+            return suite2_kem.KEM.key_pair(seed)
+        except ValueError as refusal:
+            logging.error(f"suite-2 seed refused: {refusal}")
+            return None, None
 
     # The node-supplied bucket .env may only contribute the per-task order id.
     # Everything else the securelock trusts is a per-network build constant
@@ -356,29 +434,95 @@ class EtnySecureLock:
                     raise ValueError(self.task_result)
 
     def prepare_task(self):
-        """Before the payload wait: the order metadata, the trustedzone's
-        certificate and the task binding, so a result can be reported and
-        the heartbeat's AAD exists before any payload arrives."""
+        """Before the payload wait, the first steps of the hand-over of suite
+        2 (spec handover.json securelock): the order metadata, task.securelock
+        opened under the securelock's own key, and the trustedzone's key set
+        read and checked. A step that fails raises: no ready object is
+        written and nothing runs."""
         self.load_order_metadata()
-        self.__get_trustedzone_public_key()
-        self.wait_for_task_binding()
-        self.__load_task_binding()
+        self.wait_for_trustedzone(self.etny_bucket, NAMES.task)
+        self.__open_task()
+        self.__read_trustedzone_key()
 
-    def wait_for_task_binding(self, timeout: int = 3600):
-        """Waits for task.securelock, which the trustedzone stages ahead of
-        payload.securelock, or for the payload without it: a payload present
-        with no binding comes from a trustedzone that writes none."""
-        for _ in range(timeout):
-            if self.swift_stream_service.is_object_in_bucket(self.etny_bucket, 'task.securelock')[0]:
-                return
-            if self.swift_stream_service.is_object_in_bucket(self.etny_bucket, self.payload)[0]:
-                return
-            time.sleep(1)
+    def __open_task(self):
+        """task.securelock as the bytes the store holds, opened as an
+        envelope of kind 0x05 for this order under the securelock's suite-2
+        key: the task binding, the task caller, and the PSK and psk_id of the
+        ready object."""
+        if self.suite2_key is None:
+            raise ValueError('this securelock holds no suite-2 key: task.securelock is not opened')
+        binding, self.psk, self.psk_id = suite2_handover.open_task(
+            self.__get_file_bytes(NAMES.task), self.order_id, self.suite2_key, self.chain_id,
+            self.smart_contract_address)
+        self.task_binding = {"order_id": binding.order_id, "challenge": binding.challenge}
+        self.task_caller = binding.caller
+        logging.info(f"task.securelock opened: order {binding.order_id}, task caller {binding.caller}")
+
+    def unsafe_road(self):
+        """Whether the securelock reads key sets on the -unsafe road (spec
+        key-set.json readers.securelock, readers.unsafe): where its build
+        bakes no ValidatorRegistry, it reads no session name and no key store
+        and applies K1 to K5; else K1 to K7, the members' record read through
+        the baked ValidatorRegistry's keyStore()."""
+        return not self.validator_registry_address or self.validator_registry_address.startswith('__')
+
+    def __read_trustedzone_key(self):
+        """The trustedzone's suite-2 key: the key set of the newest
+        certified entry of the trustedzone's name (field 2 of the request's
+        image string) in the Image Registry, checked by K1 to K7, or K1 to K5
+        on the -unsafe road. Raises on a value that fails."""
+        name = self._metadata.trustedzone_image_name
+        tz_hash = self.image_registry.caller().getLatestTrustedZoneImageCertPublicKey(name, 'v3')[0]
+        registry = self.w3.eth.contract(address=self.image_registry_address, abi=self.KEY_SET_ABI).caller()
+        value = bytes(registry.trustedZoneImageKeySet(tz_hash, self.SUITE))
+        if self.unsafe_road():
+            why = suite2_key_set.value_refusal(value)
+        else:
+            session = registry.getTrustedZoneImageSession(tz_hash)
+            validator_registry = self.w3.eth.contract(
+                address=self.w3.to_checksum_address(self.validator_registry_address), abi=self.KEY_STORE_ABI)
+            store = self.w3.eth.contract(address=validator_registry.caller().keyStore(),
+                                         abi=self.KEY_STORE_ABI).caller()
+            why = suite2_key_set.attested_refusal(
+                value, session, lambda record: tuple(store.identityKey(record)[:2]))
+        if why is not None:
+            raise ValueError(f"the key set of trustedzone image {tz_hash} ({name}) is refused ({why})")
+        self.trustedzone_key = suite2_key_set.public_key(value)
+        self.trustedzone_key_version = suite2_key_set.key_version(value)
+        logging.info(f"trustedzone key set taken: {tz_hash}, keyVersion {self.trustedzone_key_version}")
+
+    def write_ready(self, plaintext: str):
+        """The hand-over's ready object: `plaintext` sealed as an envelope of
+        kind 0x06 in mode PSK to the trustedzone's key, with fresh
+        encapsulation randomness, and written under its store name; Kf and
+        Kb kept for the run. A refused put raises."""
+        envelope, kf, kb = suite2_handover.seal_ready(
+            self.trustedzone_key, self.trustedzone_key_version, self.order_id, plaintext.encode('utf-8'),
+            self.psk, self.psk_id, self.chain_id, self.smart_contract_address)
+        self.__put(NAMES.ready, envelope)
+        self.directions = suite2_handover.Directions(kf, kb)
+        self.psk = None
+        self.psk_id = None
+
+    def read_trustedzone_bytes(self, object_name: str) -> bytes:
+        """The plaintext of the trustedzone's object `object_name`, a forward
+        ECH2 object opened under Kf (suite2_handover.Directions). An object
+        that does not open raises ObjectRefused."""
+        return self.directions.read(object_name, self.__get_file_bytes(object_name))
+
+    def read_trustedzone_object(self, object_name: str) -> str:
+        """read_trustedzone_bytes as UTF-8 text."""
+        return self.read_trustedzone_bytes(object_name).decode('utf-8')
+
+    def push_to_trustedzone(self, text: str, object_name: str):
+        """`text` written for the trustedzone under `object_name`, a back
+        ECH2 object sealed under Kb. A refused put raises."""
+        self.__put(object_name, self.directions.write(object_name, text.encode('utf-8')))
 
     def start_probe(self):
-        """The ready object and the heartbeat of a bound task. The probe is
-        kept only once its ready object is written: a refused put raises
-        with self.probe still None, so no idle tail is beaten under a key the
+        """The ready object and the heartbeat of the task. The probe is kept
+        only once its ready object is written: a refused put raises with
+        self.probe still None, so no idle tail is beaten under a key the
         trustedzone never received."""
         if not self.task_binding:
             return
@@ -392,9 +536,51 @@ class EtnySecureLock:
         if self.probe is not None:
             self.probe.stop()
 
+    # The texts of a payload and an input whose bytes are not UTF-8 (spec
+    # suite2-envelope.json binding.ends.texts).
+    PAYLOAD_NOT_TEXT = 'PAYLOAD DOES NOT DECRYPT TO UTF-8 TEXT'
+    INPUT_NOT_TEXT = 'INPUT DOES NOT DECRYPT TO UTF-8 TEXT'
+
+    @staticmethod
+    def handed_text(data: bytes):
+        """The text the securelock runs of a payload or an input the
+        trustedzone handed over as an ECH2 object, which carries the
+        plaintext's bytes (spec handover.json stored): the bytes as UTF-8,
+        or None where they are not. The specification leaves the
+        securelock's end for bytes that are not UTF-8 open; validate_client_
+        payload ends such a payload under code 6 and such an input under
+        code 7 with the texts the trustedzones sign where they hand text
+        over (PAYLOAD_NOT_TEXT, INPUT_NOT_TEXT)."""
+        try:
+            return data.decode('utf-8')
+        except UnicodeDecodeError:
+            return None
+
+    def __handed_object(self, object_name: str, refusal: str):
+        """The plaintext of the forward object `object_name`; None where it
+        does not open, the task's code then SIGNATURE_ERROR and its result
+        `refusal`."""
+        try:
+            return self.read_trustedzone_bytes(object_name)
+        except suite2_handover.ObjectRefused as refused:
+            logging.error(str(refused))
+            self.task_code = TaskStatus.SIGNATURE_ERROR
+            self.task_result = refusal
+            return None
+
     def validate_client_payload(self):
-        payload_data = self.__get_file_content_and_decrypt(self.payload)
-        input_data = self.__get_file_content_and_decrypt(self.input)
+        """The payload and the input, forward objects of the hand-over that
+        open under Kf: an object that does not open ends the task under code
+        20 (SIGNATURE_ERROR), with the text of a signature that does not
+        verify, and nothing runs. Their SHA-256 is held to the request's
+        checksums, and their bytes are taken as the text the payload runs
+        with (handed_text)."""
+        payload_data = self.__handed_object(NAMES.payload, 'INVALID PAYLOAD SIGNATURE')
+        if payload_data is None:
+            return
+        input_data = self.__handed_object(NAMES.input, 'INVALID INPUT SIGNATURE')
+        if input_data is None:
+            return
         # Assume is_valid_client_data is False by default; we'll set to True only if all checks pass.
 
         def validate_checksum(metadata_obj, data, owner, error_code, error_msg):
@@ -444,12 +630,24 @@ class EtnySecureLock:
                 self.task_result = 'INPUT CHECKSUM CHECK ERROR'
                 input_valid = False
 
-        if payload_valid and input_valid:
-            self.is_valid_client_data = True
+        if not (payload_valid and input_valid):
+            return
+        self.payload_data = self.handed_text(payload_data)
+        if self.payload_data is None:
+            self.task_code = TaskStatus.PAYLOAD_CHECKSUM_ERROR
+            self.task_result = self.PAYLOAD_NOT_TEXT
+            return
+        self.input_data = self.handed_text(input_data)
+        if self.input_data is None:
+            self.task_code = TaskStatus.INPUT_CHECKSUM_ERROR
+            self.task_result = self.INPUT_NOT_TEXT
+            return
+        self.is_valid_client_data = True
+
     def wait_for_payload_and_input(self):
         logging.info('Waiting for payload and input')
-        self.wait_for_trustedzone(self.etny_bucket, self.payload)
-        self.wait_for_trustedzone(self.etny_bucket, self.input)
+        self.wait_for_trustedzone(self.etny_bucket, NAMES.payload)
+        self.wait_for_trustedzone(self.etny_bucket, NAMES.input)
 
     def wait_for_trustedzone(self, bucket_name: str, object_name: str, timeout: int = 3600):
         i = 0
@@ -823,22 +1021,14 @@ class EtnySecureLock:
         self.order_id = int(os.getenv('ETNY_ORDER_ID'))
 
     def save_result(self):
-        # Signed over the task binding when the trustedzone supplied one
-        # ("<challenge>:<order_id>:" ahead of the data), so each signature
-        # attests this order and this run's challenge; the data itself is
-        # pushed unchanged. Without a binding (older trustedzone) the bare
-        # data is signed, which that trustedzone verifies.
-        if not self.trustedzone_public_key_pem:
-            # Reached only when prepare_task failed before it read the
-            # trustedzone's certificate, which the result is encrypted to, and
-            # the task binding it is signed over; every later path holds both
-            # from prepare_task.
-            self.__get_trustedzone_public_key()
-            self.__load_task_binding()
-        binding = getattr(self, "task_binding", None)
-        prefix = f"{binding['challenge']}:{binding['order_id']}:" if binding else ""
-        self.encrypt_file_and_push_to_swifstream(str(self.task_result), self.result, signed_prefix=prefix)
-        self.encrypt_file_and_push_to_swifstream(str(self.task_code), self.result_code, signed_prefix=prefix)
+        """The result and its code, back objects of the hand-over under Kb
+        (spec handover.json objects). Raises where the ready object was not
+        written: nothing is sealed for the trustedzone before it, and no
+        result is written."""
+        if self.directions is None:
+            raise RuntimeError('the hand-over gave no back key: no result is written')
+        self.push_to_trustedzone(str(self.task_result), NAMES.result)
+        self.push_to_trustedzone(str(self.task_code), NAMES.result_code)
     def save_pub_cert(self):
         self.swift_stream_service.create_bucket(self.etny_bucket)
         if self.cert_pem:
@@ -869,19 +1059,13 @@ class EtnySecureLock:
                 f'{self.validator_registry_address}; the trustedzone ends the '
                 f'order as a dApp fault.')
             raise ValueError(self.task_result)
-        self.payload_data = self.__get_file_content_and_decrypt(self.payload)
-        self.input_data = self.__get_file_content_and_decrypt(self.input)
-        self.payload_signature = self.__get_file_content_and_decrypt(self.payload + ".sig")
-        self.input_signature = self.__get_file_content_and_decrypt(self.input + ".sig")
-
-        self.validate_trustedzone_data()
         self.configure_state_registry()
         # Interactive session: the trustedzone stages session.config when the
         # request asked for one; the executor keeps the payload context alive,
         # streams inputs/outputs, and finalizes with a SUCCESS summary when
         # the running period completes (see etny_session_exec).
         status, _ = self.swift_stream_service.is_object_in_bucket(
-            self.etny_bucket, 'session.config.securelock')
+            self.etny_bucket, NAMES.session_config)
         if status:
             from etny_session_exec import run_session
             logging.info('Interactive session mode')
@@ -907,8 +1091,8 @@ class EtnySecureLock:
         # Defence in depth; the trustedzone (separate enclave) and the caller
         # bound into each commit's CID remain the authoritative layers. The
         # re-stamped ledger and the task binding are then attested inside the
-        # result envelope save_result signs, so the trustedzone reads them
-        # from the signature rather than from the node's storage.
+        # result envelope save_result seals under Kb, so the trustedzone reads
+        # them from the hand-over rather than from the node's storage.
         attestation = None
         try:
             import ecld_state
@@ -934,7 +1118,7 @@ class EtnySecureLock:
     @staticmethod
     def _attach_task_attestation(task_result, attestation, binding):
         """Attest this securelock's view of the task inside the result envelope
-        the identity key signs (save_result). esr.wallet is the enclave's ESR
+        save_result seals under Kb. esr.wallet is the enclave's ESR
         address and esr.commits the signed authorization records it staged
         (the same objects staged to esr.authorizations.json), taken AFTER
         restamp_ledger_caller so they carry the attested caller; the payload's
@@ -1002,154 +1186,22 @@ class EtnySecureLock:
         except Exception as e:
             logging.error(f"ESR_STATE_ERROR: could not configure StateRegistry: {e}")
 
-    def validate_trustedzone_data(self):
-        """
-        Validates signatures of payload and input from trustedzone using the trustedzone public key.
-        """
-        # Validate payload signature
-
-        self.__get_trustedzone_public_key()
-
-        logging.debug(f"Trustedzone Public Key (hex): {self.trustedzone_public_key}")
-
-        sig_der_payload = bytes.fromhex(self.payload_signature)
-        if not crypto.verify_signature(self.trustedzone_public_key, self.payload_data.encode('utf-8'), sig_der_payload):
-            logging.error("Payload signature validation failed")
-            raise ValueError('INVALID PAYLOAD SIGNATURE')  # Or set error state as needed
-
-        # Validate input signature
-        sig_der_input = bytes.fromhex(self.input_signature)
-        if not crypto.verify_signature(self.trustedzone_public_key, self.input_data.encode('utf-8'), sig_der_input):
-            logging.error("Input signature validation failed")
-            raise ValueError('INVALID INPUT SIGNATURE')  # Or set error state as needed
-
-        logging.info("Trustedzone signatures validated successfully")
-
-        # Authenticated task caller: the DO-request owner, read from the PoX
-        # contract by the TRUSTEDZONE and forwarded over this same signed
-        # channel (caller.securelock + .sig). Optional -- an older trustedzone
-        # does not send it, and the state ACL then treats the task as
-        # anonymous. NEVER accepted without a valid trustedzone signature.
-        self.task_caller = None
-        try:
-            caller_value = self.__get_file_content_and_decrypt('caller.securelock')
-            caller_sig = self.__get_file_content_and_decrypt('caller.securelock.sig')
-            if crypto.verify_signature(
-                    self.trustedzone_public_key,
-                    caller_value.encode('utf-8'),
-                    bytes.fromhex(caller_sig)):
-                self.task_caller = caller_value.strip()
-                logging.info(f"Task caller attested by trustedzone: {self.task_caller}")
-            else:
-                logging.error(
-                    "caller.securelock signature validation FAILED; "
-                    "treating task as anonymous")
-        except Exception as e:
-            logging.info(
-                f"No attested task caller supplied "
-                f"({e.__class__.__name__}); treating task as anonymous")
-
-    def __load_task_binding(self):
-        # Task binding: the order id and enclave challenge the trustedzone
-        # generated for this task, forwarded as task.securelock + .sig. When
-        # present (and only with a valid trustedzone signature) the result and
-        # the code are signed over "<challenge>:<order_id>:" and the envelope
-        # carries both, so the trustedzone can refuse a result captured from
-        # any other run. Absent with an older trustedzone, which then verifies
-        # the bare result as before. Loaded once, by prepare_task: the probe
-        # beats under the binding it was started with.
-        self.task_binding = None
-        try:
-            task = json.loads(self.get_and_verify_trustedzone_object('task.securelock'))
-            order_id = int(task["order_id"])
-            challenge = str(task["challenge"])
-            if challenge:
-                self.task_binding = {"order_id": order_id, "challenge": challenge}
-                logging.info(f"Task binding attested by trustedzone: order {order_id}")
-        except Exception as e:
-            logging.info(
-                f"No task binding supplied ({e.__class__.__name__}); "
-                f"result will not be bound")
-
-    def get_and_verify_trustedzone_object(self, object_name: str, signed_prefix: str = '') -> str:
-        """Decrypt a trustedzone-pushed object and verify its signature over
-        signed_prefix + the data -- the same trust checks the payload/input
-        handoff gets. Raises on any failure so the session never consumes
-        unauthenticated data."""
-        data = self.__get_file_content_and_decrypt(object_name)
-        sig_hex = self.__get_file_content_and_decrypt(object_name + '.sig')
-        if not crypto.verify_signature(self.trustedzone_public_key,
-                                       (signed_prefix + data).encode('utf-8'),
-                                       bytes.fromhex(sig_hex)):
-            raise ValueError(f"trustedzone signature invalid for {object_name}")
-        return data
-
-    def __get_file_content_and_decrypt(self, object_name: str) -> str:
-        encrypted_base64 = self.__get_file_content(object_name)
-
-        encrypted_tuple = crypto.encrypted_data_from_base64_json(encrypted_base64.encode('utf-8'))
-        decrypted_result = crypto.decrypt(self.private_key_pem, encrypted_tuple)
-        return decrypted_result.decode('utf-8')
-
-    def __get_file_content(self, object_name: str) -> str:
-        status, content = self.swift_stream_service.get_file_content(self.etny_bucket, object_name)
+    def __get_file_bytes(self, object_name: str) -> bytes:
+        """The bytes the store holds under `object_name`."""
+        status, content = self.swift_stream_service.get_file_content_bytes(self.etny_bucket, object_name)
         if not status:
             raise ValueError(f'Failed to get {object_name} file')
         return content
-    def encrypt_file_and_push_to_swifstream(self, file_data: str, file_name: str, signed_prefix: str = ''):
-        """
-        Encrypts data with trustedzone pubkey, signs signed_prefix + the original
-        data with our private key, encrypts the signature, and uploads both to
-        storage in separate files. The prefix binds the signature to a context
-        (the task binding, for the result and code) without changing the
-        uploaded data. A refused put raises.
-        """
-        # Encrypt the data
-        encrypted_input = crypto.encrypt_with_pub_key(self.trustedzone_public_key_pem, file_data.encode('utf-8'))
-        encrypted_input_base64 = crypto.encrypted_data_to_base64_json(encrypted_input)
-        data_file_name = file_name
 
-        # Sign the original data, with the binding prefix when given
-        sig_der = crypto.sign_data(self.private_key_pem, (signed_prefix + file_data).encode('utf-8'))
-        sig_hex = sig_der.hex()
-
-        # Encrypt the signature
-        encrypted_sig = crypto.encrypt_with_pub_key(self.trustedzone_public_key_pem, sig_hex.encode('utf-8'))
-        encrypted_sig_base64 = crypto.encrypted_data_to_base64_json(encrypted_sig)
-        sig_file_name = file_name + '.sig'
-
-        # Upload encrypted data
+    def __put(self, object_name: str, data: bytes):
+        """`data` written under `object_name`; a refused put raises."""
         self.swift_stream_service.create_bucket(self.etny_bucket)
-        data_io = io.BytesIO(encrypted_input_base64)
-        status, message = self.swift_stream_service.put_file_content(self.etny_bucket, data_file_name, "", data_io)
+        status, message = self.swift_stream_service.put_file_content(
+            self.etny_bucket, object_name, "", io.BytesIO(data))
         if not status:
-            raise RuntimeError(f'could not write {data_file_name} to the bucket: {message}')
-        logging.info(f'File {data_file_name} encrypted and saved to swift stream successfully')
+            raise RuntimeError(f'could not write {object_name} to the bucket: {message}')
+        logging.info(f'{object_name} written to the bucket')
 
-        # Upload encrypted signature
-        sig_io = io.BytesIO(encrypted_sig_base64)
-        status_sig, message = self.swift_stream_service.put_file_content(self.etny_bucket, sig_file_name, "", sig_io)
-        if not status_sig:
-            raise RuntimeError(f'could not write {sig_file_name} to the bucket: {message}')
-        logging.info(f'Signature file {sig_file_name} encrypted and saved to swift stream successfully')
-
-    def __get_trustedzone_public_key(self):
-        logging.info('Getting the public key of the trusted zone enclave')
-        image_name = self._metadata.trustedzone_image_name
-        self.trustedzone_image_hash, self.trustedzone_public_key_pem, self.trustedzone_composer_hash = self.image_registry.caller().getLatestTrustedZoneImageCertPublicKey(image_name, 'v3')
-
-        # Parse PEM to extract raw public key hex (x + y coordinates, no '04' prefix)
-        from cryptography.x509 import load_pem_x509_certificate
-        cert = load_pem_x509_certificate(self.trustedzone_public_key_pem.encode('utf-8'), default_backend())
-        pub_key = cert.public_key()
-        pub_bytes = pub_key.public_bytes(
-            encoding=serialization.Encoding.X962,
-            format=serialization.PublicFormat.UncompressedPoint
-        )[1:]  # Slice off the '04' uncompressed prefix for raw format
-        self.trustedzone_public_key = pub_bytes.hex()
-
-        logging.debug(f'Extracted trustedzone public key hex: {self.trustedzone_public_key[:20]}...')  # Log snippet for confirmation
-        
 
 def _report_failure(app, exc):
     """Best-effort: write a failure result so the trustedzone stops waiting.
@@ -1190,6 +1242,10 @@ if __name__ == '__main__':
     key_file = "/private/__SECURELOCK_SESSION__/key.pem"
     cert_file = "/app/__SECURELOCK_SESSION__/cert.pem"
     pub_cert_file = "/app/__SECURELOCK_SESSION__/enclave_pub_cert.pem"
+    # The session's secret SUITE2_KEY (kind hybrid-kem-seed, key type
+    # MLKEM1024-P384), injected as 64 lower-case hex digits
+    # (run/etny-securelock-test.yaml.tpl).
+    suite2_seed_file = "/private/__SECURELOCK_SESSION__/SUITE2_KEY"
     # A CAS-provisioned build loads the key and cert the CAS injected from the
     # session: mainnet (Scontain CAS), and a testnet with a ValidatorRegistry
     # baked in (ethernity-cas -- the same registry verify_cas_attestation
@@ -1205,9 +1261,15 @@ if __name__ == '__main__':
             f.truncate(0)
         with open(cert_file, 'rb') as f:
             cert_pem = f.read()
+        suite2_seed = None
+        if os.path.exists(suite2_seed_file):
+            with open(suite2_seed_file, 'r+b') as f:
+                suite2_seed = EtnySecureLock.suite2_seed_of(f.read())
+                f.truncate(0)
     elif network_type == 'testnet' and not cas_provisioned:
         logging.info("No existing key/cert files found")
         private_key_pem, cert_pem = EtnySecureLock.generate_cert_from_mrenclave()
+        suite2_seed = EtnySecureLock.unsafe_suite2_seed()
     else:
         logging.error(f"Invalid encalve session or network type")
         exit(1)
@@ -1223,6 +1285,9 @@ if __name__ == '__main__':
     # Real task runs also benefit: the cert is available up-front and the same
     # PUBLIC_CERT line is still printed in the except handler for compatibility.
     logging.info(f"PUBLIC_CERT: {cert_pem.decode('utf-8')}")
+    suite2_key = EtnySecureLock.suite2_key_pair(suite2_seed)[0]
+    if suite2_key is None:
+        logging.error("this securelock holds no suite-2 key: it opens no task.securelock")
 
     # ESR (RFC §5.2): emit the enclave's ESR wallet ADDRESS on the same channel
     # as the cert, so publish can capture it locally or via the remote
@@ -1267,11 +1332,12 @@ if __name__ == '__main__':
         exit(0)
 
     try:
-        app = EtnySecureLock(cert_pem, private_key_pem, swiftStreamClient)
+        app = EtnySecureLock(cert_pem, private_key_pem, suite2_key, swiftStreamClient)
 
-        # The order metadata, the trustedzone's certificate and the task
-        # binding come before the payload wait, so the ready object and the
-        # heartbeat are up while the payload is still on its way.
+        # The order metadata, task.securelock and the trustedzone's key set
+        # come before the payload wait, so the ready object and the
+        # heartbeat are up while the payload is still on its way; the ready
+        # object gives the keys of every later object of the hand-over.
         app.prepare_task()
         app.start_probe()
 

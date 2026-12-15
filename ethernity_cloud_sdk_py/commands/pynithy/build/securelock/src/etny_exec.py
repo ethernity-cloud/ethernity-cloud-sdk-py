@@ -110,6 +110,10 @@ class TaskStatus:
     PAYLOAD_CHECKSUM_ERROR = 6
     INPUT_CHECKSUM_ERROR = 7
     EXECVE = 8
+    # An object of the hand-over that does not open under its direction's
+    # key (spec handover.json securelock: code 20 at the securelock), as the
+    # trustedzone's SIGNATURE_ERROR.
+    SIGNATURE_ERROR = 20
     # Extended diagnostics (match the trustedzone's extended enum): the
     # serverless backend failed to import inside the enclave, so none of its
     # functions exist. Reported eagerly with the original import error instead

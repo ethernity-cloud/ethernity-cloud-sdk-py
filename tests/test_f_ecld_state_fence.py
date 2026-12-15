@@ -9,30 +9,25 @@ nonce getNonce + 1 as a fresh CID, signed on the key's current version and
 relay nonce, staged at once as esr.commit.<key16>.<relayNonce>.json outside
 the order ledger, re-signed after a landing moved the key until it lands,
 one landing record per key; the resumption point reads as of the bound.
-The signal: session.fence.securelock verified under the trustedzone's key
-over "<challenge>:<order_id>:session.fence:" + plaintext with the fixture's
-signature, a tampered plaintext refused, kind none fencing nothing, an
-unreserved order (session.input.0 without a fence) waiting for nothing."""
+The signal: session.fence.securelock, the fixture's plaintext sealed as a
+forward ECH2 object of the hand-over under Kf (spec handover.json) and
+opened by suite2_handover's reader, one bit of it changed refused, kind
+none fencing nothing, an unreserved order (session.input.0 without a fence)
+waiting for nothing."""
 import io
 import json
 from types import SimpleNamespace
 
 import pytest
-from cryptography.hazmat.primitives import serialization
 
-from tests.f_session_support import BUCKET, CHALLENGE, ORDER_ID, SPEC, FakeApp, content, load_modules, names
+from tests.f_session_support import BUCKET, ORDER_ID, SPEC, FakeApp, content, load_modules, names
 
 FENCE = json.loads((SPEC / "session-fence.json").read_text(encoding="utf-8"))
-TZ_KEY = json.loads((SPEC / "capability-record.json").read_text(encoding="utf-8"))["trustedzoneKey"]
 BOUND = FENCE["examples"]["toBlock"]["bound"]
 H = "0x" + "11" * 20
 H2 = "0x" + "22" * 20
 IDENTITY = b"ecld-local-test-identity-key-0001"
-
-
-def _pub_hex(pem):
-    key = serialization.load_pem_public_key(pem.encode("utf-8"))
-    return key.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)[1:].hex()
+KF = bytes(range(32))
 
 
 @pytest.fixture
@@ -167,63 +162,66 @@ def test_without_a_caller_or_a_landing_nothing_is_fenced(chain, monkeypatch):
         chain.task(H).fence(BOUND)
 
 
-class _VerifyingApp(FakeApp):
-    """FakeApp verifying a staged object's signature with the securelock's
-    verifier under the fixture's trustedzone key."""
+class _SealingApp(FakeApp):
+    """FakeApp whose trustedzone objects staged with stage_sealed are
+    forward ECH2 objects under KF in the bucket, read with
+    suite2_handover.Directions as the securelock reads them."""
 
-    def __init__(self, swift, crypto, **kw):
+    def __init__(self, swift, handover, **kw):
         super().__init__(swift, **kw)
-        self.crypto = crypto
-        self.signed = {}
+        self.handover = handover
+        self.directions = handover.Directions(KF, bytes(32))
+        self.sealed = set()
+        self.counter = 0
 
-    def stage_signed(self, name, text, sig_hex):
-        self.signed[name] = (text, sig_hex)
-        self.stage(name, text)
+    def stage_sealed(self, name, plaintext, flip=False):
+        data = bytearray(self.handover.seal_object(KF, self.handover.FORWARD, name, self.counter,
+                                                   plaintext.encode("utf-8")))
+        self.counter += 1
+        if flip:
+            data[-1] ^= 0x01
+        self.sealed.add(name)
+        self.swift_stream_service.put_file_content(BUCKET, name, "", io.BytesIO(bytes(data)))
 
-    def get_and_verify_trustedzone_object(self, name, signed_prefix=""):
-        if name not in self.signed:
-            return super().get_and_verify_trustedzone_object(name, signed_prefix)
-        self.log.append(("read", name, signed_prefix))
-        text, sig_hex = self.signed[name]
-        if not self.crypto.verify_signature(_pub_hex(TZ_KEY["publicKeyPem"]),
-                                            (signed_prefix + text).encode("utf-8"), bytes.fromhex(sig_hex)):
-            raise ValueError(f"trustedzone signature invalid for {name}")
-        return text
+    def read_trustedzone_object(self, name):
+        if name not in self.sealed:
+            return super().read_trustedzone_object(name)
+        self.log.append(("read", name))
+        stored = self.swift_stream_service._store[f"{BUCKET}/{name}"]
+        return self.directions.read(name, stored).decode("utf-8")
 
 
 def _session(chain):
-    import etny_crypto
     chain.task(H)
-    app = _VerifyingApp(chain.swift, etny_crypto.etny_crypto, caller=H)
+    app = _SealingApp(chain.swift, chain.m["suite2_handover"], caller=H)
     app.stage("session.config.securelock", json.dumps(
         {"order_id": ORDER_ID, "close_after_seconds": 60, "input_cutoff_seconds": 60, "max_messages": 256}))
     return app, chain.m["etny_session_exec"].SecureLockSession(app)
 
 
-def test_the_signal_is_verified_under_the_trustedzone_key_and_fences_at_its_bound(chain, monkeypatch):
+def test_the_signal_opens_under_kf_and_fences_at_its_bound(chain, monkeypatch):
     monkeypatch.setattr(chain.m["etny_session_exec"], "TICK_SECONDS", 0.01)
     example = FENCE["examples"]["toBlock"]
     app, session = _session(chain)
-    assert session._session_binding("session.fence") + example["plaintext"] == example["signedText"]
-    app.stage_signed(FENCE["objects"]["pynithy"]["fence"], example["plaintext"], example["signatureDerHex"])
+    assert chain.m["etny_session_exec"].FENCE_OBJECT == FENCE["objects"]["pynithy"]["fence"]
+    app.stage_sealed(FENCE["objects"]["pynithy"]["fence"], example["plaintext"])
     session._fence_before_first_input()
-    assert ("read", "session.fence.securelock", f"{CHALLENGE}:{ORDER_ID}:session.fence:") in app.log
+    assert ("read", "session.fence.securelock") in app.log
     assert chain.reg.state(chain.wallet, chain.kh["k1"])[1] == 5 and _blob(chain, "k1")["data"] == {"n": 2}
     assert chain.reg.state(chain.wallet, chain.kh["k2"]) == chain.before["k2"]
 
 
-def test_a_tampered_signal_is_refused_and_kind_none_fences_nothing(chain, monkeypatch):
+def test_a_changed_signal_is_refused_and_kind_none_fences_nothing(chain, monkeypatch):
     monkeypatch.setattr(chain.m["etny_session_exec"], "TICK_SECONDS", 0.01)
     example = FENCE["examples"]["toBlock"]
     app, session = _session(chain)
-    tampered = example["plaintext"].replace(str(BOUND), str(BOUND + 1))
-    app.stage_signed("session.fence.securelock", tampered, example["signatureDerHex"])
-    with pytest.raises(ValueError, match="signature invalid"):
+    app.stage_sealed("session.fence.securelock", example["plaintext"], flip=True)
+    with pytest.raises(chain.m["suite2_handover"].ObjectRefused, match=r"does not open \(aead\)"):
         session._fence_before_first_input()
     assert chain.reg.state(chain.wallet, chain.kh["k1"]) == chain.before["k1"]
     none = FENCE["examples"]["none"]
     app, session = _session(chain)
-    app.stage_signed("session.fence.securelock", none["plaintext"], none["signatureDerHex"])
+    app.stage_sealed("session.fence.securelock", none["plaintext"])
     session._fence_before_first_input()
     assert chain.reg.state(chain.wallet, chain.kh["k1"]) == chain.before["k1"]
     assert chain.ecld_state._fence_points == {}

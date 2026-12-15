@@ -147,10 +147,10 @@ def ledger_attestation():
 
 
 # The authenticated task caller: the wallet that placed the DO request, read
-# from the PoX contract by the TRUSTEDZONE and forwarded over its signed
-# handoff (caller.securelock + .sig, verified by securelock before configure).
-# None when the trustedzone did not supply one (older trustedzone) -- anonymity
-# is never a privilege: None cannot claim ownership or touch owned state.
+# from the PoX contract by the TRUSTEDZONE and forwarded as the caller of
+# task.securelock, which the securelock opens under its suite-2 key before
+# configure (spec handover.json task). None cannot claim ownership or touch
+# owned state.
 _task_caller = None
 
 

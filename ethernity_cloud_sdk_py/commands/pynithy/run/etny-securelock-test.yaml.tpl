@@ -35,6 +35,11 @@ images:
          content: $$SCONE::SERVER_CERT:crt$$
        - path: /private/__ENCLAVE_NAME__/key.pem
          content: $$SCONE::SERVER_CERT:privatekey$$
+       # The securelock's suite-2 seed, the secret SUITE2_KEY, as 64
+       # lower-case hex digits (spec secret-kinds.json injection), which
+       # securelock.py reads as its MLKEM1024-P384 decapsulation key.
+       - path: /private/__ENCLAVE_NAME__/SUITE2_KEY
+         content: $$SCONE::SUITE2_KEY$$
 
 secrets:
    - name: CA_KEY
@@ -54,3 +59,6 @@ secrets:
      kind: x509
      endpoint: server
      private_key: SERVER_KEY
+   - name: SUITE2_KEY
+     kind: hybrid-kem-seed
+     key_type: MLKEM1024-P384

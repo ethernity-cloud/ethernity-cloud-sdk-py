@@ -1,8 +1,9 @@
 """securelock_probe (PHASE-D-PLAN.md F.1) against tests/spec/heartbeat.json:
 the two beats reproduced from key, seq, record and AAD, the 60-byte body and
-80-character base64, the nonce equal to seq, the securelock.ready plaintext
-and its signed binding; over a recording MemSwift: the ready object (and its
-signature) written before any beat, one beat per period, busy 1 and runs
+80-character base64, the nonce equal to seq, the securelock.ready plaintext;
+over a recording MemSwift: the ready object (the plaintext the securelock's
+write_ready seals, no signature object) written before any beat, one beat
+per period, busy 1 and runs
 moved by the payload edge, the idle tail (busy 0, phase E) written by stop()
 on every exit path, a tick due while a put is in flight skipped and never
 queued, a refused heartbeat put logged, a refused ready put raised."""
@@ -55,12 +56,13 @@ def test_the_fixture_beats_are_reproduced_from_key_seq_record_and_aad(mods):
         probe.record(1, 0, 10 ** 6, "T")
 
 
-def test_the_ready_plaintext_and_its_binding(mods):
+def test_the_ready_plaintext(mods):
     probe = mods["securelock_probe"]
     assert probe.ready_plaintext(ORDER_ID, KEY) == HB["ready"]["plaintext"]
     assert json.loads(probe.ready_plaintext(ORDER_ID, KEY)) == HB["ready"]["fields"]
-    assert probe.ready_binding(CHALLENGE, ORDER_ID) == f"{CHALLENGE}:{ORDER_ID}:securelock.ready:"
     assert probe.SEQ0 == HB["ready"]["fields"]["seq0"]
+    assert mods["suite2_handover"].NAMES.ready == HB["objects"]["pynithy"]["ready"]
+    assert probe.HEARTBEAT_OBJECT == HB["objects"]["pynithy"]["heartbeat"]
 
 
 def test_next_tick_skips_the_ticks_a_put_overran(mods, monkeypatch):
@@ -78,10 +80,9 @@ def test_the_ready_object_precedes_the_beats_which_follow_the_payload_edges(mods
     probe = probe_mod.SecurelockProbe(app, CHALLENGE, ORDER_ID)
     probe.start()
     key = probe._key
-    assert app.pushed[0] == ("securelock.ready", probe_mod.ready_plaintext(ORDER_ID, key),
-                             f"{CHALLENGE}:{ORDER_ID}:securelock.ready:")
+    assert app.pushed[0] == ("securelock.ready", probe_mod.ready_plaintext(ORDER_ID, key))
     assert list(json.loads(app.pushed[0][1])) == ["order_id", "key", "seq0"]
-    assert "ecld-local/securelock.ready.sig" in swift._store
+    assert [name for name in swift._store if ".sig" in name] == []
     wait_for(lambda: len(swift.beats) >= 3)
     first = [decode(b, key, AAD) for b in swift.beats[:3]]
     assert [b["seq"] for b in first] == [1, 2, 3]

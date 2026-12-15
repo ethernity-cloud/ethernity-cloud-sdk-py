@@ -59,7 +59,7 @@ def test_a_fence_inside_the_window_is_applied_and_the_inputs_follow(monkeypatch)
     assert not thread.is_alive()
     code, result = box[0]
     assert (int(code), json.loads(result)["reason"], json.loads(result)["emitted"]) == (0, "RUNNING_PERIOD_COMPLETE", 1)
-    assert ("read", "session.fence.securelock", f"{app.task_binding['challenge']}:{ORDER_ID}:session.fence:") in app.log
+    assert ("read", "session.fence.securelock") in app.log
     assert json.loads(app.pushed_data("session.output.0"))["data"] == "answer:hello"
 
 

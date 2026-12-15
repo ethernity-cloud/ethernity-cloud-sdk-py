@@ -1,10 +1,12 @@
-"""The securelock's ready object and heartbeat (tests/spec/heartbeat.json).
+"""The securelock's ready object and heartbeat (pox-smart-contract-litvm spec
+heartbeat.json, handover.json ready).
 
 At boot the securelock draws a 32-byte key and announces it in
 securelock.ready, the compact JSON {"order_id": <n>, "key": <64 hex>,
-"seq0": 1}, encrypted for the trustedzone and signed over
-"<challenge>:<order_id>:securelock.ready:" + plaintext. A daemon thread then
-overwrites securelock.heartbeat once per HEARTBEAT_PERIOD_SECONDS with
+"seq0": 1}, the plaintext of the hand-over's ready object, which the
+securelock seals to the trustedzone's suite-2 key (write_ready of the
+securelock, suite2_handover.seal_ready). A daemon thread then overwrites
+securelock.heartbeat once per HEARTBEAT_PERIOD_SECONDS with
 
   base64(nonce (12) || AES-256-GCM(key, nonce, record, aad) || tag (16))
 
@@ -32,7 +34,6 @@ import time
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 HEARTBEAT_OBJECT = "securelock.heartbeat"
-READY_OBJECT = "securelock.ready"
 HEARTBEAT_PERIOD_SECONDS = 1.0
 IDLE_TAIL_SECONDS = 10
 KEY_BYTES = 32
@@ -48,11 +49,6 @@ PHASE_TAIL = "E"
 def heartbeat_aad(challenge, order_id):
     """The AAD of every beat of an order."""
     return f"{challenge}:{int(order_id)}:{HEARTBEAT_OBJECT}"
-
-
-def ready_binding(challenge, order_id):
-    """The prefix securelock.ready is signed with, ahead of its plaintext."""
-    return f"{challenge}:{int(order_id)}:{READY_OBJECT}:"
 
 
 def ready_plaintext(order_id, key):
@@ -89,15 +85,14 @@ def next_tick(previous, now):
 
 class SecurelockProbe:
     """One order's ready object and heartbeat. `app` is the securelock:
-    encrypt_file_and_push_to_swifstream writes the signed, encrypted ready
-    object; swift_stream_service and etny_bucket take the beats."""
+    write_ready seals and writes the ready object of a plaintext;
+    swift_stream_service and etny_bucket take the beats."""
 
     def __init__(self, app, challenge, order_id):
         self._app = app
         self._order_id = int(order_id)
         self._key = secrets.token_bytes(KEY_BYTES)
         self._aad = heartbeat_aad(challenge, order_id)
-        self._binding = ready_binding(challenge, order_id)
         self._lock = threading.Lock()
         self._seq = SEQ0
         self._busy = 0
@@ -109,10 +104,8 @@ class SecurelockProbe:
 
     def start(self):
         """Writes securelock.ready, then starts the beat thread. A refused
-        put raises from encrypt_file_and_push_to_swifstream."""
-        self._app.encrypt_file_and_push_to_swifstream(
-            ready_plaintext(self._order_id, self._key), READY_OBJECT,
-            signed_prefix=self._binding)
+        put raises from write_ready."""
+        self._app.write_ready(ready_plaintext(self._order_id, self._key))
         self._thread = threading.Thread(target=self._run, name="securelock-heartbeat", daemon=True)
         self._thread.start()
 

@@ -12,28 +12,31 @@ A payload that defines no handler is not session-aware: each input is
 answered with an explicit error output (no silent re-execution fallback),
 so the dApp developer sees the problem on the first message.
 
-Objects (all trustedzone<->securelock traffic uses the existing
-encrypted+signed envelope in both directions):
+Objects (every object between the trustedzone and the securelock is an
+ECH2 object of the hand-over of suite 2, read with
+app.read_trustedzone_object under Kf and written with
+app.push_to_trustedzone under Kb; spec handover.json, the names
+suite2_handover.NAMES and FENCE_OBJECT):
   session.config.securelock   {order_id, close_after_seconds,
                                input_cutoff_seconds, max_messages,
                                reserved}; reserved is true on a reserved
-                              order (caller.securelock resolved to a
+                              order (the task caller resolved to a
                               holder), absent otherwise
-  session.fence.securelock    {order_id, bound, kind}, signed over
-                              "<challenge>:<order_id>:session.fence:" +
-                              plaintext (tests/spec/session-fence.json);
-                              written before session.input.0 on a reserved
-                              order, whose securelock waits for it for
+  session.fence.securelock    {order_id, bound, kind} (spec
+                              session-fence.json plaintext); written before
+                              session.input.0 on a reserved order, whose
+                              securelock waits for it for
                               READY_WINDOW_SECONDS and ends the task
                               without it; absent on an unreserved one,
                               which waits for nothing
-  session.input.<seq>.securelock   one streamed input (+ .sig)
+  session.input.<seq>.securelock   one streamed input
+  session.ready                    {"ready": true, "handler": <bool>}
   session.output.<n>               {"ack", "code", "data", "commits",
                                     "esr": {"wallet", "commits"}}
                                    (tests/spec/session-commits.json)
   session.commit.<n>.<key16>.<relayNonce>.json   a step's signed commit
                                    authorization, staged with output n
-  session.control.securelock       'close' or 'transfer'
+  session.control.securelock       'close' or 'transfer', taken once
 
 A step's commits are held from the input's delivery to its output: the
 output stages them and names them in its envelope, with the records and the
@@ -70,6 +73,7 @@ import etny_exec
 import securelock_probe
 from etny_exec import TaskStatus
 from log_text import error_class
+from suite2_handover import NAMES
 
 HANDLER_NAME = "___etny_on_input___"
 HANDLER_GRACE_SECONDS = 30
@@ -78,6 +82,7 @@ TICK_SECONDS = 2
 # before its first input (session-fence.json readyWindowSeconds); the task
 # ends without it.
 READY_WINDOW_SECONDS = 180
+# The fence's store name (spec session-fence.json objects.pynithy.fence).
 FENCE_OBJECT = "session.fence.securelock"
 FENCE_KINDS = ("toBlock", "resultBlock", "none")
 CONTROLS = ("close", "transfer")
@@ -130,7 +135,7 @@ def parse_fence_signal(text, order_id):
 class SecureLockSession:
     def __init__(self, app):
         self.app = app
-        cfg = json.loads(app.get_and_verify_trustedzone_object("session.config.securelock"))
+        cfg = json.loads(app.read_trustedzone_object(NAMES.session_config))
         self.order_id = int(cfg.get("order_id", -1))
         self.max_messages = int(cfg.get("max_messages", 256))
         self.reserved = cfg.get("reserved") is True
@@ -145,6 +150,8 @@ class SecureLockSession:
         self.globals = etny_exec.session_base_globals()
         self.probe = getattr(app, "probe", None)
         self.esr = ecld_state.configured()
+        # The control once taken: its object opens once under its name.
+        self.control = None
 
     # ------------------------------------------------------------------ pieces
 
@@ -224,25 +231,13 @@ class SecureLockSession:
                 return None
         return box.get("out", (int(TaskStatus.SYSTEM_ERROR), "SESSION HANDLER LOST"))
 
-    def _session_binding(self, base_name):
-        """The prefix each session object's signature covers ahead of the
-        data: "<challenge>:<order_id>:<object>:", the task binding the
-        trustedzone forwarded in task.securelock extended with the object's
-        own name, so the trustedzone can refuse an object captured from
-        another order, another run, or another sequence position. Empty
-        without a binding (older trustedzone), which then verifies the bare
-        data."""
-        binding = getattr(self.app, "task_binding", None)
-        if not binding:
-            return ""
-        return f"{binding['challenge']}:{binding['order_id']}:{base_name}:"
-
     def _emit(self, ack_seq, code, data):
         """Output n: the step's held commits staged as
-        session.commit.<n>.<key16>.<relayNonce>.json, then the signed envelope
+        session.commit.<n>.<key16>.<relayNonce>.json, then the envelope
         naming them with their records and the ESR wallet (null and empty
-        without a registry). A record whose callerUsed the payload forged
-        makes the output a SECURITY_VIOLATION."""
+        without a registry), a back object of the hand-over. A record whose
+        callerUsed the payload forged makes the output a
+        SECURITY_VIOLATION."""
         n = self.emitted
         names, records, tampered = ecld_state.stage_step_commits(
             n, getattr(self.app, "task_caller", None))
@@ -255,29 +250,33 @@ class SecureLockSession:
             "ack": ack_seq, "code": int(code), "data": data, "commits": names,
             "esr": {"wallet": wallet.lower() if wallet else None, "commits": records},
         }, separators=(",", ":"))
-        name = f"session.output.{n}"
-        self.app.encrypt_file_and_push_to_swifstream(
-            envelope, name, signed_prefix=self._session_binding(name))
+        self.app.push_to_trustedzone(envelope, NAMES.session_output.format(n))
         self.emitted += 1
 
     def _control_requested(self):
-        """The trustedzone-signed control, 'close' or 'transfer', or None.
-        An unauthenticated object is ignored: the node could place one in the
-        bucket, but only the trustedzone can SIGN one."""
-        if not self._present("session.control.securelock"):
+        """The trustedzone's control, 'close' or 'transfer', or None. An
+        object that does not open is ignored: the node can place one in the
+        bucket, and only the trustedzone seals one under Kf. A control taken
+        is kept."""
+        if self.control is not None:
+            return self.control
+        if not self._present(NAMES.session_control):
             return None
         try:
-            control = str(self.app.get_and_verify_trustedzone_object("session.control.securelock")).strip()
+            control = self.app.read_trustedzone_object(NAMES.session_control).strip()
         except Exception:
             return None
-        return control if control in CONTROLS else None
+        if control in CONTROLS:
+            self.control = control
+        return self.control
 
     def _fence_before_first_input(self):
         """On a reserved order waits for the fence signal for
         READY_WINDOW_SECONDS, whatever else is staged; on an unreserved one
-        waits for nothing. A signal present is verified under the fence's
-        binding and the registry is fenced at its bound unless the kind is
-        none. False when a reserved order's signal did not arrive in time."""
+        waits for nothing. A signal present is read as a forward object of
+        the hand-over and the registry is fenced at its bound unless the kind
+        is none. False when a reserved order's signal did not arrive in
+        time."""
         deadline = time.monotonic() + READY_WINDOW_SECONDS
         while not self._present(FENCE_OBJECT):
             if not self.reserved:
@@ -285,8 +284,7 @@ class SecureLockSession:
             if time.monotonic() >= deadline:
                 return False
             time.sleep(TICK_SECONDS)
-        plaintext = self.app.get_and_verify_trustedzone_object(
-            FENCE_OBJECT, signed_prefix=self._session_binding("session.fence"))
+        plaintext = self.app.read_trustedzone_object(FENCE_OBJECT)
         kind, bound = parse_fence_signal(plaintext, self.order_id)
         logging.info(f"session: fence signal {kind} at {bound}")
         if kind != "none" and self.esr:
@@ -342,9 +340,7 @@ class SecureLockSession:
                 "ready": True,
                 "handler": callable(_resolve_handler(self.globals)),
             })
-            self.app.encrypt_file_and_push_to_swifstream(
-                ready, "session.ready",
-                signed_prefix=self._session_binding("session.ready"))
+            self.app.push_to_trustedzone(ready, NAMES.session_ready)
         except Exception as e:
             # Logged by class: the handler is read from the payload's globals,
             # whose objects can raise with the payload's data.
@@ -369,7 +365,7 @@ class SecureLockSession:
             if next_seq >= self.max_messages:
                 self.reason = "MESSAGE_CAP"
                 break
-            obj = f"session.input.{next_seq}.securelock"
+            obj = NAMES.session_input.format(next_seq)
             if not self._present(obj):
                 time.sleep(TICK_SECONDS)
                 continue
@@ -379,7 +375,7 @@ class SecureLockSession:
                 self.reason = "RUNNING_PERIOD_COMPLETE"
                 break
             try:
-                data = self.app.get_and_verify_trustedzone_object(obj)
+                data = self.app.read_trustedzone_object(obj)
             except Exception as e:
                 # Logged by class: a UnicodeDecodeError quotes the byte of the
                 # plaintext it refused, and its repr the whole plaintext.

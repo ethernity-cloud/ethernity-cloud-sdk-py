@@ -39,7 +39,7 @@ WORKDIR /etny-securelock
 # suite 2's ML-KEM-1024 (suite2_kem.py) is in cryptography from 47.0.0.
 RUN pip install --no-cache-dir \
       pyinstaller \
-      python-dotenv "web3>=6" cryptography==50.0.2 ecdsa pyasn1 tinyec minio pynacl
+      python-dotenv "web3>=6" cryptography==50.0.2 minio
 
 # User-supplied additional modules (the customization hook).
 COPY ./src/serverless/requirements.txt /requirements.txt
@@ -73,9 +73,9 @@ RUN mkdir -p /binary-fs-dir /etny-securelock
 COPY --from=etny-securelock-serverless /usr/local/bin/python3 /usr/local/bin/python3
 COPY --from=etny-securelock-serverless /usr/local/lib/python3.14 /usr/local/lib/python3.14
 # The ENTIRE /etny-securelock tree (rendered securelock.py + its sibling modules
-# etny_crypto.py, etny_exec.py, models.py, swift_stream_service.py, the abi/
+# suite2_handover.py, etny_exec.py, models.py, swift_stream_service.py, the abi/
 # dir, get_sgx_report.so, scripts) - all must be baked into binary-fs or the
-# enclave fails at import (ModuleNotFoundError: No module named 'etny_crypto').
+# enclave fails at import (ModuleNotFoundError: No module named 'suite2_handover').
 # site-packages + COLLECT toc also come from the OFF-SCONE pyfreeze stage.
 COPY --from=pyfreeze /etny-securelock /etny-securelock
 COPY --from=pyfreeze /etny-securelock/build/securelock/COLLECT-00.toc /etny-securelock/COLLECT-00.toc
@@ -103,7 +103,7 @@ ENV SCONE_DEBUG=0
 ENV SCONE_STACK=4M
 __SCONE_ALLOW_DLOPEN__
 ENV SCONE_EXTENSIONS_PATH=/lib/libbinary-fs.so
-# securelock.py does relative imports of its sibling modules (etny_crypto,
+# securelock.py does relative imports of its sibling modules (suite2_handover,
 # models, ...) and reads abi/ by relative path; run from its own directory so
 # those resolve (the base image's build WORKDIR /b/Python-3.14.6 otherwise leaks
 # in as the enclave PWD).

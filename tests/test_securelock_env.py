@@ -21,9 +21,8 @@ paths, which the test maps to files of its own, and is executed with
 stand-ins for swift_stream_service (a store that answers the test's objects
 and no other and records what is put), web3 (contracts that record every
 call made of them and answer none, so an order that starts reads the chain
-with the order id it holds and ends without its metadata), etny_crypto
-(called by none of these runs) and exit(). The other securelock modules are
-loaded from src/."""
+with the order id it holds and ends without its metadata) and exit(). The
+other securelock modules are loaded from src/."""
 import base64
 import builtins
 import importlib.util
@@ -234,21 +233,18 @@ def _rendered():
 
 
 def _stand_ins(monkeypatch, store, chain):
-    """The securelock modules loaded from src/, and the stand-ins of web3,
-    etny_crypto and swift_stream_service (whose SwiftStreamService answers
-    `store`) in their place."""
+    """The securelock modules loaded from src/, and the stand-ins of web3 and
+    swift_stream_service (whose SwiftStreamService answers `store`) in their
+    place."""
     monkeypatch.syspath_prepend(str(SRC))
     for name in ("models", "log_text", "etny_exec", "esr_wallet", "securelock_probe"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     monkeypatch.setattr(sys, "excepthook", sys.excepthook)
     monkeypatch.setattr(threading, "excepthook", threading.excepthook)
     web3, middleware = _web3_modules(chain)
-    crypto = types.ModuleType("etny_crypto")
-    crypto.etny_crypto = SimpleNamespace()
     swift = types.ModuleType("swift_stream_service")
     swift.SwiftStreamService = lambda *args, **kwargs: store
-    for name, module in (("web3", web3), ("web3.middleware", middleware),
-                         ("etny_crypto", crypto), ("swift_stream_service", swift)):
+    for name, module in (("web3", web3), ("web3.middleware", middleware), ("swift_stream_service", swift)):
         monkeypatch.setitem(sys.modules, name, module)
 
 

@@ -16,8 +16,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 SRC = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py/commands/pynithy/build/securelock/src"
 SPEC = Path(__file__).resolve().parent / "spec"
-MODULES = ("etny_exec", "esr_wallet", "ecld_state", "esr_local", "securelock_probe",
-           "etny_session_exec", "local_api")
+MODULES = ("suite2_key_set", "suite2_kem", "suite2_hpke", "suite2_handover", "etny_exec", "esr_wallet",
+           "ecld_state", "esr_local", "securelock_probe", "etny_session_exec", "local_api")
 
 ORDER_ID = 4101
 CHALLENGE = "k7p2x9qv4m1zr8t3hw6n"
@@ -106,10 +106,10 @@ def recording_swift(mem_swift_class, put_delay=0.0, refuse=()):
 
 class FakeApp:
     """The securelock as etny_session_exec and securelock_probe use it:
-    stage() places a trustedzone object (its decrypted text and a .sig) in
-    the bucket; get_and_verify_trustedzone_object answers it, refusing one
-    staged with bad_signature=True; encrypt_file_and_push_to_swifstream
-    records what the securelock pushes and writes it, with its .sig, to the
+    stage() places a trustedzone object (its plaintext) in the bucket;
+    read_trustedzone_object answers it, refusing one staged with
+    refused=True as an ECH2 object that does not open; push_to_trustedzone
+    and write_ready record what the securelock writes and write it to the
     bucket, raising on a refused put."""
 
     def __init__(self, swift, caller=None, payload="", input_data="", binding=True):
@@ -121,36 +121,39 @@ class FakeApp:
         self.input_data = input_data
         self.probe = None
         self._objects = {}
-        self._bad = set()
+        self._refused = set()
         self.pushed = []
         self.log = []
 
-    def stage(self, name, text, bad_signature=False):
+    def stage(self, name, text, refused=False):
         self._objects[name] = text
-        if bad_signature:
-            self._bad.add(name)
-        self.swift_stream_service.put_file_content(BUCKET, name + ".sig", "", io.BytesIO(b"sig"))
-        self.swift_stream_service.put_file_content(BUCKET, name, "", io.BytesIO(b"enc"))
+        if refused:
+            self._refused.add(name)
+        self.swift_stream_service.put_file_content(BUCKET, name, "", io.BytesIO(b"ECH2"))
 
-    def get_and_verify_trustedzone_object(self, name, signed_prefix=""):
-        self.log.append(("read", name, signed_prefix))
+    def read_trustedzone_object(self, name):
+        self.log.append(("read", name))
         if name not in self._objects:
             raise ValueError(f"Failed to get {name} file")
-        if name in self._bad:
-            raise ValueError(f"trustedzone signature invalid for {name}")
+        if name in self._refused:
+            raise ValueError(f"{name} does not open (aead)")
         return self._objects[name]
 
-    def encrypt_file_and_push_to_swifstream(self, data, name, signed_prefix=""):
-        self.pushed.append((name, data, signed_prefix))
+    def _write(self, name, data):
+        self.pushed.append((name, data))
         self.log.append(("push", name))
-        for obj, text in ((name, data), (name + ".sig", "sig:" + signed_prefix)):
-            ok, message = self.swift_stream_service.put_file_content(
-                BUCKET, obj, "", io.BytesIO(text.encode("utf-8")))
-            if not ok:
-                raise RuntimeError(message)
+        ok, message = self.swift_stream_service.put_file_content(BUCKET, name, "", io.BytesIO(data.encode("utf-8")))
+        if not ok:
+            raise RuntimeError(message)
+
+    def push_to_trustedzone(self, data, name):
+        self._write(name, data)
+
+    def write_ready(self, plaintext):
+        self._write("securelock.ready", plaintext)
 
     def pushed_data(self, name):
-        return next(data for n, data, _ in self.pushed if n == name)
+        return next(data for n, data in self.pushed if n == name)
 
     def pushed_names(self):
-        return [n for n, _, _ in self.pushed]
+        return [n for n, _ in self.pushed]
