@@ -131,14 +131,18 @@ class _TwoStepRegistry:
     registration raises `register_outcome` and the certificate's write
     `cert_outcome` when they are exceptions."""
 
-    def __init__(self, register_outcome=None, cert_outcome=None, epc_outcome=None):
+    def __init__(self, register_outcome=None, cert_outcome=None, epc_outcome=None, newest_key_set=b""):
         self.register_outcome = register_outcome
         self.cert_outcome = cert_outcome
         self.epc_outcome = epc_outcome
+        self.newest = newest_key_set
         self.registered = []
         self.certified = []
         # The steps in order: "register", ("epc", hash, units), "cert".
         self.steps = []
+
+    def newest_key_set(self, image_name):
+        return self.newest
 
     def set_private_key(self, private_key):
         pass

@@ -1285,9 +1285,14 @@ if __name__ == '__main__':
     # Real task runs also benefit: the cert is available up-front and the same
     # PUBLIC_CERT line is still printed in the except handler for compatibility.
     logging.info(f"PUBLIC_CERT: {cert_pem.decode('utf-8')}")
-    suite2_key = EtnySecureLock.suite2_key_pair(suite2_seed)[0]
+    # The harvest's line beside PUBLIC_CERT: (spec key-set.json harvest):
+    # SUITE2_KEY:0051: and the 3,330 lower-case hex digits of the suite-2
+    # public key, printed only by a securelock that holds a seed.
+    suite2_key, suite2_public_key = EtnySecureLock.suite2_key_pair(suite2_seed)
     if suite2_key is None:
         logging.error("this securelock holds no suite-2 key: it opens no task.securelock")
+    else:
+        logging.info(suite2_key_set.harvest_line(suite2_public_key))
 
     # ESR (RFC §5.2): emit the enclave's ESR wallet ADDRESS on the same channel
     # as the cert, so publish can capture it locally or via the remote

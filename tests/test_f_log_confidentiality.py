@@ -296,6 +296,7 @@ def _run(monkeypatch, capsys, tmp_path, payload, input_data=INPUT, session=None,
             run.exit_code = stop.code
     run.store = store
     run.keys = keys
+    run.harvest_line = key_set.harvest_line(sl_public)
     stored = lambda name: store._store.get(f"{BUCKET}/{name}")
     run.opened = lambda name: handover.open_object(stored(name), keys.kb, handover.BACK, name)[0].decode("utf-8")
     run.result = run.opened("result.trustedzone") if stored("result.trustedzone") else None
@@ -322,6 +323,8 @@ def test_a_plain_task_that_succeeds_writes_its_code_length_and_sha256_alone(monk
     assert (envelope["order_id"], envelope["challenge"]) == (ORDER_ID, CHALLENGE)
     assert _result_line(0, run.result) in run.messages
     assert "Finished the execution" in run.messages
+    # The harvest's line gives out the public key of the seed, once.
+    assert run.messages.count(run.harvest_line) == 1
 
 
 def test_a_payload_error_quoting_its_input_is_logged_by_class_and_stays_in_the_result(monkeypatch, capsys, tmp_path):

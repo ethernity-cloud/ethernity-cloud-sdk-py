@@ -1,3 +1,4 @@
+import hashlib
 import os
 import sys
 import json
@@ -96,6 +97,35 @@ def epc_step(recorded, units):
     if recorded == 0:
         return "write" if units > 1 else "none"
     return "keep" if recorded == units else "stop"
+
+
+# An image's suite-2 key set in ECImageRegistryV4 (pox-smart-contract-litvm
+# spec key-set.json registry, its selectors in abi-selectors.json at
+# c4a7d918: setImageKeySet 0x91ff82ca, imageKeySet 0x797bd6fe,
+# getImageSession 0xd4cd39c4), and the members' record of a key set's
+# digest in the key store of a ValidatorRegistry (ethernity-cas
+# ValidatorRegistry keyStore(); CasKeyStore identityKey(string) answers the
+# newest recorded version, its key and when it was recorded, version 0 for
+# none, ethernity-cas feature/matching c773922).
+KEY_SET_SUITE = 2
+KEY_SET_ABI = [
+    {"type": "function", "name": "setImageKeySet", "stateMutability": "nonpayable",
+     "inputs": [{"name": "ipfsHash", "type": "string"}, {"name": "suite", "type": "uint8"},
+                {"name": "value", "type": "bytes"}], "outputs": []},
+    {"type": "function", "name": "imageKeySet", "stateMutability": "view",
+     "inputs": [{"name": "ipfsHash", "type": "string"}, {"name": "suite", "type": "uint8"}],
+     "outputs": [{"name": "", "type": "bytes"}]},
+    {"type": "function", "name": "getImageSession", "stateMutability": "view",
+     "inputs": [{"name": "ipfsHash", "type": "string"}], "outputs": [{"name": "", "type": "string"}]},
+]
+KEY_STORE_ABI = [
+    {"type": "function", "name": "keyStore", "stateMutability": "view", "inputs": [],
+     "outputs": [{"name": "", "type": "address"}]},
+    {"type": "function", "name": "identityKey", "stateMutability": "view",
+     "inputs": [{"name": "name", "type": "string"}],
+     "outputs": [{"name": "version", "type": "uint32"}, {"name": "publicKey", "type": "bytes"},
+                 {"name": "recordedAt", "type": "uint64"}]},
+]
 
 
 class ImageRegistry:
@@ -550,6 +580,58 @@ class ImageRegistry:
             return (f"The image registry {address} records no EPC need (imageEpcUnits reverts): the need of {units} "
                     f"units of {EPC_UNIT_MIB} MiB ({EPC_SETTING}) is not recorded.")
         return ""
+
+    def _key_set_contract(self):
+        return self.provider.eth.contract(address=to_checksum_address(self.image_registry_address),
+                                          abi=KEY_SET_ABI)
+
+    def image_key_set(self, ipfs_hash):
+        """The suite-2 key set the registry holds for the securelock image
+        `ipfs_hash` (empty for none); None for a registry without key sets,
+        whose imageKeySet reverts. A node that does not answer raises."""
+        try:
+            return bytes(self._key_set_contract().functions.imageKeySet(ipfs_hash, KEY_SET_SUITE).call())
+        except ContractLogicError:
+            return None
+
+    def image_session(self, ipfs_hash):
+        """The session name the registry holds for the securelock image."""
+        return self._key_set_contract().functions.getImageSession(ipfs_hash).call()
+
+    def newest_key_set(self, image_name):
+        """The suite-2 key set of the newest certified entry of the
+        securelock name `image_name` (getLatestImageVersionPublicKey under
+        "v3"); empty where the name has no certified entry or the entry no
+        key set, and where the registry holds no key sets."""
+        newest = self._get_latest_image_version_public_key(image_name, "v3")[0]
+        return (self.image_key_set(newest) or b"") if newest else b""
+
+    def write_key_set(self, ipfs_hash, value):
+        """Writes `value` as the image's suite-2 key set with setImageKeySet
+        from the publishing wallet, once (spec key-set.json registry once).
+        A value held already and equal is left as it is; raises for a value
+        held that differs and for a registry without key sets."""
+        held = self.image_key_set(ipfs_hash)
+        if held is None:
+            raise Exception(f"the image registry {self.image_registry_address} holds no key sets (imageKeySet "
+                            f"reverts): an image with no key set takes no order")
+        if held == bytes(value):
+            return f"The suite-2 key set of {ipfs_hash} is held already."
+        if held:
+            raise Exception(f"the image registry holds another suite-2 key set for {ipfs_hash} "
+                            f"(SHA-256 {hashlib.sha256(held).hexdigest()}); a key set is written once")
+        self._send(self._key_set_contract().functions.setImageKeySet(ipfs_hash, KEY_SET_SUITE, bytes(value)),
+                   f"Writing the suite-2 key set of {ipfs_hash}")
+        return f"The suite-2 key set of {ipfs_hash} is written (SHA-256 {hashlib.sha256(bytes(value)).hexdigest()})."
+
+    def members_record(self, validator_registry, name):
+        """(version, key) of the key store's newest record at `name`, the
+        key store the ValidatorRegistry at `validator_registry` names; version
+        0 for none."""
+        registry = self.provider.eth.contract(address=to_checksum_address(validator_registry), abi=KEY_STORE_ABI)
+        store = self.provider.eth.contract(address=registry.functions.keyStore().call(), abi=KEY_STORE_ABI)
+        version, key, _ = store.functions.identityKey(name).call()
+        return int(version), bytes(key)
 
     def image_name_owner(self, image_name):
         """The wallet that owns the securelock name on an ECImageRegistryV3 or

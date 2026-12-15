@@ -21,7 +21,7 @@ from requests.packages.urllib3 import disable_warnings
 
 
 from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
-from ethernity_cloud_sdk_py.commands.pynithy import cas_resolver, project_services, session_registry
+from ethernity_cloud_sdk_py.commands.pynithy import cas_resolver, key_set_publish, project_services, session_registry
 import ethernity_cloud_sdk_py.commands.pynithy.run.public_key_service as public_key_service
 from ethernity_cloud_sdk_py.commands.pynithy.run.image_registry import (EPC_SETTING, ImageRegistry,
                                                                        epc_units_of_setting, seeding_refusal)
@@ -37,6 +37,9 @@ config = Config(Path(".config.json").resolve())
 config.load()
 
 image_registry = ImageRegistry()
+# What the enclave printed at the local harvest (extract_public_key_local),
+# which holds the harvest's SUITE2_KEY:0051: line.
+harvest_output = ""
 
 
 def _local_build_fingerprint(registry_path, compose_file):
@@ -505,6 +508,7 @@ def update_docker_compose_files(dest_dir: Path, local_registry_host: str) -> boo
 
 
 def extract_public_key_local():
+        global harvest_output
         try:
             output = (
                 subprocess.check_output(
@@ -516,6 +520,7 @@ def extract_public_key_local():
                 .decode()
                 .strip()
             )
+            harvest_output = output
             # The enclave prints its certificate as a MULTI-LINE PEM block,
             # possibly announced by a "PUBLIC_KEY:"/"PUBLIC_CERT:" marker on the
             # same line as "-----BEGIN CERTIFICATE-----". Extract the whole block
@@ -928,6 +933,48 @@ def _record_epc_need(ipfs_hash):
         print(f"\t   {told}")
 
 
+def _write_key_set(road, harvest_text, ipfs_hash, network):
+    """The securelock's suite-2 key set written for the registered image
+    `ipfs_hash` on `road` (key_set_publish): the harvest's key, on the
+    attested road the members' record of the session's key set in the key
+    store of the network's ValidatorRegistry, then setImageKeySet. The
+    publish ends, with no key set and no certificate written, at a step
+    that refuses and where the registry's answer cannot be read."""
+    try:
+        key = key_set_publish.harvested_key(harvest_text)
+        record = None
+        if road == key_set_publish.ROAD_ATTESTED:
+            validator_registry = BlockchainNetworks.get_validator_registry_address(network)
+            print(f"\t   Waiting for the members' record of {config.read('SECURELOCK_SESSION')}'s key set")
+            record = key_set_publish.wait_for_record(
+                lambda name: image_registry.members_record(validator_registry, name),
+                config.read("SECURELOCK_SESSION"))
+        told = image_registry.write_key_set(ipfs_hash, key_set_publish.value_of(road, key, record))
+    except Exception as e:
+        print(f"\t✖  {e}")
+        exit(1)
+    print(f"\t✔  {told}")
+
+
+def _check_key_set(road, ipfs_hash, network):
+    """The image's key set as the registry holds it, read back with the
+    readers' checks (key_set_publish.read_back_refusal); the publish ends
+    where it fails: the image takes no order."""
+    validator_registry = BlockchainNetworks.get_validator_registry_address(network)
+    try:
+        session = image_registry.image_session(ipfs_hash) if road == key_set_publish.ROAD_ATTESTED else ""
+        why = key_set_publish.read_back_refusal(
+            road, image_registry.image_key_set(ipfs_hash) or b"", session,
+            lambda name: image_registry.members_record(validator_registry, name))
+    except Exception as e:
+        print(f"\t✖  The image's suite-2 key set could not be read back: {e}")
+        exit(1)
+    if why is not None:
+        print(f"\t✖  The image's suite-2 key set fails {why}: the image takes no order")
+        exit(1)
+    print(f"\t✔  The image's suite-2 key set passes the readers' checks")
+
+
 def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, recorded_build, public_ipfs=None):
 
     BLOCKCHAIN_NETWORK = config.read("BLOCKCHAIN_NETWORK")
@@ -936,7 +983,19 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
     BLOCKCHAIN_CONFIG = BlockchainNetworks.get_details_by_enum_name(BLOCKCHAIN_NETWORK)
 
     TEMPLATE_CONFIG = BLOCKCHAIN_CONFIG.template_image.get(DAPP_TYPE)
-    
+
+    # The road of the securelock's suite-2 key set (key_set_publish): an
+    # image of a session whose name gets no key-set record is not registered.
+    try:
+        key_set_road = key_set_publish.road(BLOCKCHAIN_CONFIG, TEMPLATE_CONFIG.trusted_zone_image)
+    except key_set_publish.KeySetRefusal as refusal:
+        print(f"\t✖  {refusal}")
+        exit(1)
+    session_refusal = key_set_publish.session_refusal(key_set_road, config.read("SECURELOCK_SESSION") or "")
+    if session_refusal is not None:
+        print(f"\t✖  Refusing to publish: {session_refusal}")
+        exit(1)
+
     IPFS_HASH = ""
     IPFS_DOCKER_COMPOSE_HASH = ""
     IPFS_HASH_PUBLISH = ""
@@ -1101,6 +1160,10 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
     except Exception as e:
         print(f"\t✖  Could not read the image registry: {e}")
         exit(1)
+    if key_set_road is not None and not registry_v2:
+        print("\t✖  This network's image registry records an image only with its certificate and holds no "
+              "suite-2 key sets: an image with no key set takes no order. Nothing is registered.")
+        exit(1)
     if reuse_upload:
         IPFS_HASH = stored_ipfs_hash
         IPFS_DOCKER_COMPOSE_HASH = stored_compose_hash
@@ -1202,7 +1265,10 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
 
 
     ENCLAVE_PUBLIC_KEY = spinner.spin_till_done("Extracing public key using local docker", extract_public_key_local)
-
+    # The text the harvest's SUITE2_KEY:0051: line is read from: the
+    # enclave's output at the local harvest, the service's answer at the
+    # remote one.
+    harvest_text = harvest_output
 
     if not ENCLAVE_PUBLIC_KEY:
         print("\n\t\tTo publish the eclave, the public key needs to be extracted and for this SGX technology is required.\n\t\tIt seems that your machine is not configured to use SGX.\n")
@@ -1258,6 +1324,7 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
             ENCLAVE_PUBLIC_KEY = ENCLAVE_PUBLIC_KEY.get("publicKey")
             if _esr_remote:
                 _capture_esr_wallet_address(f"ESR_WALLET_ADDRESS: {_esr_remote}")
+        harvest_text = str(ENCLAVE_PUBLIC_KEY or "")
 
         _esr_cfg = config.read_esr()
         if _esr_cfg.get("enabled") and not _esr_cfg.get("wallet_address"):
@@ -1295,6 +1362,15 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
 
     print(f'\n\u276f\u276f Registering enclave on {BLOCKCHAIN_NETWORK}')
 
+    # The suite-2 key set before the certificate, so that the image is
+    # reachable by name (which needs the certificate) with its key set there.
+    if key_set_road is not None:
+        _write_key_set(key_set_road, harvest_text, IPFS_HASH, BLOCKCHAIN_NETWORK)
+    elif image_registry.newest_key_set(BLOCKCHAIN_CONFIG.securelock_name(config.read("PROJECT_NAME"))):
+        print(f"\t\u2716  The newest certified image of {BLOCKCHAIN_CONFIG.securelock_name(config.read('PROJECT_NAME'))} "
+              "holds a suite-2 key set and this publish writes none: no certificate is written.")
+        exit(1)
+
     if not registry_v2:
         # A V1 registry records no EPC need: _record_epc_need tells the
         # developer when ECLD_EPC_MIB states one above a unit.
@@ -1309,6 +1385,8 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
         exit(1)
     if local_kubo is not None:
         local_kubo.serving = False
+    if key_set_road is not None:
+        _check_key_set(key_set_road, IPFS_HASH, BLOCKCHAIN_NETWORK)
 
     # The on-chain session points at the image it admits, so a validator can
     # pin the image beside the body it serves.

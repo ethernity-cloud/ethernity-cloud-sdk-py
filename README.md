@@ -124,6 +124,24 @@ The sdk has been tested on the following operating systems:
   it, and one whose recorded need differs stops, naming both. A registry
   without the record (V1 to V3) records no need, and the publish says so when
   the setting states one above a unit.
+  The securelock's suite-2 key: the securelock prints `SUITE2_KEY:0051:` and
+  its 1,665-byte public key in lower-case hex beside its certificate at the
+  harvest, from the seed its session injects (the secret `SUITE2_KEY`), or,
+  on a network that signs its own certificate, from the key-generation
+  module's derivation. On a network whose validator set is the ethernity-cas
+  set (one with a SessionRegistry) the publish refuses, before anything
+  starts, a session name that gets no key-set record (1 to 247 bytes and no
+  `/`), waits up to 180 s for the members' record of the session's key set
+  (`<session>/keyset/2` in the key store of the network's ValidatorRegistry),
+  and writes the key set at the record's version (`setImageKeySet`) only
+  where its SHA-256 is the record's; on an `-unsafe` network it writes it at
+  keyVersion 1. The key set is written after the image's registration and
+  before its certificate, and read back after the certificate with the
+  readers' checks. Without the harvest's key, with a key that is not the
+  members', with another key set held for the image and on a registry
+  without key sets the publish stops and writes no certificate. On the other
+  networks the line is passed over, and no certificate is written under a
+  name whose newest certified image holds a key set.
 
   What the publish measures: `ecld-build` records the securelock it pushed in
   `.config.json` (`SECURELOCK_IMAGE_DIGEST`, the digest of the pushed

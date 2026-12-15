@@ -120,6 +120,42 @@ def test_every_harvest_output_reads_as_the_file_states(s, group):
         assert ks.read_harvest(case["output"]) == (case["expected"]["key"], case["expected"]["why"]), case["name"]
 
 
+def test_the_road_of_each_network_type_and_trustedzone_name(s):
+    for case in s.v["unsafe"]["road"]["cases"]:
+        expected = case["expected"]
+        if "road" in expected:
+            assert s.ks.road_of(case["networkType"], case["trustedzone"]) == expected["road"], case["name"]
+        else:
+            with pytest.raises(ValueError) as refused:
+                s.ks.road_of(case["networkType"], case["trustedzone"])
+            assert str(refused.value) == expected["refused"], case["name"]
+
+
+def test_a_runner_s_or_an_sdk_s_outcome_for_the_two_images(s):
+    """readers.runner: suite 2 sealed to the trustedzone value's key at its
+    keyVersion where both values pass, else refused with each value's
+    first failing check (runner.cases on the attested road, unsafe.runner
+    on the -unsafe road)."""
+    ks = s.ks
+    for road, cases in (("attested", s.v["runner"]["cases"]), ("unsafe", s.v["unsafe"]["runner"]["cases"])):
+        for case in cases:
+            whys = {}
+            for image in ("securelock", "trustedzone"):
+                value = value_of(s, case[image])
+                if road == "unsafe":
+                    whys[image] = ks.value_refusal(value)
+                else:
+                    whys[image] = ks.attested_refusal(value, case[image]["session"],
+                                                      lambda name, c=case[image]: recorded(c))
+            expected = case["expected"]
+            if expected.get("refused"):
+                assert whys == {"securelock": expected["securelock"], "trustedzone": expected["trustedzone"]}, case["name"]
+            else:
+                tz_value = value_of(s, case["trustedzone"])
+                assert whys == {"securelock": None, "trustedzone": None}, case["name"]
+                assert ks.public_key(tz_value) == unhex(expected["key"]) and ks.key_version(tz_value) == expected["keyVersion"]
+
+
 @pytest.mark.parametrize("session,why", [("a" * 247, None), ("a" * 248, "K6"), ("", "K6"), ("a/b", "K6"),
                                          ("é" * 123, None), ("é" * 124, "K6")])
 def test_a_session_name_gets_a_record_at_1_to_247_bytes_without_a_slash(s, session, why):

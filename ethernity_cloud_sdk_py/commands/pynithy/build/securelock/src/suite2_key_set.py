@@ -168,6 +168,26 @@ def attested_refusal(value: bytes, session: str, read_record):
     return record_refusal(value, version, key)
 
 
+UNSAFE_NETWORK_SUFFIX = "_UNSAFE"
+UNSAFE_NAME_SUFFIX = "-unsafe"
+ROAD_UNSAFE = "unsafe"
+ROAD_ATTESTED = "attested"
+
+
+def road_of(network_type: str, trustedzone: str) -> str:
+    """The road a runner or an SDK reads key sets on (spec key-set.json
+    readers.unsafe): "unsafe" where the network type it is set to ends in
+    _UNSAFE and the trustedzone's name in -unsafe, "attested" where neither
+    does. Raises ValueError where one does and the other does not."""
+    unsafe_network = network_type.endswith(UNSAFE_NETWORK_SUFFIX)
+    unsafe_name = trustedzone.endswith(UNSAFE_NAME_SUFFIX)
+    if unsafe_name and not unsafe_network:
+        raise ValueError("an -unsafe trustedzone on a network type without _UNSAFE")
+    if unsafe_network and not unsafe_name:
+        raise ValueError("a trustedzone without -unsafe on a network type with _UNSAFE")
+    return ROAD_UNSAFE if unsafe_network else ROAD_ATTESTED
+
+
 def harvest_line(key: bytes) -> str:
     """The harvest's line of a 1,665-byte public key."""
     return HARVEST_MARKER + bytes(key).hex()
