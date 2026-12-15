@@ -6,21 +6,21 @@ pynithy/run copies equal: every function, event and error of
 ECImageRegistryV4, whose earlier registries' functions (registerImage,
 setImageCert, addImage, addTrustedZoneImage, imageDetails, ...) it holds
 under the same signatures. Each entry's selector or topic0 is the one
-tests/spec/abi-selectors.json lists for ECImageRegistryV4.json, and that file
-lists no entry the copy lacks."""
+spec/abi-selectors.json at SOURCE_COMMIT lists for ECImageRegistryV4.json,
+and that file lists no entry the copy lacks."""
 import json
 from pathlib import Path
 
 import pytest
 from eth_utils import keccak
 
-from tests.litvm_checkout import LITVM_ENV, SOURCE_COMMIT, litvm_checkout, shown_at
+from tests.litvm_checkout import LITVM_ENV, SOURCE_COMMIT, litvm_checkout, not_held, shown_at, spec_json
 
 REPO = Path(__file__).resolve().parents[1]
 COPY = REPO / "ethernity_cloud_sdk_py" / "commands" / "pynithy" / "run" / "image_registry.abi"
 SOURCE = "abi/ECImageRegistryV4.json"
-SELECTORS = json.loads((Path(__file__).resolve().parent / "spec" / "abi-selectors.json").read_text(encoding="utf-8"))
-ROWS = [e for e in SELECTORS["entries"] if e["abi"] == "ECImageRegistryV4.json"]
+SELECTORS = spec_json("abi-selectors.json")
+ROWS = None if SELECTORS is None else [e for e in SELECTORS["entries"] if e["abi"] == "ECImageRegistryV4.json"]
 
 
 def canonical(param):
@@ -44,6 +44,7 @@ def selectors_of(abi):
     return sorted(rows)
 
 
+@pytest.mark.skipif(ROWS is None, reason=not_held())
 def test_every_entry_has_the_selector_abi_selectors_lists_and_it_lists_none_the_abi_lacks():
     listed = sorted((e["kind"], e["name"], e["signature"], e["topic0"] if e["kind"] == "event" else e["selector"])
                     for e in ROWS)

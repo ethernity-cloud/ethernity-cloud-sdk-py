@@ -1,5 +1,6 @@
-"""securelock_probe (PHASE-D-PLAN.md F.1) against tests/spec/heartbeat.json:
-the two beats reproduced from key, seq, record and AAD, the 60-byte body and
+"""securelock_probe (PHASE-D-PLAN.md F.1) against pox-smart-contract-litvm
+spec/heartbeat.json at SOURCE_COMMIT (tests/litvm_checkout.py; the module
+skips where no checkout holds the commit): the two beats reproduced from key, seq, record and AAD, the 60-byte body and
 80-character base64, the nonce equal to seq, the securelock.ready plaintext;
 over a recording MemSwift: the ready object (the plaintext the securelock's
 write_ready seals, no signature object) written before any beat, one beat
@@ -14,9 +15,12 @@ import time
 
 import pytest
 
-from tests.f_session_support import CHALLENGE, ORDER_ID, SPEC, FakeApp, decode_beat as decode, recording_swift, load_modules
+from tests.f_session_support import CHALLENGE, ORDER_ID, FakeApp, decode_beat as decode, recording_swift, load_modules
+from tests.litvm_checkout import not_held, spec_json
 
-HB = json.loads((SPEC / "heartbeat.json").read_text(encoding="utf-8"))
+HB = spec_json("heartbeat.json")
+if HB is None:
+    pytest.skip(not_held(), allow_module_level=True)
 KEY = bytes.fromhex(HB["key"]["hex"])
 AAD = HB["aad"]["value"]
 PERIOD = 0.02

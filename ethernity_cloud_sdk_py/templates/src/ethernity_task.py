@@ -65,8 +65,8 @@ def execute_task(code) -> None:
     runner.connect()
 
     # The execution object: the EXEC_* variables ecld-publish exported to
-    # src/.env from .config.json's EXECUTION block (tests/spec/
-    # execution-spec.json), parsed and checked; an unset variable takes its
+    # src/.env from .config.json's EXECUTION block (pox-smart-contract-litvm
+    # spec/execution-spec.json), parsed and checked; an unset variable takes its
     # default, and an EXEC_* variable that is not one of execution.ENV_KEYS
     # is refused. It is passed nested, and its durationHours as the flat
     # "duration" a runner without the PoX 2.0 execution object reads.

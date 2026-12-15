@@ -1,5 +1,7 @@
 """The fence in the state module (PHASE-D-PLAN.md F.4) over esr_local's
-chain, placed around tests/spec/session-fence.json's toBlock bound: a key
+chain, placed around the toBlock bound of pox-smart-contract-litvm
+spec/session-fence.json at SOURCE_COMMIT (tests/litvm_checkout.py; the
+module skips where no checkout holds the commit): a key
 with commits before and after the bound is re-committed at its state as of
 the bound (the later not taken), a key of another holder is left as its
 writer committed it, a key the holder owns under another reservation and a
@@ -20,9 +22,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.f_session_support import BUCKET, ORDER_ID, SPEC, FakeApp, content, load_modules, names
+from tests.f_session_support import BUCKET, ORDER_ID, FakeApp, content, load_modules, names
+from tests.litvm_checkout import not_held, spec_json
 
-FENCE = json.loads((SPEC / "session-fence.json").read_text(encoding="utf-8"))
+FENCE = spec_json("session-fence.json")
+if FENCE is None:
+    pytest.skip(not_held(), allow_module_level=True)
 BOUND = FENCE["examples"]["toBlock"]["bound"]
 H = "0x" + "11" * 20
 H2 = "0x" + "22" * 20

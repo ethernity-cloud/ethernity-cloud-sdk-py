@@ -201,7 +201,7 @@ def _prompt_execution_value(block, dotted, question):
 
 def configure_execution():
     """The execution step: writes a complete EXECUTION block (every key of
-    tests/spec/execution-spec.json) to .config.json.
+    pox-smart-contract-litvm spec/execution-spec.json) to .config.json.
 
     Each key takes its ECLD_EXEC_* variable when set (ECLD_EXEC_MODE,
     ECLD_EXEC_DURATION_HOURS, ... the EXEC_* names of execution.ENV_KEYS with

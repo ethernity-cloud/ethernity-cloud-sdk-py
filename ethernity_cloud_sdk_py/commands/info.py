@@ -11,7 +11,7 @@ Reads your project's identity from .config.json (or --name / --ipfs) and reports
                 --enclave <wallet> -- this enclave's number of keys and its
                 recent StateCommitted events
   EXECUTION     the project's execution object (.config.json EXECUTION block,
-                tests/spec/execution-spec.json) and the relays per hour its
+                pox-smart-contract-litvm spec/execution-spec.json) and the relays per hour its
                 orders need
 
 Subcommands (default: the full summary):

@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.litvm_checkout import suite2_spec
+
 SRC = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py/commands/pynithy/build/securelock/src"
 CALLER = "0x" + "11" * 20
 ENCLAVE = "0xabCDeF0123456789AbcdEf0123456789aBCDEF01"
@@ -294,14 +296,15 @@ def test_a_registry_file_whose_logs_carry_no_pointer_is_not_loaded(esr, tmp_path
 
 
 def test_commit_digest_is_the_registrys_under_its_chain_id_and_address(esr):
-    """MemRegistry.commitDigest against spec/session-commits.json: every
+    """MemRegistry.commitDigest against spec/session-commits.json at
+    SOURCE_COMMIT (skipped where no checkout holds the commit): every
     signed record of the fixture (both steps' and the fence's) recovers to
     the fixture's ESR wallet over the digest of its CID's pointer, under the
     fixture's chain id and registry; another chain id or registry does not."""
     from eth_account import Account
     from eth_account.messages import encode_defunct
     esr_local = sys.modules["esr_local"]
-    spec = json.loads((Path(__file__).resolve().parent / "spec/session-commits.json").read_text(encoding="utf-8"))
+    spec = suite2_spec("session-commits.json")
     records = spec["steps"]["withCommits"]["envelope"]["esr"]["commits"] + [json.loads(spec["fence"]["content"])]
     ecld_state = sys.modules["ecld_state"]
 

@@ -3,8 +3,8 @@ EXEC_* variables ecld-publish exports to src/.env, and the nested
 `execution` of the resources ecld-run and the template pass to the runner.
 
 The keys, types, defaults, bounds and error messages are those of
-tests/spec/execution-spec.json (the copy of pox-smart-contract-litvm's
-spec/execution-spec.json), which both runners and both SDKs share:
+pox-smart-contract-litvm's spec/execution-spec.json, which both runners and
+both SDKs share:
 
 - a missing object or key takes its default; None is not a value;
 - strings (an EXEC_* value, a hand-edited .config.json) are parsed into

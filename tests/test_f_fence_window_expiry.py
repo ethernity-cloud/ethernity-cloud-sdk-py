@@ -1,4 +1,4 @@
-"""The fence wait's window (tests/spec/session-fence.json timing.rule) in
+"""The fence wait's window (pox-smart-contract-litvm spec/session-fence.json timing.rule) in
 etny_session_exec: a reserved order (session.config reserved true) waits
 for session.fence.securelock for READY_WINDOW_SECONDS whatever else is
 staged, a session.input.0 present without it never read, and ends the task
