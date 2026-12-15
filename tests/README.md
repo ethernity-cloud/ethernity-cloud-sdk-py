@@ -3,13 +3,20 @@
 ## `spec/` — the shared fixtures, byte for byte
 
 `tests/spec/` holds copies of `pox-smart-contract-litvm/spec/*.json` and
-`spec/metadata-keys.md` with that directory's `MANIFEST.sha256` (the
-`sha256sum` text format). The copies are made with a plain file copy, never
-re-serialised, and `.gitattributes` exempts them from line-ending conversion.
+`spec/metadata-keys.md` at the commit `tests/litvm_checkout.py` names
+(`SOURCE_COMMIT`, c7e8f4a9), with that commit's `MANIFEST.sha256` lines of
+the copies held (the `sha256sum` text format): the four files
+`spec/README.md`'s table of consumers gives the SDKs (`metadata-keys.md`,
+`broker-interface-id.json`, `abi-selectors.json`, `image-terms.json`), the
+files of suite 2 the securelock's and the publish's tests read
+(`handover.json`, `key-set.json`, `suite2-envelope.json`,
+`secret-kinds.json`) and the others the suite reads. The copies are written
+by `git show <commit>:spec/<name>`, never re-serialised, and
+`.gitattributes` exempts them from line-ending conversion.
 `test_spec_manifest.py` hashes every copy against the manifest and, when a
-`pox-smart-contract-litvm` checkout sits beside this repository, compares the
-bytes with the source. Regenerate the source fixtures there (`spec/make/`,
-`manifest.js` last), then copy the changed files and the manifest here.
+`pox-smart-contract-litvm` checkout is found, compares the bytes with that
+commit's. `commands/pynithy/run/image_registry.abi` is that commit's
+`abi/ECImageRegistryV4.json` (`test_image_registry_abi.py`).
 
 ## `e2e_testnet_cas.sh` — the CAS-attested testnet, end to end
 
@@ -116,11 +123,11 @@ a refused ready put leaves `self.probe` None.
 
 `test_suite2_handover_vectors.py` and `test_suite2_key_set_vectors.py`
 reproduce pox-smart-contract-litvm's `spec/handover.json` and
-`spec/key-set.json` at c4a7d918 with the securelock's own modules
+`spec/key-set.json` at c7e8f4a9 with the securelock's own modules
 (`suite2_kem.py`, `suite2_hpke.py`, `suite2_handover.py`,
-`suite2_key_set.py`), reading the files by `git show` in the checkout
-`tests/litvm_checkout.py` finds (`suite2_spec`, each file held to that
-commit's `MANIFEST.sha256`); they are skipped without one. The envelopes
+`suite2_key_set.py`), reading the copies in `tests/spec`
+(`tests/litvm_checkout.py` `suite2_spec`, each copy held to its line of
+`tests/spec/MANIFEST.sha256`). The envelopes
 whose randomness the vectors fix are sealed again over a KEM of the test
 side that takes it (`tests/mlkem_reference.py`, a copy of etny-pynithy's
 `v3/build/trustedzone/test/mlkem_reference.py`).

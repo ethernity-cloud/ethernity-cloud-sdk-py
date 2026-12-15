@@ -1,5 +1,5 @@
 """An image's suite-2 key set (securelock src suite2_key_set.py) against
-pox-smart-contract-litvm spec/key-set.json at c4a7d918 (read by
+pox-smart-contract-litvm spec/key-set.json at c7e8f4a9 (read by
 tests/litvm_checkout.suite2_spec): the value, its SHA-256, the record's name
 and the harvest's line of each image of the vectors; the readers' checks K1
 to K7 of every case on the attested road and K1 to K5 on the -unsafe road;

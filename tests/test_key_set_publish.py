@@ -1,7 +1,7 @@
 """The securelock's suite-2 key set at ecld-publish
 (commands/pynithy/key_set_publish.py, the publish's _write_key_set and
 _check_key_set, ImageRegistry's key-set reads and write) against
-pox-smart-contract-litvm spec/key-set.json at c4a7d918 (read by
+pox-smart-contract-litvm spec/key-set.json at c7e8f4a9 (read by
 tests/litvm_checkout.suite2_spec): the road of every network of the SDK and
 the refusal of a network type and a trustedzone name that disagree; the
 session name that gets no record refused before anything starts; the key

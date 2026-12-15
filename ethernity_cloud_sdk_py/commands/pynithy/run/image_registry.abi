@@ -43,6 +43,22 @@
     "type": "error"
   },
   {
+    "inputs": [
+      {
+        "internalType": "string",
+        "name": "ipfsHash",
+        "type": "string"
+      },
+      {
+        "internalType": "uint8",
+        "name": "reason",
+        "type": "uint8"
+      }
+    ],
+    "name": "KeySetRefused",
+    "type": "error"
+  },
+  {
     "inputs": [],
     "name": "NotOwner",
     "type": "error"
@@ -773,6 +789,30 @@
     "inputs": [
       {
         "internalType": "string",
+        "name": "ipfsHash",
+        "type": "string"
+      },
+      {
+        "internalType": "uint8",
+        "name": "suite",
+        "type": "uint8"
+      }
+    ],
+    "name": "imageKeySet",
+    "outputs": [
+      {
+        "internalType": "bytes",
+        "name": "",
+        "type": "bytes"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "string",
         "name": "imageName",
         "type": "string"
       }
@@ -1326,6 +1366,29 @@
         "type": "string"
       },
       {
+        "internalType": "uint8",
+        "name": "suite",
+        "type": "uint8"
+      },
+      {
+        "internalType": "bytes",
+        "name": "keySet",
+        "type": "bytes"
+      }
+    ],
+    "name": "setImageKeySet",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "string",
+        "name": "ipfsHash",
+        "type": "string"
+      },
+      {
         "components": [
           {
             "internalType": "uint8",
@@ -1413,6 +1476,29 @@
     "inputs": [
       {
         "internalType": "string",
+        "name": "ipfsHash",
+        "type": "string"
+      },
+      {
+        "internalType": "uint8",
+        "name": "suite",
+        "type": "uint8"
+      },
+      {
+        "internalType": "bytes",
+        "name": "keySet",
+        "type": "bytes"
+      }
+    ],
+    "name": "setTrustedZoneImageKeySet",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "string",
         "name": "imageName",
         "type": "string"
       },
@@ -1491,6 +1577,30 @@
         "internalType": "string",
         "name": "name",
         "type": "string"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "string",
+        "name": "ipfsHash",
+        "type": "string"
+      },
+      {
+        "internalType": "uint8",
+        "name": "suite",
+        "type": "uint8"
+      }
+    ],
+    "name": "trustedZoneImageKeySet",
+    "outputs": [
+      {
+        "internalType": "bytes",
+        "name": "",
+        "type": "bytes"
       }
     ],
     "stateMutability": "view",
@@ -1674,6 +1784,25 @@
       }
     ],
     "name": "ImageEpcSet",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "string",
+        "name": "ipfsHash",
+        "type": "string"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "suite",
+        "type": "uint8"
+      }
+    ],
+    "name": "ImageKeySetSet",
     "type": "event"
   },
   {
@@ -1963,6 +2092,25 @@
       }
     ],
     "name": "TrustedZoneImageCertSet",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": false,
+        "internalType": "string",
+        "name": "ipfsHash",
+        "type": "string"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint8",
+        "name": "suite",
+        "type": "uint8"
+      }
+    ],
+    "name": "TrustedZoneImageKeySetSet",
     "type": "event"
   },
   {

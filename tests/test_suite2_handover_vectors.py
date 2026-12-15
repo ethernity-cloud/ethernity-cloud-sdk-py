@@ -1,6 +1,6 @@
 """The securelock's suite-2 primitives (securelock src suite2_kem.py,
 suite2_hpke.py, suite2_handover.py) against pox-smart-contract-litvm
-spec/handover.json and spec/key-set.json at c4a7d918 (read by
+spec/handover.json and spec/key-set.json at c7e8f4a9 (read by
 tests/litvm_checkout.suite2_spec): the key pairs of the vectors' seeds,
 task.securelock opened with its PSK and psk_id, the ready object sealed to
 the trustedzone's key with Kf and Kb, the ECH2 objects read and written, the
