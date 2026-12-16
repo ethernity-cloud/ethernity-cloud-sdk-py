@@ -720,9 +720,25 @@ class EtnySecureLock:
                 break
         logging.info('trusted zone finished the upload')
     def get_do_request_metadata(self):
+        """The order (_getOrder) and its DO request's strings
+        (request_strings) with the order's data owner."""
         order = Order(self.etny.caller()._getOrder(self.order_id), self.order_id)
-        self._metadata = DOReqMetadata(self.etny.caller()._getDORequestMetadata(order.do_req), order.do_req)
+        self._metadata = DOReqMetadata((order.do_owner,) + self.request_strings(order.do_req), order.do_req)
         self.order_metadata = order
+
+    def request_strings(self, do_req):
+        """The four strings of DO request `do_req` (metadata1 to metadata4)
+        as a tuple: those of the one DORequestData log of the request in the
+        block its getDORequestStamp names (createdBlock; spec
+        abi-selectors.json removed, _getDORequestMetadata). Raises
+        ValueError where that block holds no such log or more than one."""
+        created = int(self.etny.caller().getDORequestStamp(int(do_req))[7])
+        logs = self.etny.events.DORequestData.get_logs(
+            from_block=created, to_block=created, argument_filters={"doRequestId": int(do_req)})
+        if len(logs) != 1:
+            raise ValueError(f'block {created} holds {len(logs)} DORequestData logs of DO request {do_req}')
+        args = logs[0]["args"]
+        return tuple(str(args[key]) for key in ("metadata1", "metadata2", "metadata3", "metadata4"))
     def compute_sha256_checksum(self, file_data: str) -> str:
         if isinstance(file_data, str):
             file_data = file_data.encode('utf-8')

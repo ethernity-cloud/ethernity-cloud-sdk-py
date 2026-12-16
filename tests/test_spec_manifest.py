@@ -12,8 +12,8 @@ from tests.litvm_checkout import COPY_DIR, MANIFEST, REPO, SOURCE_COMMIT, copy_p
 SPEC_FILES = [
     "abi-selectors.json", "broker-interface-id.json", "capability-record.json", "execution-spec.json",
     "farm-invite.json", "handover.json", "heartbeat.json", "image-terms.json", "key-set.json",
-    "liveness-message.json", "metadata-keys.md", "result-v5.json", "secret-kinds.json", "session-commits.json",
-    "session-fence.json", "suite2-envelope.json", "time-statement.json",
+    "liveness-message.json", "metadata-keys.md", "reserved-prefixes.json", "result-v5.json", "secret-kinds.json",
+    "session-commits.json", "session-fence.json", "suite2-envelope.json", "time-statement.json",
 ]
 
 

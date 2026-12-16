@@ -1,21 +1,23 @@
 """The template's securelock run as its __main__ block over one order: the
-harness of the tests that run the whole securelock (test_f_log_confidentiality.py,
-test_f_securelock_mark.py).
+harness of the tests that run the whole securelock
+(test_f_log_confidentiality.py, test_f_securelock_mark.py).
 
 securelock.py.tmpl is rendered for a mainnet network with no
 ValidatorRegistry, so it loads the key, the certificate and its suite-2 seed
 from the session paths, which the harness maps to files of its own, reads
 the trustedzone's key set on the -unsafe road (K1 to K5), and is executed as
-__main__ with stand-ins for web3 (the PoX and Image Registry answers of one
-order, the trustedzone's key set among them), swift_stream_service
-(esr_local's MemSwift, which plays the trustedzone of the hand-over of suite
-2: it holds task.securelock sealed to the securelock's key, opens the ready
-object the securelock writes and then seals the forward objects under Kf in
-the order of one run, numbered from 0: on a session session.config and, on a
-reserved order, session.fence.securelock, then the clock, the payload, the
-input and the session inputs), exit() and time.sleep (capped at 0.02 s). A
-payload calls record_program_start() (a builtin the harness installs) to
-record its start. The securelock modules are loaded anew from src/."""
+__main__ with stand-ins for web3 (the answers of one order: the release's
+PoX with the order, its request's stamp and the request's DORequestData log
+of suite 2's strings, and the Image Registry with the trustedzone's key
+set), swift_stream_service (esr_local's MemSwift, which plays the
+trustedzone of the hand-over of suite 2: it holds task.securelock sealed to
+the securelock's key, opens the ready object the securelock writes and then
+seals the forward objects under Kf in the order of one run, numbered from
+0: on a session session.config and, on a reserved order,
+session.fence.securelock, then the clock, the payload, the input and the
+session inputs), exit() and time.sleep (capped at 0.02 s). A payload calls
+record_program_start() (a builtin the harness installs) to record its
+start. The securelock modules are loaded anew from src/."""
 import builtins
 import hashlib
 import json
@@ -47,6 +49,9 @@ CHAIN_ID = 8995
 REGISTRY = "0x00000000000000000000000000000000000000B2"
 OWNER = "0x" + "11" * 20
 NODE = "0x" + "22" * 20
+# The order's DO request and the block its stamp names.
+DO_REQUEST = 7
+REQUEST_BLOCK = 30001100
 RENDERED = {
     "__NETWORK_TYPE__": "mainnet",
     "__BUCKET_NAME__": BUCKET,
@@ -98,12 +103,14 @@ def bytes_of(value):
     return value.encode("utf-8") if isinstance(value, str) else value
 
 
-def _web3_modules(answers):
+def _web3_modules(answers, events):
     """web3 and web3.middleware: Web3(...).eth.contract(address=, abi=)
-    answers the calls of `answers[address]` through caller()."""
+    answers the calls of `answers[address]` through caller() and holds
+    `events[address]` as its events."""
     class _Contract:
-        def __init__(self, functions):
+        def __init__(self, functions, contract_events):
             self._functions = functions
+            self.events = contract_events
 
         def caller(self):
             return SimpleNamespace(**self._functions)
@@ -115,7 +122,7 @@ def _web3_modules(answers):
 
         def __init__(self, provider):
             self.middleware_onion = SimpleNamespace(inject=lambda *a, **k: None)
-            self.eth = SimpleNamespace(contract=lambda address, abi: _Contract(answers[address]))
+            self.eth = SimpleNamespace(contract=lambda address, abi: _Contract(answers[address], events.get(address)))
 
     web3 = types.ModuleType("web3")
     middleware = types.ModuleType("web3.middleware")
@@ -275,12 +282,17 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
                         raising=False)
 
     payload_sum, input_sum = checksums if checksums is not None else (sha(payload), sha(input_data))
+    input_suite = "v4s" if session is not None or config_text is not None else "v4"
+    strings = {"metadata1": "v3:QmSecurelock:etny-suite-trustedzone:0:0:0x42",
+               "metadata2": f"v4:QmPayload:{payload_sum}", "metadata3": f"{input_suite}:QmInput:{input_sum}",
+               "metadata4": NODE}
+    # The release's PoX: the order, its request's stamp (createdBlock the
+    # eighth value) and the one DORequestData log of the request in that
+    # block.
     answers = {
         POX: {
-            "_getOrder": lambda order_id: [OWNER, NODE, 7, 9, 1],
-            "_getDORequestMetadata": lambda do_req: [
-                OWNER, "v3:QmSecurelock:etny-suite-trustedzone:0:0:0x42",
-                f"v3:QmPayload:{payload_sum}", f"v3:QmInput:{input_sum}", NODE],
+            "_getOrder": lambda order_id: [OWNER, NODE, DO_REQUEST, 9, 1],
+            "getDORequestStamp": lambda do_req: (1, 1, 1, 1, 3600, 1, 1700000000, REQUEST_BLOCK, bytes(22), 1),
         },
         REGISTRY: {
             "getLatestTrustedZoneImageCertPublicKey":
@@ -288,7 +300,13 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
             "trustedZoneImageKeySet": lambda image_hash, suite: key_set.build_value(tz_public, 1),
         },
     }
-    web3, middleware = _web3_modules(answers)
+
+    def request_logs(from_block, to_block, argument_filters):
+        held = (from_block, to_block, argument_filters) == (REQUEST_BLOCK, REQUEST_BLOCK, {"doRequestId": DO_REQUEST})
+        return [{"args": dict(strings, doRequestId=DO_REQUEST)}] if held else []
+
+    events = {POX: SimpleNamespace(DORequestData=SimpleNamespace(get_logs=request_logs))}
+    web3, middleware = _web3_modules(answers, events)
     swift = types.ModuleType("swift_stream_service")
     swift.SwiftStreamService = lambda *args, **kwargs: store
     for name, module in (("web3", web3), ("web3.middleware", middleware), ("swift_stream_service", swift)):

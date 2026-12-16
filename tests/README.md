@@ -169,6 +169,17 @@ counter 0 and its code at 1. A securelock of its author's own that runs its
 program and writes no mark gets no result of code 0 adopted
 (`handover.json` `started.without`).
 
+The securelock reads the order's request as a PoX 2.0 network's PoX holds
+it: `_getOrder`, then `getDORequestStamp`'s `createdBlock` and the one
+`DORequestData` log of the request in that block (no log, or two, fail the
+attempt), the data owner the order's; it takes the payload and input
+strings of suite 2 alone (`v4:<hash>:<checksum>`, and `v4s:` for an input
+that opens a session; an empty or `0` checksum is none).
+`test_f_securelock_boot.py` reads the request over a stand-in PoX that holds
+no `_getDORequestMetadata`; `test_securelock_request.py` holds `models.py`'s
+factories to `spec/reserved-prefixes.json`'s `suitePrefix` and the stored
+PoX ABI to `abi/EthernityImplementationV2_2_0.json` at `SOURCE_COMMIT`.
+
 ## The securelock's bucket .env
 
 `test_securelock_env.py` runs the template's main block, rendered for a

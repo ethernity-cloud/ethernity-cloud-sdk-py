@@ -1,19 +1,20 @@
 """
 Module: models.py
 
-This module defines data models and factories for handling orders and metadata in a blockchain-based task processing system. It includes classes for orders, base metadata, versioned payload and input metadata (V0 and V3), and factories to create metadata objects based on version strings. Additionally, it provides a class for DO (Data Owner?) request metadata, parsing and exposing properties like image hash, public key, and node address. The models support versioning, with V3 including checksums (potentially signed) for integrity verification.
-
-Key Features:
-- Order model: Represents blockchain orders with attributes like owner, processor, requests, and status.
-- Metadata base and subclasses: Abstract base for metadata with version, IPFS hash, and optional checksum; V0 is hash-only, V3 includes checksum.
-- Factories: Dynamically create versioned metadata objects from strings (e.g., "v3:hash:checksum").
-- DOReqMetadata: Parses request metadata into accessible properties, integrating with factories for payload/input objects.
-- No external dependencies beyond standard Python.
-
-Usage Context: Used in trustedzone.py to fetch and parse order/request metadata from smart contracts, enabling validation and processing in secure environments like Ethernity/Etny.
-
-Potential Security Notes: Checksums in V3 can be signed (0x-prefixed), but validation logic is external (e.g., in trustedzone.py). Assumes metadata strings are trusted from blockchain; malformed inputs could raise ValueError.
+The order and the DO request as the securelock reads them from the PoX
+(_getOrder, and the request's strings of its DORequestData log,
+EtnySecureLock.request_strings), and the reading of the request's payload
+and input strings (metadata2, metadata3). A PoX 2.0 network admits suite 2
+alone (spec reserved-prefixes.json suitePrefix): the factories take a string
+of suite 2, `v4:<ipfs hash>:<checksum>`, or `v4s:` and the same fields for
+an input that opens a session, and raise ValueError for every other.
 """
+
+# The first bytes of a payload or input string of suite 2 (spec
+# reserved-prefixes.json suitePrefix: `v`, the digit 4, then `:`, or `s:` for
+# a session), compared as they are: case-sensitive, nothing trimmed.
+SUITE2_PREFIXES = ("v4:", "v4s:")
+
 
 class Order:
     def __init__(self, req, order_id):
@@ -51,96 +52,45 @@ class MetadataBase:
         return self.checksum is not None
 
 
+class Suite2Metadata(MetadataBase):
+    """A payload or input string of suite 2: the IPFS hash of the file it
+    names (field 1) and its checksum (field 2). A checksum field that is
+    absent, empty or "0", white space removed, is None."""
+
+    def __init__(self, metadata):
+        fields = metadata.split(':')
+        super().__init__(metadata, fields[0])
+        checksum = fields[2].strip() if len(fields) > 2 else ''
+        self._checksum = None if checksum in ('', '0') else checksum
+        self._ipfs_hash = fields[1]
+
+    @property
+    def ipfs_hash(self):
+        return self._ipfs_hash
+
+    @property
+    def checksum(self):
+        return self._checksum
+
+
 class PayloadFactory:
     @staticmethod
     def create_payload_metadata(metadata):
-        if ':' in metadata:
-            if metadata.startswith('v3') or metadata.startswith('v4'):
-                return PayloadMetadata(metadata)
-            else:
-                raise ValueError("Invalid payload metadata type")
-        else:
-            return PayloadMetadataV0(metadata)
+        """The Suite2Metadata of a payload string of suite 2; ValueError for
+        any other."""
+        if metadata.startswith(SUITE2_PREFIXES):
+            return Suite2Metadata(metadata)
+        raise ValueError("Invalid payload metadata type")
 
 
 class InputFactory:
     @staticmethod
     def create_input_metadata(metadata):
-        if ':' in metadata:
-            if metadata.startswith('v3'):
-                return InputMetadatav3(metadata)
-            else:
-                raise ValueError("Invalid payload metadata type")
-        else:
-            return InputMetadataV0(metadata)
-
-
-class InputMetadataV0(MetadataBase):
-    def __init__(self, metadata):
-        super().__init__(metadata, 'v0')
-        self._ipfs_hash = metadata
-
-    @property
-    def ipfs_hash(self):
-        return self._ipfs_hash
-
-    @property
-    def checksum(self):
-        return None
-
-
-class PayloadMetadataV0(MetadataBase):
-    def __init__(self, metadata):
-        super().__init__(metadata, 'v0')
-        self._ipfs_hash = metadata
-
-    @property
-    def ipfs_hash(self):
-        return self._ipfs_hash
-
-    @property
-    def checksum(self):
-        return None
-
-
-class PayloadMetadata(MetadataBase):
-
-    def __init__(self, metadata):
-        super().__init__(metadata, metadata.split(':')[0])
-        # An absent checksum (empty third field) is normalized to None so the
-        # rest of the code can rely on `checksum is None` / `has_checksum`
-        # instead of special-casing empty strings.
-        checksum = metadata.split(':')[2].strip()
-        self._checksum = checksum or None
-        self._ipfs_hash = metadata.split(':')[1]
-
-
-    @property
-    def ipfs_hash(self):
-        return self._ipfs_hash
-
-    @property
-    def checksum(self):
-        return self._checksum
-
-
-class InputMetadatav3(MetadataBase):
-
-    def __init__(self, metadata):
-        super().__init__(metadata, 'v3')
-        # Empty input carries an empty checksum field; normalize it to None so
-        # `has_checksum` is False and validation is skipped (nothing to check).
-        checksum = metadata.split(':')[2].strip()
-        self._checksum = checksum or None
-        self._ipfs_hash = metadata.split(':')[1]
-
-    @property
-    def ipfs_hash(self):
-        return self._ipfs_hash
-
-    @property
-    def checksum(self):
-        return self._checksum
+        """The Suite2Metadata of an input string of suite 2; ValueError for
+        any other."""
+        if metadata.startswith(SUITE2_PREFIXES):
+            return Suite2Metadata(metadata)
+        raise ValueError("Invalid input metadata type")
 
 
 class DOReqMetadata:
@@ -197,4 +147,3 @@ class DOReqMetadata:
     @property
     def node_address(self):
         return self._metadata4
-

@@ -16,7 +16,11 @@ the same bytes, reads a clock the store does not answer again every second
 and ends a clock absent, not opening or outside its form under CLOCK_END
 with nothing sealed; execute calls it after the state registry and before
 the busy flag and the program, and the CAS's end before it; the waits have
-no end of their own."""
+no end of their own. The order's request on the release's PoX
+(load_order_metadata, request_strings): the strings of the one
+DORequestData log of the request in the block getDORequestStamp names, the
+data owner the order's, over a PoX that holds no _getDORequestMetadata; a
+block with no such log or two fails every attempt."""
 import ast
 import hashlib
 import importlib
@@ -700,6 +704,85 @@ def test_execute_ends_a_clock_the_mark_refuses_before_the_busy_flag_and_the_prog
         app.execute()
     assert events == [("configure",), ("mark",)]
     assert (app.task_code, app.task_result) == _clock_end()
+
+
+class _Pox:
+    """The release's PoX as the securelock reads an order's request: its
+    caller() answers _getOrder and getDORequestStamp (createdBlock the
+    eighth value), and events.DORequestData.get_logs the logs `logs` of the
+    block asked; it holds no _getDORequestMetadata. Each read is kept in
+    `reads`."""
+
+    OWNER = "0x" + "aa" * 20
+    DO_REQUEST = 12
+    CREATED = 30001100
+
+    def __init__(self, logs):
+        self.logs = logs
+        self.reads = []
+        self.events = SimpleNamespace(DORequestData=SimpleNamespace(get_logs=self.get_logs))
+
+    def caller(self):
+        return SimpleNamespace(_getOrder=self.get_order, getDORequestStamp=self.stamp)
+
+    def get_order(self, order_id):
+        self.reads.append(("_getOrder", order_id))
+        return [self.OWNER, "0x" + "bb" * 20, self.DO_REQUEST, 13, 1]
+
+    def stamp(self, do_req):
+        self.reads.append(("getDORequestStamp", do_req))
+        return (2, 4, 8, 10, 3600, 1, 1700000000, self.CREATED, bytes(22), 1)
+
+    def get_logs(self, from_block, to_block, argument_filters):
+        self.reads.append(("DORequestData", from_block, to_block, argument_filters))
+        return self.logs
+
+
+STRINGS = {"metadata1": "v3:QmSecurelock:etny-pynithy-testnet:0:0:0x42", "metadata2": "v4:QmPayload:" + "ab" * 32,
+           "metadata3": "v4s:QmInput:" + "cd" * 32, "metadata4": "0x" + "22" * 20}
+LOG = {"args": dict(STRINGS, doRequestId=_Pox.DO_REQUEST)}
+
+
+def _request_reader(s2, pox):
+    """EtnySecureLock with load_order_metadata and its reads, over `pox`
+    for order 4101."""
+    models = importlib.import_module("models")
+    cls = _compile(["load_order_metadata", "get_do_request_metadata", "request_strings"],
+                   namespace={"Order": models.Order, "DOReqMetadata": models.DOReqMetadata,
+                              "TaskStatus": SimpleNamespace(SYSTEM_ERROR=1)})
+    app = cls.__new__(cls)
+    app.etny, app.order_id = pox, 4101
+    return app
+
+
+def test_a_request_of_the_release_s_form_is_read_from_its_log_in_the_block_of_its_stamp(s2, monkeypatch):
+    monkeypatch.delitem(sys.modules, "models", raising=False)
+    pox = _Pox([LOG])
+    app = _request_reader(s2, pox)
+    app.load_order_metadata()
+    assert pox.reads == [("_getOrder", 4101), ("getDORequestStamp", _Pox.DO_REQUEST),
+                         ("DORequestData", _Pox.CREATED, _Pox.CREATED, {"doRequestId": _Pox.DO_REQUEST})]
+    metadata = app._metadata
+    assert (metadata.do_owner, metadata.image_metadata, metadata.payload_metadata, metadata.input_metadata,
+            metadata.node_address) == (_Pox.OWNER, *STRINGS.values())
+    assert metadata.trustedzone_image_name == "etny-pynithy-testnet" and metadata.do_req_id == _Pox.DO_REQUEST
+    assert (metadata.payload_metadata_obj.checksum, metadata.input_metadata_obj.checksum) == ("ab" * 32, "cd" * 32)
+    assert app.order_metadata.do_owner == _Pox.OWNER
+    assert not hasattr(pox.caller(), "_getDORequestMetadata")
+
+
+@pytest.mark.parametrize("logs", [[], [LOG, LOG]], ids=["no log", "two logs"])
+def test_a_block_with_no_log_of_the_request_or_two_fails_every_attempt(s2, monkeypatch, logs):
+    monkeypatch.delitem(sys.modules, "models", raising=False)
+    pox = _Pox(logs)
+    app = _request_reader(s2, pox)
+    text = (f"Failed to fetch metadata after 5 attempts: block {_Pox.CREATED} holds {len(logs)} DORequestData "
+            f"logs of DO request {_Pox.DO_REQUEST}")
+    with pytest.raises(ValueError) as failed:
+        app.load_order_metadata()
+    assert str(failed.value) == text and (app.task_code, app.task_result) == (1, text)
+    assert [read[0] for read in pox.reads].count("DORequestData") == 5
+    assert not hasattr(app, "_metadata")
 
 
 def test_the_cas_s_end_and_a_session_leave_the_mark_to_their_own_place(s2, monkeypatch):
