@@ -1,10 +1,12 @@
 """The securelock's suite-2 primitives (securelock src suite2_kem.py,
 suite2_hpke.py, suite2_handover.py) against pox-smart-contract-litvm
-spec/handover.json and spec/key-set.json at c7e8f4a9 (read by
+spec/handover.json and spec/key-set.json at SOURCE_COMMIT (read by
 tests/litvm_checkout.suite2_spec): the key pairs of the vectors' seeds,
 task.securelock opened with its PSK and psk_id, the ready object sealed to
-the trustedzone's key with Kf and Kb, the ECH2 objects read and written, the
-forgery, the second start and the envelopes' refusals.
+the trustedzone's key with Kf and Kb, the ECH2 objects of one run read and
+written at their counters (forward the clock 0, the payload 1 and the input
+2; back the mark 0, the result 1 and its code 2), the forgery, the second
+start and the envelopes' refusals.
 
 The library the securelock runs (suite2_kem.KEM, pyca/cryptography) draws
 its encapsulation's randomness itself, so the envelopes the vectors fix are
@@ -193,17 +195,18 @@ def cases_of(s):
 def test_the_securelock_writes_the_back_objects_of_the_file_with_its_counters(s):
     directions = s.h.Directions(unhex(s.v["ready"]["kf"]), unhex(s.v["ready"]["kb"]))
     cases = cases_of(s)
-    result = directions.write("result.txt.securelock", object_plaintext(cases["result"]))
-    code = directions.write("result_code.txt.securelock", object_plaintext(cases["result-code"]))
-    assert result == unhex(cases["result"]["hex"]) and len(result) == cases["result"]["objectBytes"]
-    assert code == unhex(cases["result-code"]["hex"]) and len(code) == cases["result-code"]["objectBytes"]
+    for name, store_name in (("started", "run.started.securelock"), ("result", "result.txt.securelock"),
+                             ("result-code", "result_code.txt.securelock")):
+        sealed = directions.write(store_name, object_plaintext(cases[name]))
+        assert sealed == unhex(cases[name]["hex"]) and len(sealed) == cases[name]["objectBytes"], name
 
 
 def test_the_forward_objects_the_trustedzone_seals_are_the_file_s(s):
     kf = unhex(s.v["ready"]["kf"])
     cases = cases_of(s)
-    for name, store_name, counter in (("payload", "payload.etny.securelock", 0), ("input", "input.txt.securelock", 1),
-                                      ("payload-one-full-chunk", "payload.etny.securelock", 0)):
+    for name, store_name, counter in (("clock", "task.clock.securelock", 0), ("payload", "payload.etny.securelock", 1),
+                                      ("input", "input.txt.securelock", 2),
+                                      ("payload-one-full-chunk", "payload.etny.securelock", 1)):
         sealed = s.h.seal_object(kf, s.h.FORWARD, store_name, counter, object_plaintext(cases[name]))
         assert len(sealed) == cases[name]["objectBytes"], name
         if "hex" in cases[name]:
@@ -214,7 +217,7 @@ def test_the_forward_objects_the_trustedzone_seals_are_the_file_s(s):
 
 def object_bytes(s, case):
     """The object's bytes: given, or sealed again from the generator's labels
-    and held to the file's SHA-256."""
+    at the payload's counter, 1, and held to the file's SHA-256."""
     if "hex" in case:
         return unhex(case["hex"])
     h = s.h
@@ -222,11 +225,11 @@ def object_bytes(s, case):
     if case["name"] == "payload-last-flag-first":
         plaintext = labelled("payload", 1052672)
         chunks = [plaintext[:h.CHUNK_BYTES], plaintext[h.CHUNK_BYTES:]]
-        head = h._object_head(h.FORWARD, "payload.etny.securelock", 0, len(plaintext) + 32)
-        sealed = head + b"".join(AESGCM(kf).encrypt(bytes(8) + i.to_bytes(4, "big"), c, head + b"\x01")
+        head = h._object_head(h.FORWARD, "payload.etny.securelock", 1, len(plaintext) + 32)
+        sealed = head + b"".join(AESGCM(kf).encrypt((1).to_bytes(8, "big") + i.to_bytes(4, "big"), c, head + b"\x01")
                                  for i, c in enumerate(chunks))
     else:
-        sealed = h.seal_object(kf, h.FORWARD, "payload.etny.securelock", 0, object_plaintext(case))
+        sealed = h.seal_object(kf, h.FORWARD, "payload.etny.securelock", 1, object_plaintext(case))
     assert hashlib.sha256(sealed).digest() == unhex(case["sha256"])
     return sealed
 
@@ -234,13 +237,15 @@ def object_bytes(s, case):
 # How each object of the file is read: the name it is read under, the
 # counter last taken under that name, the key and the direction.
 READS = {
+    "clock": ("task.clock.securelock", None, "kf", "FORWARD"),
     "payload": ("payload.etny.securelock", None, "kf", "FORWARD"),
     "input": ("input.txt.securelock", None, "kf", "FORWARD"),
     "payload-one-full-chunk": ("payload.etny.securelock", None, "kf", "FORWARD"),
+    "started": ("run.started.securelock", None, "kb", "BACK"),
     "result": ("result.txt.securelock", None, "kb", "BACK"),
     "result-code": ("result_code.txt.securelock", None, "kb", "BACK"),
     "input-under-another-name": ("payload.etny.securelock", None, "kf", "FORWARD"),
-    "input-counter-not-above": ("input.txt.securelock", 1, "kf", "FORWARD"),
+    "input-counter-not-above": ("input.txt.securelock", 2, "kf", "FORWARD"),
     "payload-last-flag-first": ("payload.etny.securelock", None, "kf", "FORWARD"),
     "input-chunk-bit": ("input.txt.securelock", None, "kf", "FORWARD"),
     "result-as-forward": ("result.txt.securelock", None, "kb", "FORWARD"),

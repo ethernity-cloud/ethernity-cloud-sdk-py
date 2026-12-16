@@ -4,7 +4,7 @@
 
 The tests read `pox-smart-contract-litvm`'s `spec/` files with
 `git show <commit>:spec/<name>` at the commit `tests/litvm_checkout.py`
-names (`SOURCE_COMMIT`, c7e8f4a9), from the checkout `POX_SMART_CONTRACT_LITVM`
+names (`SOURCE_COMMIT`, 6504390c), from the checkout `POX_SMART_CONTRACT_LITVM`
 names, else a `pox-smart-contract-litvm` beside this repository or beside a
 directory above it; each file is held to its line of that commit's
 `spec/MANIFEST.sha256`. Where no checkout holds the commit, the tests that
@@ -122,7 +122,7 @@ a refused ready put leaves `self.probe` None.
 
 `test_suite2_handover_vectors.py` and `test_suite2_key_set_vectors.py`
 reproduce pox-smart-contract-litvm's `spec/handover.json` and
-`spec/key-set.json` at c7e8f4a9 with the securelock's own modules
+`spec/key-set.json` at 6504390c with the securelock's own modules
 (`suite2_kem.py`, `suite2_hpke.py`, `suite2_handover.py`,
 `suite2_key_set.py`), reading them with `git show`
 (`tests/litvm_checkout.py` `suite2_spec`, each file held to its line of
