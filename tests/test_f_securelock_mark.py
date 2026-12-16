@@ -9,7 +9,9 @@ of the mark only the block's number logged; a clock absent, not opening or
 outside its form ends the task under code 20 over INVALID CLOCK SIGNATURE
 with no mark and nothing run, its result at counter 0 and its code at 1, on
 a plain task and on a session (no session.ready); every other end before
-the program with the same counters and no mark; the objects of the file's
+the program with the same counters and no mark; a program that does not
+load, raises, cannot set up its session or ends its session, after the
+mark, its result at counter 1 or above; the objects of the file's
 three runs (a plain task, a session, a reserved successor) at their
 counters by this stack's names; a session's mark once, before its first
 run and before session.ready; the names of the clock and the mark;
@@ -117,6 +119,27 @@ def test_an_end_before_the_program_holds_counter_0_and_writes_no_mark(monkeypatc
     options, code, text = ENDS[case]
     run = _run(monkeypatch, capsys, tmp_path, **options)
     _ended_before_the_program(run, code, text)
+
+
+# The ends of a program that starts, each after the mark: (the run's
+# options, code).
+AFTER_THE_MARK = {
+    "a payload that does not load": (dict(payload="record_program_start(\n"), "4"),
+    "a payload that raises": (dict(payload="record_program_start()\nraise ValueError('refused')\n"), "4"),
+    "a session whose program cannot set up": (
+        dict(payload="record_program_start()\nraise ValueError('no setup')\n", session=SESSION), "4"),
+    "a session that ends": (dict(payload=HANDLER, session=dict(SESSION, close_after_seconds=0.2,
+                                                              input_cutoff_seconds=0.2)), "0"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(AFTER_THE_MARK))
+def test_an_end_of_a_program_that_started_comes_after_the_mark(monkeypatch, capsys, tmp_path, case):
+    options, code = AFTER_THE_MARK[case]
+    run = _run(monkeypatch, capsys, tmp_path, **options)
+    assert run.code == code and run.back(MARK) == (MAIN_CLOCK, 0)
+    assert run.back("result.trustedzone")[1] >= 1
+    assert run.back("result_code.trustedzone")[1] == run.back("result.trustedzone")[1] + 1
 
 
 def _pynithy(names, fence, node_name):

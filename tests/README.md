@@ -143,7 +143,8 @@ mark's own path.
 order with a store that plays the trustedzone's end of the hand-over;
 `test_f_log_confidentiality.py` and `test_f_securelock_mark.py` run through
 it, the latter the mark end to end (no program code before the store took
-it, the clock's ends, every end before the program at counter 0, the
+it, the clock's ends, every end before the program at counter 0 and every
+end of a program that started at counter 1 or above, the
 objects of `vectors.sequence`'s three runs by this stack's names, a
 session's mark through `etny_session_exec`).
 
