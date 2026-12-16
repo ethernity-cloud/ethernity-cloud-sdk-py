@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 from eth_account import Account
 
-from tests.f_session_support import BUCKET, ORDER_ID, FakeApp, content, load_modules, names
+from tests.f_session_support import BUCKET, MARK, ORDER_ID, FakeApp, content, load_modules, names
 from tests.litvm_checkout import not_held, spec_json
 
 F = spec_json("session-commits.json")
@@ -107,7 +107,8 @@ def test_nothing_of_a_step_is_in_the_bucket_before_its_output(env):
     assert outcome == (0, "balance updated")
     assert len(env.ecld_state._held) == 2
     assert names(env.swift, "session.commit.") == [] and names(env.swift, "esr.") == []
-    assert env.app.pushed_names() == []
+    # The mark of the program's start, written before the initial run, alone.
+    assert env.app.pushed_names() == [MARK]
     assert env.reg.state(WALLET, KEYS["a"])[1] == 7
 
 
@@ -116,7 +117,7 @@ def test_a_two_commit_step_stages_exactly_the_fixtures_files_and_envelope(env):
     assert names(env.swift, "session.commit.") == sorted(f["name"] for f in WITH["commitFiles"])
     for f in WITH["commitFiles"]:
         assert content(env.swift, f["name"]) == f["content"].encode("utf-8")
-    assert env.app.pushed_names() == ["session.output.3"]
+    assert env.app.pushed_names() == [MARK, "session.output.3"]
     assert env.app.pushed_data("session.output.3") == WITH["envelopeJson"]
     assert json.loads(env.app.pushed_data("session.output.3"))["commits"] == WITH["envelope"]["commits"]
     assert content(env.swift, "esr.authorizations.json") == F["authorizations"]["afterSteps"][0]["content"].encode()

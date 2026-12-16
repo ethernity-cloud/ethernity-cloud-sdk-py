@@ -8,7 +8,15 @@ object sealed to the trustedzone's key under the PSK with Kf and Kb kept,
 the back objects written under Kb and a refused put raising, the forward
 objects read under Kf and one that does not open refused, no result
 written before the ready object, and no object of the pre-quantum
-hand-over read or written."""
+hand-over read or written. The mark of the program's start (spec
+handover.json clock, started): mark_start seals the clock's bytes once under
+Kb at counter 0 (the file's objects and its first beforeMark pair through
+that path), puts them until the store takes them, again every second with
+the same bytes, reads a clock the store does not answer again every second
+and ends a clock absent, not opening or outside its form under CLOCK_END
+with nothing sealed; execute calls it after the state registry and before
+the busy flag and the program, and the CAS's end before it; the waits have
+no end of their own."""
 import ast
 import hashlib
 import importlib
@@ -138,7 +146,7 @@ class _Swift:
 def s2(monkeypatch):
     """The securelock's suite-2 modules loaded anew."""
     monkeypatch.syspath_prepend(str(SRC))
-    names = ("suite2_key_set", "suite2_kem", "suite2_hpke", "suite2_handover")
+    names = ("suite2_key_set", "suite2_kem", "suite2_hpke", "suite2_handover", "log_text")
     for name in names:
         monkeypatch.delitem(sys.modules, name, raising=False)
     return SimpleNamespace(**{name: importlib.import_module(name) for name in names})
@@ -334,12 +342,19 @@ def _validator(s2, store, payload_sum, input_sum):
 
 
 KF = bytes(range(32))
+KB = bytes(range(32, 64))
+# The clock the trustedzone seals before the payload (spec handover.json
+# clock.plaintext).
+CLOCK_HASH = b"cd" * 32
+CLOCK = b'{"order_id":4101,"block":30001185,"hash":"' + CLOCK_HASH + b'"}'
 
 
 def _forward(s2, payload, input_data, flip=None):
+    """The forward objects of a plain task under KF, numbered in the order
+    the trustedzone writes them: the clock, the payload and the input."""
     h = s2.suite2_handover
-    store = {name: h.seal_object(KF, h.FORWARD, name, counter, data)
-             for counter, (name, data) in enumerate((("payload.securelock", payload), ("input.securelock", input_data)))}
+    objects = (("task.clock.securelock", CLOCK), ("payload.securelock", payload), ("input.securelock", input_data))
+    store = {name: h.seal_object(KF, h.FORWARD, name, counter, data) for counter, (name, data) in enumerate(objects)}
     if flip:
         store[flip] = store[flip][:-1] + bytes([store[flip][-1] ^ 1])
     return store
@@ -399,3 +414,299 @@ def test_the_seed_is_64_lower_case_hex_digits_and_the_self_signing_seed_is_the_m
         cls.SEED_FORM = re.compile(r"[0-9a-f]{64}")
         assert cls.unsafe_suite2_seed() == seed
         assert module.roles == ([0] if answer is not None else [])
+
+
+def _clock_end():
+    """The template's EtnySecureLock.CLOCK_END, TaskStatus.SIGNATURE_ERROR
+    20."""
+    node = next(n for n in _class().body if isinstance(n, ast.Assign)
+                and [getattr(t, "id", None) for t in n.targets] == ["CLOCK_END"])
+    return eval(compile(ast.Expression(node.value), str(TEMPLATE), "eval"),
+                {"TaskStatus": SimpleNamespace(SIGNATURE_ERROR=20)})
+
+
+def test_the_clock_s_end_is_code_20_over_its_text_as_fakeapp_answers_it():
+    from tests.f_session_support import CLOCK_END
+    assert _clock_end() == CLOCK_END == (20, "INVALID CLOCK SIGNATURE")
+
+
+class _Time:
+    """time as mark_start and the waits use it: sleep moves the clock of
+    the test, never the process's, and each duration asked is kept."""
+
+    def __init__(self):
+        self.sleeps = []
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+
+
+class _StoreError(Exception):
+    """An error the store answers, with its S3 code."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+class _Store(_Swift):
+    """_Swift with scripted answers: `reads` the first answers to the reads
+    of a name, each an exception raised or a (status, value) pair; `raises`
+    and `refusals` the number of the first puts of a name that raise and
+    that the store refuses; `put_data` every put's name and bytes."""
+
+    def __init__(self, store=None, reads=None, raises=None, refusals=None):
+        super().__init__(ok=True, store=store)
+        self.reads = {name: list(answers) for name, answers in (reads or {}).items()}
+        self.raises = dict(raises or {})
+        self.refusals = dict(refusals or {})
+        self.put_data = []
+
+    def get_file_content_bytes(self, bucket, name):
+        if self.reads.get(name):
+            answer = self.reads[name].pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return super().get_file_content_bytes(bucket, name)
+
+    def put_file_content(self, bucket, name, prefix, data):
+        self.put_data.append((name, data.getvalue()))
+        for scripted, answer in ((self.raises, None), (self.refusals, (False, f"{name} refused"))):
+            if scripted.get(name, 0) > 0:
+                scripted[name] -= 1
+                self.puts.append(name)
+                if answer is None:
+                    raise ConnectionError(f"{name} not reached")
+                return answer
+        return super().put_file_content(bucket, name, prefix, data)
+
+
+def _marker(s2, store, names=None, kf=KF, kb=KB, order_id=4101):
+    """EtnySecureLock with mark_start and the methods it calls, and
+    save_result, over `store` (a _Store), the directions' keys `kf` and
+    `kb`, the store names `names` (NAMES unless given) and a _Time; returns
+    the app and its _Time."""
+    h = s2.suite2_handover
+    clock = _Time()
+    cls = _compile(["mark_start", "__held_bytes", "__put", "save_result", "push_to_trustedzone"],
+                   namespace={"suite2_handover": h, "NAMES": names or h.NAMES, "time": clock,
+                              "error_class": s2.log_text.error_class})
+    app = cls.__new__(cls)
+    app.etny_bucket, app.swift_stream_service = "b", store
+    app.directions = h.Directions(kf, kb)
+    app.order_id = order_id
+    app.CLOCK_END = _clock_end()
+    return app, clock
+
+
+def test_the_mark_is_the_clock_s_bytes_sealed_once_under_kb_at_counter_0(s2, caplog):
+    h = s2.suite2_handover
+    store = _Store(store=_forward(s2, b"print(1)", b""))
+    app, clock = _marker(s2, store)
+    with caplog.at_level(logging.INFO):
+        assert app.mark_start() is None
+    assert store.puts == ["run.started"] and clock.sleeps == []
+    assert h.open_object(store.store["run.started"], KB, h.BACK, "run.started") == (CLOCK, 0)
+    # Of the mark, the block's number alone is logged.
+    assert "the program starts at block 30001185" in caplog.messages
+    assert CLOCK_HASH.decode("ascii") not in caplog.text
+    app.task_result, app.task_code = "done", 0
+    app.save_result()
+    assert h.open_object(store.store["result.trustedzone"], KB, h.BACK, "result.trustedzone") == (b"done", 1)
+    assert h.open_object(store.store["result_code.trustedzone"], KB, h.BACK, "result_code.trustedzone") == (b"0", 2)
+
+
+def _vectors():
+    from tests.litvm_checkout import suite2_spec
+    return suite2_spec("handover.json")["vectors"]
+
+
+def _unhex(text):
+    return bytes.fromhex(text[2:])
+
+
+def _node_names(h):
+    """NAMES with the Node stack's names of the mark, the result and its
+    code, the names the file's objects are sealed under."""
+    return h.NAMES._replace(started="run.started.securelock", result="result.txt.securelock",
+                            result_code="result_code.txt.securelock")
+
+
+def test_the_mark_s_own_path_gives_the_file_s_clock_started_result_and_code(s2):
+    h = s2.suite2_handover
+    v = _vectors()
+    objects = {o["name"]: o for o in v["objects"]}
+    store = _Store(store={"task.clock.securelock": _unhex(objects["clock"]["hex"])})
+    app, _ = _marker(s2, store, _node_names(h), _unhex(v["ready"]["kf"]), _unhex(v["ready"]["kb"]), v["orderId"])
+    assert app.mark_start() is None
+    assert app.directions._taken == {"task.clock.securelock": int(objects["clock"]["expected"]["counter"])}
+    mark = next(m for m in v["marks"]["vectors"] if m["name"] == "mark")
+    assert store.store["run.started.securelock"] == _unhex(objects["started"]["hex"]) == _unhex(mark["hex"])
+    plaintext, counter = h.open_object(store.store["run.started.securelock"], _unhex(v["ready"]["kb"]), h.BACK,
+                                       mark["readUnder"])
+    assert plaintext == objects["clock"]["plaintext"]["text"].encode("utf-8") == v["clock"]["plaintext"].encode()
+    assert (str(counter), str(h.clock_block(plaintext, v["orderId"])), json.loads(plaintext)["hash"]) == (
+        mark["expected"]["counter"], mark["expected"]["block"], mark["expected"]["hash"])
+    app.task_result = objects["result"]["plaintext"]["text"]
+    app.task_code = objects["result-code"]["plaintext"]["text"]
+    app.save_result()
+    assert store.store["result.txt.securelock"] == _unhex(objects["result"]["hex"])
+    assert store.store["result_code.txt.securelock"] == _unhex(objects["result-code"]["hex"])
+
+
+def test_an_end_before_the_mark_is_the_file_s_first_before_mark_pair(s2):
+    h = s2.suite2_handover
+    v = _vectors()
+    pair = v["beforeMark"]["vectors"][0]
+    assert (pair["name"], pair["expected"]) == ("end-before-program", {"adopted": True, "field20": "0"})
+    store = _Store()
+    app, clock = _marker(s2, store, _node_names(h), _unhex(v["ready"]["kf"]), _unhex(v["ready"]["kb"]), v["orderId"])
+    end = app.mark_start()
+    assert end == _clock_end() and store.puts == [] and clock.sleeps == []
+    app.task_code, app.task_result = end[0], next(o for o in v["objects"] if o["name"] == "result")["plaintext"]["text"]
+    app.save_result()
+    assert store.store["result.txt.securelock"] == _unhex(pair["result"]["hex"])
+    assert store.store["result_code.txt.securelock"] == _unhex(pair["resultCode"]["hex"])
+
+
+def _sealed_clock(s2, plaintext, key=KF, flip=False):
+    h = s2.suite2_handover
+    data = h.seal_object(key, h.FORWARD, "task.clock.securelock", 0, plaintext)
+    return {"task.clock.securelock": data[:-1] + bytes([data[-1] ^ 1]) if flip else data}
+
+
+# The clocks mark_start refuses, as the store's objects.
+REFUSED_CLOCKS = {
+    "absent": lambda s2: {},
+    "sealed under another key": lambda s2: _sealed_clock(s2, CLOCK, key=bytes(32)),
+    "one bit changed": lambda s2: _sealed_clock(s2, CLOCK, flip=True),
+    "another order's": lambda s2: _sealed_clock(s2, CLOCK.replace(b":4101,", b":4102,")),
+    "with white space": lambda s2: _sealed_clock(s2, CLOCK.replace(b'"block":', b'"block": ')),
+    "with an upper-case hash": lambda s2: _sealed_clock(s2, CLOCK.replace(CLOCK_HASH, CLOCK_HASH.upper())),
+    "with a hash of 0x": lambda s2: _sealed_clock(s2, CLOCK.replace(CLOCK_HASH, b"0x" + CLOCK_HASH[2:])),
+    "a block of a leading zero": lambda s2: _sealed_clock(s2, CLOCK.replace(b"30001185", b"030001185")),
+    "a block above 2^53 - 1": lambda s2: _sealed_clock(s2, CLOCK.replace(b"30001185", b"9007199254740992")),
+    "a block of 4,301 digits": lambda s2: _sealed_clock(s2, CLOCK.replace(b"30001185", b"9" * 4301)),
+    "the block as a string": lambda s2: _sealed_clock(s2, CLOCK.replace(b"30001185", b'"30001185"')),
+    "the members in another order": lambda s2: _sealed_clock(
+        s2, b'{"block":30001185,"order_id":4101,"hash":"' + CLOCK_HASH + b'"}'),
+    "a fourth member": lambda s2: _sealed_clock(s2, CLOCK[:-1] + b',"x":1}'),
+    "a line end after it": lambda s2: _sealed_clock(s2, CLOCK + b"\n"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(REFUSED_CLOCKS))
+def test_a_clock_absent_not_opening_or_outside_its_form_ends_under_code_20_with_nothing_sealed(s2, case):
+    store = _Store(store=REFUSED_CLOCKS[case](s2))
+    app, clock = _marker(s2, store)
+    assert app.mark_start() == _clock_end()
+    assert store.puts == [] and clock.sleeps == [] and app.directions._counter == 0
+
+
+def test_a_clock_at_the_bounds_of_its_numbers_is_taken(s2):
+    h = s2.suite2_handover
+    for block in (b"0", b"9007199254740991"):
+        store = _Store(store=_sealed_clock(s2, CLOCK.replace(b"30001185", block)))
+        app, _ = _marker(s2, store)
+        assert app.mark_start() is None
+        assert h.open_object(store.store["run.started"], KB, h.BACK, "run.started")[0] == CLOCK.replace(
+            b"30001185", block)
+
+
+def test_a_mark_the_store_does_not_take_is_put_again_every_second_with_the_same_bytes(s2):
+    store = _Store(store=_sealed_clock(s2, CLOCK), raises={"run.started": 1}, refusals={"run.started": 2})
+    app, clock = _marker(s2, store)
+    assert app.mark_start() is None
+    marks = [data for name, data in store.put_data if name == "run.started"]
+    assert len(marks) == 4 and len(set(marks)) == 1 and store.store["run.started"] == marks[0]
+    assert clock.sleeps == [1, 1, 1] and app.directions._counter == 1
+
+
+def test_a_clock_read_the_store_does_not_answer_is_made_again_every_second(s2):
+    unanswered = [ConnectionError("no answer"), (False, _StoreError("InternalError")), (None, None)]
+    store = _Store(store=_sealed_clock(s2, CLOCK), reads={"task.clock.securelock": unanswered})
+    app, clock = _marker(s2, store)
+    assert app.mark_start() is None
+    assert clock.sleeps == [1, 1, 1] and store.puts == ["run.started"]
+    for absent in ((False, None), (False, b""), (False, _StoreError("NoSuchKey"))):
+        store = _Store(store=_sealed_clock(s2, CLOCK), reads={"task.clock.securelock": [absent]})
+        app, clock = _marker(s2, store)
+        assert app.mark_start() == _clock_end()
+        assert clock.sleeps == [] and store.puts == []
+
+
+def test_a_wait_has_no_end_of_its_own_and_a_check_the_store_does_not_answer_is_an_absent_object():
+    clock = _Time()
+    cls = _compile(["wait_for_trustedzone"], namespace={"time": clock})
+    app = cls.__new__(cls)
+    answers = iter([(False, "")] * 3600 + [ConnectionError("no answer"), (False, _StoreError("SlowDown")),
+                                           (True, "")])
+
+    def is_object_in_bucket(bucket, name):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    app.swift_stream_service = SimpleNamespace(is_object_in_bucket=is_object_in_bucket)
+    app.wait_for_trustedzone("b", "payload.securelock")
+    assert clock.sleeps == [1] * 3603
+    assert [arg.arg for arg in _method("wait_for_trustedzone").args.args] == ["self", "bucket_name", "object_name"]
+
+
+def _executor(s2, monkeypatch, mark_end=None, session=False, fault=None):
+    """EtnySecureLock's execute over stand-ins that record, in order, the
+    state registry's configuration, the mark, the heartbeat's busy and idle
+    edges, the program and the session's run; returns the app and the
+    record."""
+    events = []
+    monkeypatch.setitem(sys.modules, "ecld_state", SimpleNamespace(restamp_ledger_caller=lambda caller: False,
+                                                                   ledger_attestation=lambda: None))
+    sessions = SimpleNamespace(run_session=lambda app: (events.append(("session",)), (0, "summary"))[1])
+    monkeypatch.setitem(sys.modules, "etny_session_exec", sessions)
+
+    def program(payload, input_data):
+        events.append(("program",))
+        return 0, "done"
+
+    cls = _compile(["execute", "_attach_task_attestation"],
+                   stub_methods=["def configure_state_registry(self):\n    self.events.append(('configure',))\n",
+                                 "def mark_start(self):\n    self.events.append(('mark',))\n    return self.mark_end\n"],
+                   namespace={"TaskStatus": SimpleNamespace(CAS_ATTESTATION_FAULT=40, SECURITY_VIOLATION=35),
+                              "NAMES": s2.suite2_handover.NAMES, "execute_task_v3": program, "json": json,
+                              "securelock_probe": SimpleNamespace(PHASE_TASK="T"),
+                              "result_digest": lambda result: "a digest"})
+    app = cls.__new__(cls)
+    app.events, app.mark_end, app.cas_attestation_fault = events, mark_end, fault
+    app.probe = SimpleNamespace(busy=lambda phase: events.append(("busy", phase)), idle=lambda: events.append(("idle",)))
+    app.swift_stream_service = SimpleNamespace(is_object_in_bucket=lambda bucket, name: (session, ""))
+    app.etny_bucket, app.validator_registry_address = "b", "0xVR"
+    app.payload_data, app.input_data, app.task_binding, app.task_caller = "payload", "input", None, None
+    app.transferred = False
+    return app, events
+
+
+def test_execute_marks_the_start_after_the_state_registry_before_the_busy_flag_and_the_program(s2, monkeypatch):
+    app, events = _executor(s2, monkeypatch)
+    app.execute()
+    assert events == [("configure",), ("mark",), ("busy", "T"), ("program",), ("idle",)]
+    assert (app.task_code, app.task_result) == ("0", "done")
+
+
+def test_execute_ends_a_clock_the_mark_refuses_before_the_busy_flag_and_the_program(s2, monkeypatch):
+    app, events = _executor(s2, monkeypatch, mark_end=_clock_end())
+    with pytest.raises(ValueError, match="^INVALID CLOCK SIGNATURE$"):
+        app.execute()
+    assert events == [("configure",), ("mark",)]
+    assert (app.task_code, app.task_result) == _clock_end()
+
+
+def test_the_cas_s_end_and_a_session_leave_the_mark_to_their_own_place(s2, monkeypatch):
+    app, events = _executor(s2, monkeypatch, fault="a quote that does not verify")
+    with pytest.raises(ValueError, match="^CAS_ATTESTATION_FAULT: "):
+        app.execute()
+    assert events == [] and app.task_code == 40
+    app, events = _executor(s2, monkeypatch, session=True)
+    app.execute()
+    assert events == [("configure",), ("session",)] and app.task_code == "0"

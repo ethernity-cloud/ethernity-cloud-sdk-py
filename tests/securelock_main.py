@@ -1,0 +1,336 @@
+"""The template's securelock run as its __main__ block over one order: the
+harness of the tests that run the whole securelock (test_f_log_confidentiality.py,
+test_f_securelock_mark.py).
+
+securelock.py.tmpl is rendered for a mainnet network with no
+ValidatorRegistry, so it loads the key, the certificate and its suite-2 seed
+from the session paths, which the harness maps to files of its own, reads
+the trustedzone's key set on the -unsafe road (K1 to K5), and is executed as
+__main__ with stand-ins for web3 (the PoX and Image Registry answers of one
+order, the trustedzone's key set among them), swift_stream_service
+(esr_local's MemSwift, which plays the trustedzone of the hand-over of suite
+2: it holds task.securelock sealed to the securelock's key, opens the ready
+object the securelock writes and then seals the forward objects under Kf in
+the order of one run, numbered from 0: on a session session.config and, on a
+reserved order, session.fence.securelock, then the clock, the payload, the
+input and the session inputs), exit() and time.sleep (capped at 0.02 s). A
+payload calls record_program_start() (a builtin the harness installs) to
+record its start. The securelock modules are loaded anew from src/."""
+import builtins
+import hashlib
+import json
+import logging
+import os
+import re
+import sys
+import threading
+import time
+import types
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+from tests.f_session_support import SRC, load_modules
+
+TEMPLATE = SRC / "securelock.py.tmpl"
+BUCKET = "etny-suite-v3"
+ORDER_ID = 4101
+CHALLENGE = "k7p2x9qv4m1zr8t3hw6n"
+SESSION_NAME = "etny-suite-securelock"
+POX = "0x00000000000000000000000000000000000000A1"
+CHAIN_ID = 8995
+REGISTRY = "0x00000000000000000000000000000000000000B2"
+OWNER = "0x" + "11" * 20
+NODE = "0x" + "22" * 20
+RENDERED = {
+    "__NETWORK_TYPE__": "mainnet",
+    "__BUCKET_NAME__": BUCKET,
+    "__SECURELOCK_SESSION__": SESSION_NAME,
+    "__SMART_CONTRACT_ADDRESS__": POX,
+    "__IMAGE_REGISTRY_ADDRESS__": REGISTRY,
+    "__VALIDATOR_REGISTRY_ADDRESS__": "",
+    "__CHAIN_ID__": "8995",
+    "__RPC_URL__": "http://rpc.invalid",
+}
+KEY_FILE = f"/private/{SESSION_NAME}/key.pem"
+CERT_FILE = f"/app/{SESSION_NAME}/cert.pem"
+SEED_FILE = f"/private/{SESSION_NAME}/SUITE2_KEY"
+SL_SEED = hashlib.sha256(b"log confidentiality securelock seed").digest()
+TZ_SEED = hashlib.sha256(b"log confidentiality trustedzone seed").digest()
+# The clock the trustedzone seals before the payload, in the form of spec
+# handover.json clock.plaintext.
+CLOCK_BLOCK = 30001185
+CLOCK_HASH = hashlib.sha256(b"securelock main clock").hexdigest()
+CLOCK = f'{{"order_id":{ORDER_ID},"block":{CLOCK_BLOCK},"hash":"{CLOCK_HASH}"}}'
+# The store names of the forward objects as the Python stack writes them.
+CONFIG = "session.config.securelock"
+FENCE = "session.fence.securelock"
+CLOCK_OBJECT = "task.clock.securelock"
+PAYLOAD = "payload.securelock"
+INPUT = "input.securelock"
+
+
+def _key_and_cert(name):
+    key = ec.generate_private_key(ec.SECP384R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    now = datetime.now(timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+            .sign(key, hashes.SHA256()))
+    key_pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                serialization.NoEncryption())
+    return key_pem, cert.public_bytes(serialization.Encoding.PEM)
+
+
+SL_KEY, SL_CERT = _key_and_cert("SecureLock Enclave")
+TZ_CERT = _key_and_cert("Trustedzone Enclave")[1]
+# The base64 lines of the securelock's private key.
+KEY_TEXT = tuple(line for line in SL_KEY.decode("ascii").splitlines() if not line.startswith("-----"))
+
+
+def bytes_of(value):
+    return value.encode("utf-8") if isinstance(value, str) else value
+
+
+def _web3_modules(answers):
+    """web3 and web3.middleware: Web3(...).eth.contract(address=, abi=)
+    answers the calls of `answers[address]` through caller()."""
+    class _Contract:
+        def __init__(self, functions):
+            self._functions = functions
+
+        def caller(self):
+            return SimpleNamespace(**self._functions)
+
+    class Web3:
+        class HTTPProvider:
+            def __init__(self, url):
+                self.url = url
+
+        def __init__(self, provider):
+            self.middleware_onion = SimpleNamespace(inject=lambda *a, **k: None)
+            self.eth = SimpleNamespace(contract=lambda address, abi: _Contract(answers[address]))
+
+    web3 = types.ModuleType("web3")
+    middleware = types.ModuleType("web3.middleware")
+    middleware.ExtraDataToPOAMiddleware = object()
+    web3.Web3 = Web3
+    web3.middleware = middleware
+    return web3, middleware
+
+
+class _Records(logging.Handler):
+    """Every record the logging module hands the root logger: its message,
+    and its formatted text with the record's msg and args."""
+
+    def __init__(self):
+        super().__init__(logging.DEBUG)
+        self.messages = []
+        self.texts = []
+
+    def emit(self, record):
+        self.messages.append(record.getMessage())
+        self.texts.append(f"{logging.Formatter().format(record)} {record.msg!r} {record.args!r}")
+
+
+@contextmanager
+def captured(capsys):
+    """stdout, stderr and the logging module while the block runs, at any
+    level; yields the namespace that holds them after the block."""
+    capsys.readouterr()
+    records = _Records()
+    root = logging.getLogger()
+    level = root.level
+    root.addHandler(records)
+    root.setLevel(logging.DEBUG)
+    out = SimpleNamespace()
+    try:
+        yield out
+    finally:
+        root.removeHandler(records)
+        root.setLevel(level)
+        written = capsys.readouterr()
+        out.messages = records.messages
+        out.text = "\n".join([written.out, written.err, *records.texts])
+
+
+def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, inputs=(), config_text=None,
+             fence=None, clock=CLOCK, flip=(), checksums=None, later=None, refuse=None, failing_checks=()):
+    """The template's securelock run as __main__ over one order: `payload`
+    and `input_data` sealed under Kf as the trustedzone hands them over once
+    the securelock's ready object opened, the order's metadata their
+    checksums (or `checksums`, the payload's and the input's); with
+    `session` (a session.config, or `config_text` as its plain text) a
+    session whose inputs are `inputs` (text, or bytes sealed as they are),
+    with `fence` the fence's plaintext after the config. `clock` is the
+    clock's plaintext, None for no clock object; the forward objects named
+    in `flip` are sealed with one bit of their last byte changed; `later`
+    maps a back object's name to the forward objects (name, plaintext)
+    sealed once the store took it; `refuse` maps a name to the number of its
+    first puts the store refuses; a presence check of a name in
+    `failing_checks` raises ConnectionError.
+
+    Returns what was written (text, and messages: the logging module's), the
+    exit code, the keys of the hand-over, the store (its puts in order as
+    (name, bytes, taken), the names it was asked for, the forward objects as
+    sealed (name, counter)), the names of the puts taken when each
+    record_program_start() was called, and the result and code as the
+    trustedzone opens them under Kb (back(name) gives an object's text and
+    counter)."""
+    mods = load_modules(monkeypatch)
+    kem, handover, key_set = mods["suite2_kem"].KEM, mods["suite2_handover"], mods["suite2_key_set"]
+    _, sl_public = kem.key_pair(SL_SEED)
+    tz_private, tz_public = kem.key_pair(TZ_SEED)
+    for name in ("models", "log_text"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(mods["etny_session_exec"], "TICK_SECONDS", 0.02)
+    monkeypatch.setattr(mods["securelock_probe"], "HEARTBEAT_PERIOD_SECONDS", 0.02)
+    monkeypatch.setattr(mods["securelock_probe"], "IDLE_TAIL_SECONDS", 0.04)
+    real_sleep = time.sleep
+    monkeypatch.setattr(time, "sleep", lambda seconds: real_sleep(min(seconds, 0.02)))
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
+    for name in ("ESR_CONTRACT_ADDRESS", "ECAS_CAS_QUOTE", "ECAS_ATTEST_SESSION", "ECAS_ENCLAVE_NONCE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ETNY_ORDER_ID", str(ORDER_ID))
+
+    sha = lambda text: hashlib.sha256(bytes_of(text)).hexdigest()
+    task_text = json.dumps({"order_id": ORDER_ID, "challenge": CHALLENGE, "caller": OWNER, "handover": 3},
+                           separators=(",", ":"))
+    task, task_context = handover.seal_envelope(sl_public, handover.KIND_TASK, 1, ORDER_ID, task_text.encode("utf-8"),
+                                                CHAIN_ID, POX)
+    psk = mods["suite2_hpke"].export(task_context, handover.PSK_LABEL, handover.PSK_BYTES)
+    psk_id = handover.HANDOVER_LABEL + hashlib.sha256(task).digest()
+    keys = SimpleNamespace(kb=None, kf=None, psk=psk)
+    forward = []
+    if session is not None or config_text is not None:
+        forward.append((CONFIG, config_text if config_text is not None else json.dumps(session)))
+    if fence is not None:
+        forward.append((FENCE, fence))
+    if clock is not None:
+        forward.append((CLOCK_OBJECT, clock))
+    forward += [(PAYLOAD, payload), (INPUT, input_data)]
+    forward += [(f"session.input.{seq}.securelock", data) for seq, data in enumerate(inputs)]
+    later = dict(later or {})
+    refused = dict(refuse or {})
+
+    class _Trustedzone(mods["esr_local"].MemSwift):
+        """The store, and the trustedzone's end of the hand-over: once the
+        ready object is written it opens it and seals the forward objects
+        under Kf, and the objects of `later` once the store took their
+        back object."""
+
+        def __init__(self):
+            super().__init__()
+            self.puts = []
+            self.gets = []
+            self.sealed = []
+
+        def seal(self, name, plaintext):
+            data = handover.seal_object(keys.kf, handover.FORWARD, name, len(self.sealed), bytes_of(plaintext))
+            if name in flip:
+                data = data[:-1] + bytes([data[-1] ^ 1])
+            self._store[f"{BUCKET}/{name}"] = data
+            self.sealed.append((name, len(self.sealed)))
+
+        def put_file_content(self, bucket, object_name, prefix, io_obj):
+            if refused.get(object_name, 0) > 0:
+                refused[object_name] -= 1
+                self.puts.append((object_name, io_obj.getvalue(), False))
+                return False, f"{object_name} refused"
+            answer = super().put_file_content(bucket, object_name, prefix, io_obj)
+            self.puts.append((object_name, io_obj.getvalue(), True))
+            if object_name == "securelock.ready":
+                _, context = handover.open_envelope(io_obj.getvalue(), handover.KIND_READY, ORDER_ID, tz_private,
+                                                    CHAIN_ID, POX, psk, psk_id)
+                keys.kf = mods["suite2_hpke"].export(context, handover.FORWARD_LABEL, 32)
+                keys.kb = mods["suite2_hpke"].export(context, handover.BACK_LABEL, 32)
+                for name, plaintext in forward:
+                    self.seal(name, plaintext)
+            for name, plaintext in later.pop(object_name, ()):
+                self.seal(name, plaintext)
+            return answer
+
+        def get_file_content_bytes(self, bucket, object_name):
+            self.gets.append(object_name)
+            return super().get_file_content_bytes(bucket, object_name)
+
+        def is_object_in_bucket(self, bucket, object_name):
+            if object_name in failing_checks:
+                raise ConnectionError(f"the store did not answer for {object_name}")
+            return super().is_object_in_bucket(bucket, object_name)
+
+    store = _Trustedzone()
+    store._store[f"{BUCKET}/.env"] = b"ETNY_ORDER_ID=%d\n" % ORDER_ID
+    store._store[f"{BUCKET}/task.securelock"] = task
+    program_starts = []
+    monkeypatch.setattr(builtins, "record_program_start",
+                        lambda: program_starts.append([name for name, _, taken in store.puts if taken]),
+                        raising=False)
+
+    payload_sum, input_sum = checksums if checksums is not None else (sha(payload), sha(input_data))
+    answers = {
+        POX: {
+            "_getOrder": lambda order_id: [OWNER, NODE, 7, 9, 1],
+            "_getDORequestMetadata": lambda do_req: [
+                OWNER, "v3:QmSecurelock:etny-suite-trustedzone:0:0:0x42",
+                f"v3:QmPayload:{payload_sum}", f"v3:QmInput:{input_sum}", NODE],
+        },
+        REGISTRY: {
+            "getLatestTrustedZoneImageCertPublicKey":
+                lambda name, version: ("QmTrustedzone", TZ_CERT.decode("ascii"), "QmCompose"),
+            "trustedZoneImageKeySet": lambda image_hash, suite: key_set.build_value(tz_public, 1),
+        },
+    }
+    web3, middleware = _web3_modules(answers)
+    swift = types.ModuleType("swift_stream_service")
+    swift.SwiftStreamService = lambda *args, **kwargs: store
+    for name, module in (("web3", web3), ("web3.middleware", middleware), ("swift_stream_service", swift)):
+        monkeypatch.setitem(sys.modules, name, module)
+
+    files = {KEY_FILE: tmp_path / "key.pem", CERT_FILE: tmp_path / "cert.pem", SEED_FILE: tmp_path / "SUITE2_KEY"}
+    files[KEY_FILE].write_bytes(SL_KEY)
+    files[CERT_FILE].write_bytes(SL_CERT)
+    files[SEED_FILE].write_bytes(SL_SEED.hex().encode("ascii"))
+    real_exists = os.path.exists
+    monkeypatch.setattr(os.path, "exists", lambda path: path in files or real_exists(path))
+
+    def open_mapped(path, *args, **kwargs):
+        return builtins.open(files.get(path, path), *args, **kwargs)
+
+    def exit_with(code=None):
+        raise SystemExit(code)
+
+    source = TEMPLATE.read_text(encoding="utf-8")
+    for token, value in RENDERED.items():
+        source = source.replace(token, value)
+    assert not re.search(r"__[A-Z][A-Z0-9_]*__", source), "every token of the template is rendered"
+    namespace = {"__name__": "__main__", "__file__": str(SRC / "securelock.py"),
+                 "__builtins__": builtins, "open": open_mapped, "exit": exit_with}
+    with captured(capsys) as run:
+        try:
+            exec(compile(source, str(TEMPLATE), "exec"), namespace)
+            run.exit_code = None
+        except SystemExit as stop:
+            run.exit_code = stop.code
+    run.store = store
+    run.keys = keys
+    run.program_starts = program_starts
+    run.harvest_line = key_set.harvest_line(sl_public)
+    stored = lambda name: store._store.get(f"{BUCKET}/{name}")
+
+    def back(name):
+        plaintext, counter = handover.open_object(stored(name), keys.kb, handover.BACK, name)
+        return plaintext.decode("utf-8"), counter
+
+    run.back = back
+    run.opened = lambda name: back(name)[0]
+    run.result = run.opened("result.trustedzone") if stored("result.trustedzone") else None
+    run.code = run.opened("result_code.trustedzone") if stored("result_code.trustedzone") else None
+    return run

@@ -5,8 +5,9 @@ tests/litvm_checkout.suite2_spec): the key pairs of the vectors' seeds,
 task.securelock opened with its PSK and psk_id, the ready object sealed to
 the trustedzone's key with Kf and Kb, the ECH2 objects of one run read and
 written at their counters (forward the clock 0, the payload 1 and the input
-2; back the mark 0, the result 1 and its code 2), the forgery, the second
-start and the envelopes' refusals.
+2; back the mark 0, the result 1 and its code 2), the clock's form against
+the file's marks, the forgery, the second start and the envelopes'
+refusals.
 
 The library the securelock runs (suite2_kem.KEM, pyca/cryptography) draws
 its encapsulation's randomness itself, so the envelopes the vectors fix are
@@ -272,6 +273,33 @@ def test_each_ech2_object_of_the_file_reads_as_it_states(s, name):
         with pytest.raises(h.ObjectRefused) as refused:
             read()
         assert refused.value.why == case["expected"]["why"]
+
+
+def test_the_clock_s_form_reads_the_file_s_marks_as_the_trustedzone_s_plaintext_test_reads_them(s):
+    """started.reading's plaintext test is clock.plaintext's form with the
+    order's id, the test the securelock holds its clock to (clock_block):
+    it takes the clock and the plaintext of the mark and of the mark of
+    another anchor, and refuses each mark the file refuses on its
+    plaintext."""
+    h = s.h
+    kb = unhex(s.v["ready"]["kb"])
+    assert labelled("clock", 32).hex() == s.v["clock"]["hash"]
+    assert h.clock_block(s.v["clock"]["plaintext"].encode("utf-8"), ORDER) == s.v["clock"]["block"]
+    assert [m["name"] for m in s.v["marks"]["vectors"] if m["expected"]["taken"]] == ["mark"]
+    for mark in s.v["marks"]["vectors"]:
+        why = mark["expected"].get("why")
+        read = lambda: h.open_object(unhex(mark["hex"]), kb, h.BACK, mark["readUnder"])
+        if why in ("aead", "name"):
+            with pytest.raises(h.ObjectRefused) as refused:
+                read()
+            assert refused.value.why == why, mark["name"]
+            continue
+        plaintext, _ = read()
+        if why == "plaintext":
+            with pytest.raises(h.ClockRefused):
+                h.clock_block(plaintext, ORDER)
+        else:
+            assert (h.clock_block(plaintext, ORDER) == s.v["clock"]["block"]) is (why is None), mark["name"]
 
 
 def test_a_forward_object_is_taken_once_under_its_name(s):

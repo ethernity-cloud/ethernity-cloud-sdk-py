@@ -19,71 +19,25 @@ while the template's securelock runs as its __main__ block:
     BaseException on its thread;
   - the uncaught-exception hooks the template installs.
 
-securelock.py.tmpl is rendered for a mainnet network with no
-ValidatorRegistry, so it loads the key, the certificate and its suite-2 seed
-from the session paths, which the test maps to files of its own, reads the
-trustedzone's key set on the -unsafe road (K1 to K5), and is executed as
-__main__ with stand-ins for web3 (the PoX and Image Registry answers of one
-order, the trustedzone's key set among them), swift_stream_service
-(esr_local's MemSwift, which plays the trustedzone of the hand-over of suite
-2: it holds task.securelock sealed to the securelock's key, opens the ready
-object the securelock writes and then seals the payload, the input and the
-session's objects under Kf), exit() and time.sleep (capped at 0.02 s). The
-securelock modules are loaded anew from src/. No key of the hand-over (the
-seed, the PSK, Kf, Kb) is written either. The last tests read the template
-and its modules: they write to stdout and stderr only through the logging
-module and print() at the places KNOWN_PRINTS names, and no comment holds a
-print or logging call."""
+The template runs over one order through tests/securelock_main.py's
+run_main, whose store plays the trustedzone of the hand-over of suite 2. No
+key of the hand-over (the seed, the PSK, Kf, Kb) is written either, and of
+the mark of the program's start nothing but its block's number. The last
+tests read the template and its modules: they write to stdout and stderr
+only through the logging module and print() at the places KNOWN_PRINTS
+names, and no comment holds a print or logging call."""
 import ast
-import builtins
 import hashlib
-import io
 import json
-import logging
-import os
 import re
 import sys
 import threading
-import time
 import tokenize
-import types
-from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 
 import pytest
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
 
-from tests.f_session_support import SRC, load_modules
-
-TEMPLATE = SRC / "securelock.py.tmpl"
-BUCKET = "etny-suite-v3"
-ORDER_ID = 4101
-CHALLENGE = "k7p2x9qv4m1zr8t3hw6n"
-SESSION_NAME = "etny-suite-securelock"
-POX = "0x00000000000000000000000000000000000000A1"
-CHAIN_ID = 8995
-REGISTRY = "0x00000000000000000000000000000000000000B2"
-OWNER = "0x" + "11" * 20
-NODE = "0x" + "22" * 20
-RENDERED = {
-    "__NETWORK_TYPE__": "mainnet",
-    "__BUCKET_NAME__": BUCKET,
-    "__SECURELOCK_SESSION__": SESSION_NAME,
-    "__SMART_CONTRACT_ADDRESS__": POX,
-    "__IMAGE_REGISTRY_ADDRESS__": REGISTRY,
-    "__VALIDATOR_REGISTRY_ADDRESS__": "",
-    "__CHAIN_ID__": "8995",
-    "__RPC_URL__": "http://rpc.invalid",
-}
-KEY_FILE = f"/private/{SESSION_NAME}/key.pem"
-CERT_FILE = f"/app/{SESSION_NAME}/cert.pem"
-SEED_FILE = f"/private/{SESSION_NAME}/SUITE2_KEY"
-SL_SEED = hashlib.sha256(b"log confidentiality securelock seed").digest()
-TZ_SEED = hashlib.sha256(b"log confidentiality trustedzone seed").digest()
+from tests.f_session_support import SRC
+from tests.securelock_main import CHALLENGE, CLOCK_BLOCK, CLOCK_HASH, KEY_TEXT, ORDER_ID, SL_SEED, captured, run_main
 
 PAYLOAD_MARK = "zq9PAYLOADsecret"
 INPUT = "zq9INPUTsecret"
@@ -92,91 +46,6 @@ CODE = "zq9CODEsecret"
 SESSION_INPUT = "zq9SESSIONinput"
 SESSION_OUTPUT = "zq9OUTPUTsecret"
 SECRETS = (PAYLOAD_MARK, INPUT, RESULT, CODE, SESSION_INPUT, SESSION_OUTPUT, CHALLENGE)
-
-
-def _key_and_cert(name):
-    key = ec.generate_private_key(ec.SECP384R1())
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
-    now = datetime.now(timezone.utc)
-    cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
-            .public_key(key.public_key()).serial_number(x509.random_serial_number())
-            .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
-            .sign(key, hashes.SHA256()))
-    key_pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                serialization.NoEncryption())
-    return key_pem, cert.public_bytes(serialization.Encoding.PEM)
-
-
-SL_KEY, SL_CERT = _key_and_cert("SecureLock Enclave")
-TZ_CERT = _key_and_cert("Trustedzone Enclave")[1]
-# The base64 lines of the securelock's private key.
-KEY_TEXT = tuple(line for line in SL_KEY.decode("ascii").splitlines() if not line.startswith("-----"))
-
-
-def _bytes(value):
-    return value.encode("utf-8") if isinstance(value, str) else value
-
-
-def _web3_modules(answers):
-    """web3 and web3.middleware: Web3(...).eth.contract(address=, abi=)
-    answers the calls of `answers[address]` through caller()."""
-    class _Contract:
-        def __init__(self, functions):
-            self._functions = functions
-
-        def caller(self):
-            return SimpleNamespace(**self._functions)
-
-    class Web3:
-        class HTTPProvider:
-            def __init__(self, url):
-                self.url = url
-
-        def __init__(self, provider):
-            self.middleware_onion = SimpleNamespace(inject=lambda *a, **k: None)
-            self.eth = SimpleNamespace(contract=lambda address, abi: _Contract(answers[address]))
-
-    web3 = types.ModuleType("web3")
-    middleware = types.ModuleType("web3.middleware")
-    middleware.ExtraDataToPOAMiddleware = object()
-    web3.Web3 = Web3
-    web3.middleware = middleware
-    return web3, middleware
-
-
-class _Records(logging.Handler):
-    """Every record the logging module hands the root logger: its message,
-    and its formatted text with the record's msg and args."""
-
-    def __init__(self):
-        super().__init__(logging.DEBUG)
-        self.messages = []
-        self.texts = []
-
-    def emit(self, record):
-        self.messages.append(record.getMessage())
-        self.texts.append(f"{logging.Formatter().format(record)} {record.msg!r} {record.args!r}")
-
-
-@contextmanager
-def _captured(capsys):
-    """stdout, stderr and the logging module while the block runs, at any
-    level; yields the namespace that holds them after the block."""
-    capsys.readouterr()
-    records = _Records()
-    root = logging.getLogger()
-    level = root.level
-    root.addHandler(records)
-    root.setLevel(logging.DEBUG)
-    out = SimpleNamespace()
-    try:
-        yield out
-    finally:
-        root.removeHandler(records)
-        root.setLevel(level)
-        written = capsys.readouterr()
-        out.messages = records.messages
-        out.text = "\n".join([written.out, written.err, *records.texts])
 
 
 def _assert_nothing_of(run, secrets, what):
@@ -190,118 +59,11 @@ SESSION_CONFIG = {"order_id": ORDER_ID, "close_after_seconds": 1.0, "input_cutof
 
 
 def _run(monkeypatch, capsys, tmp_path, payload, input_data=INPUT, session=None, inputs=(), config_text=None):
-    """The template's securelock run as __main__ over one order: `payload`
-    and `input_data` sealed under Kf as the trustedzone hands them over once
-    the securelock's ready object opened, the order's metadata their
-    checksums; with `session` (a session.config, or `config_text` as its
-    plain text) a session whose inputs are `inputs` (text, or bytes sealed
-    as they are). Returns what was written (text, and messages: the logging
-    module's), the exit code, the keys of the hand-over, and the result and
-    code as the trustedzone opens them under Kb."""
-    mods = load_modules(monkeypatch)
-    kem, handover, key_set = mods["suite2_kem"].KEM, mods["suite2_handover"], mods["suite2_key_set"]
-    _, sl_public = kem.key_pair(SL_SEED)
-    tz_private, tz_public = kem.key_pair(TZ_SEED)
-    for name in ("models", "log_text"):
-        monkeypatch.delitem(sys.modules, name, raising=False)
-    monkeypatch.setattr(mods["etny_session_exec"], "TICK_SECONDS", 0.02)
-    monkeypatch.setattr(mods["securelock_probe"], "HEARTBEAT_PERIOD_SECONDS", 0.02)
-    monkeypatch.setattr(mods["securelock_probe"], "IDLE_TAIL_SECONDS", 0.04)
-    real_sleep = time.sleep
-    monkeypatch.setattr(time, "sleep", lambda seconds: real_sleep(min(seconds, 0.02)))
-    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
-    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
-    for name in ("ESR_CONTRACT_ADDRESS", "ECAS_CAS_QUOTE", "ECAS_ATTEST_SESSION", "ECAS_ENCLAVE_NONCE"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("ETNY_ORDER_ID", str(ORDER_ID))
-
-    sha = lambda text: hashlib.sha256(_bytes(text)).hexdigest()
-    task_text = json.dumps({"order_id": ORDER_ID, "challenge": CHALLENGE, "caller": OWNER, "handover": 3},
-                           separators=(",", ":"))
-    task, task_context = handover.seal_envelope(sl_public, handover.KIND_TASK, 1, ORDER_ID, task_text.encode("utf-8"),
-                                                CHAIN_ID, POX)
-    psk = mods["suite2_hpke"].export(task_context, handover.PSK_LABEL, handover.PSK_BYTES)
-    psk_id = handover.HANDOVER_LABEL + hashlib.sha256(task).digest()
-    keys = SimpleNamespace(kb=None, kf=None, psk=psk)
-    forward = []
-    if session is not None or config_text is not None:
-        forward.append(("session.config.securelock", config_text if config_text is not None else json.dumps(session)))
-    forward += [(f"session.input.{seq}.securelock", data) for seq, data in enumerate(inputs)]
-    forward += [("payload.securelock", payload), ("input.securelock", input_data)]
-
-    class _Trustedzone(mods["esr_local"].MemSwift):
-        """The store, and the trustedzone's end of the hand-over: once the
-        ready object is written it opens it and seals the forward objects
-        under Kf."""
-
-        def put_file_content(self, bucket, object_name, prefix, io_obj):
-            answer = super().put_file_content(bucket, object_name, prefix, io_obj)
-            if object_name == "securelock.ready":
-                _, context = handover.open_envelope(io_obj.getvalue(), handover.KIND_READY, ORDER_ID, tz_private,
-                                                    CHAIN_ID, POX, psk, psk_id)
-                keys.kf = mods["suite2_hpke"].export(context, handover.FORWARD_LABEL, 32)
-                keys.kb = mods["suite2_hpke"].export(context, handover.BACK_LABEL, 32)
-                for counter, (name, plaintext) in enumerate(forward):
-                    self._store[f"{BUCKET}/{name}"] = handover.seal_object(keys.kf, handover.FORWARD, name, counter,
-                                                                           _bytes(plaintext))
-            return answer
-
-    store = _Trustedzone()
-    store._store[f"{BUCKET}/.env"] = b"ETNY_ORDER_ID=%d\n" % ORDER_ID
-    store._store[f"{BUCKET}/task.securelock"] = task
-
-    answers = {
-        POX: {
-            "_getOrder": lambda order_id: [OWNER, NODE, 7, 9, 1],
-            "_getDORequestMetadata": lambda do_req: [
-                OWNER, "v3:QmSecurelock:etny-suite-trustedzone:0:0:0x42",
-                f"v3:QmPayload:{sha(payload)}", f"v3:QmInput:{sha(input_data)}", NODE],
-        },
-        REGISTRY: {
-            "getLatestTrustedZoneImageCertPublicKey":
-                lambda name, version: ("QmTrustedzone", TZ_CERT.decode("ascii"), "QmCompose"),
-            "trustedZoneImageKeySet": lambda image_hash, suite: key_set.build_value(tz_public, 1),
-        },
-    }
-    web3, middleware = _web3_modules(answers)
-    swift = types.ModuleType("swift_stream_service")
-    swift.SwiftStreamService = lambda *args, **kwargs: store
-    for name, module in (("web3", web3), ("web3.middleware", middleware), ("swift_stream_service", swift)):
-        monkeypatch.setitem(sys.modules, name, module)
-
-    files = {KEY_FILE: tmp_path / "key.pem", CERT_FILE: tmp_path / "cert.pem", SEED_FILE: tmp_path / "SUITE2_KEY"}
-    files[KEY_FILE].write_bytes(SL_KEY)
-    files[CERT_FILE].write_bytes(SL_CERT)
-    files[SEED_FILE].write_bytes(SL_SEED.hex().encode("ascii"))
-    real_exists = os.path.exists
-    monkeypatch.setattr(os.path, "exists", lambda path: path in files or real_exists(path))
-
-    def open_mapped(path, *args, **kwargs):
-        return builtins.open(files.get(path, path), *args, **kwargs)
-
-    def exit_with(code=None):
-        raise SystemExit(code)
-
-    source = TEMPLATE.read_text(encoding="utf-8")
-    for token, value in RENDERED.items():
-        source = source.replace(token, value)
-    assert not re.search(r"__[A-Z][A-Z0-9_]*__", source), "every token of the template is rendered"
-    namespace = {"__name__": "__main__", "__file__": str(SRC / "securelock.py"),
-                 "__builtins__": builtins, "open": open_mapped, "exit": exit_with}
-    with _captured(capsys) as run:
-        try:
-            exec(compile(source, str(TEMPLATE), "exec"), namespace)
-            run.exit_code = None
-        except SystemExit as stop:
-            run.exit_code = stop.code
-    run.store = store
-    run.keys = keys
-    run.harvest_line = key_set.harvest_line(sl_public)
-    stored = lambda name: store._store.get(f"{BUCKET}/{name}")
-    run.opened = lambda name: handover.open_object(stored(name), keys.kb, handover.BACK, name)[0].decode("utf-8")
-    run.result = run.opened("result.trustedzone") if stored("result.trustedzone") else None
-    run.code = run.opened("result_code.trustedzone") if stored("result_code.trustedzone") else None
-    return run
+    """run_main over one order of `payload` and `input_data`, with
+    `session` (a session.config, or `config_text` as its plain text) a
+    session whose inputs are `inputs`."""
+    return run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=session, inputs=inputs,
+                    config_text=config_text)
 
 
 def _result_line(code, text):
@@ -310,8 +72,9 @@ def _result_line(code, text):
 
 
 def _secrets_of(run):
+    """SECRETS, the keys of the run's hand-over and the hash of its clock."""
     keys = [run.keys.psk.hex(), SL_SEED.hex()] + [key.hex() for key in (run.keys.kf, run.keys.kb) if key]
-    return SECRETS + tuple(keys)
+    return SECRETS + tuple(keys) + (CLOCK_HASH,)
 
 
 def test_a_plain_task_that_succeeds_writes_its_code_length_and_sha256_alone(monkeypatch, capsys, tmp_path):
@@ -323,6 +86,8 @@ def test_a_plain_task_that_succeeds_writes_its_code_length_and_sha256_alone(monk
     assert (envelope["order_id"], envelope["challenge"]) == (ORDER_ID, CHALLENGE)
     assert _result_line(0, run.result) in run.messages
     assert "Finished the execution" in run.messages
+    # Of the mark, the block's number alone.
+    assert f"the program starts at block {CLOCK_BLOCK}" in run.messages
     # The harvest's line gives out the public key of the seed, once.
     assert run.messages.count(run.harvest_line) == 1
 
@@ -499,7 +264,7 @@ def test_the_uncaught_exception_hooks_log_the_class_alone(monkeypatch, capsys, t
     thread_error = raised(KeyError(SESSION_INPUT))
     thread_exit = raised(SystemExit(RESULT))
     thread = threading.current_thread()
-    with _captured(capsys) as hooks:
+    with captured(capsys) as hooks:
         sys.excepthook(type(main_error), main_error, main_error.__traceback__)
         threading.excepthook(threading.ExceptHookArgs(
             (type(thread_error), thread_error, thread_error.__traceback__, thread)))

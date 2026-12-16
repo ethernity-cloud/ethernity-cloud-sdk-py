@@ -90,8 +90,8 @@ local `build.bat` (untracked — `*.bat` is gitignored), the call sits before
 ## The securelock's session runtime (`test_f_*.py`)
 
 `f_session_support.py` loads the securelock sources afresh and stands in for
-the securelock app (the trustedzone objects it reads, the objects it
-writes) over esr_local's MemSwift. `test_f_securelock_probe.py` reproduces
+the securelock app (the trustedzone objects it reads, the clock among them,
+the objects it writes, the mark among them) over esr_local's MemSwift. `test_f_securelock_probe.py` reproduces
 `heartbeat.json`'s beats and ready plaintext from `securelock_probe.py` and
 runs the heartbeat thread (the ready object before any beat, the busy edges,
 the idle tail, a tick overrun by a put skipped). `test_f_securelock_boot.py`
@@ -135,9 +135,39 @@ task.securelock opened for its order, the trustedzone's key set checked K1
 to K7 (K1 to K5 without a ValidatorRegistry), the ready object sealed to the
 trustedzone's key under the PSK, the payload and the input read under Kf
 (code 20 where one does not open), the result and its code written under
-Kb, and no result written before the ready object.
-`test_f_log_confidentiality.py` runs the template with a store that plays
-the trustedzone's end of the hand-over.
+Kb, no result written before the ready object, and the mark of the
+program's start (`mark_start`, the waits, `execute`'s order), the file's
+clock, mark, result and code and its first `beforeMark` pair through the
+mark's own path.
+`securelock_main.py` runs the template as its `__main__` block over one
+order with a store that plays the trustedzone's end of the hand-over;
+`test_f_log_confidentiality.py` and `test_f_securelock_mark.py` run through
+it, the latter the mark end to end (no program code before the store took
+it, the clock's ends, every end before the program at counter 0, the
+objects of `vectors.sequence`'s three runs by this stack's names, a
+session's mark through `etny_session_exec`).
+
+At run time the securelock waits for `task.securelock`, and after its ready
+object for the payload's and the input's objects, once a second with no end
+of its own (the node agent stops the run of an order that ended; a presence
+check the store does not answer is an absent object at that second). The
+trustedzone's objects are the clock (`task.clock.securelock`, the newest
+block's number and hash, `{"order_id":<n>,"block":<n>,"hash":"<64 hex>"}`,
+written before the payload), the payload, the input and, on a session,
+`session.config.securelock`, `session.fence.securelock`, the session inputs
+and the control; the securelock's are the mark (`run.started`),
+`session.ready`, `session.output.<n>`, `result.trustedzone` and
+`result_code.trustedzone`. Once the payload and the input opened, their
+checksums held and, on a session, `session.config` opened, the securelock
+reads the clock once and writes its bytes back as the mark, its first back
+object (counter 0), put again every second with the same bytes until the
+store takes it; the program runs only then, a session's first run before
+`session.ready`. A clock that is absent, does not open or is outside its
+form ends the task under code 20 over `INVALID CLOCK SIGNATURE`, with no
+mark and nothing run; every end before the program writes its result at
+counter 0 and its code at 1. A securelock of its author's own that runs its
+program and writes no mark gets no result of code 0 adopted
+(`handover.json` `started.without`).
 
 ## The securelock's bucket .env
 

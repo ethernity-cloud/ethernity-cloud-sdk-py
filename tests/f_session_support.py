@@ -23,6 +23,14 @@ CHALLENGE = "k7p2x9qv4m1zr8t3hw6n"
 BUCKET = "ecld-local"
 CALLER = "0x" + "11" * 20
 IDENTITY = b"ecld-local-test-identity-key-0001"
+# The clock FakeApp stages before the payload (spec handover.json
+# clock.plaintext), its store name and the mark's.
+CLOCK = "task.clock.securelock"
+CLOCK_TEXT = f'{{"order_id":{ORDER_ID},"block":30001185,"hash":"{"ab" * 32}"}}'
+MARK = "run.started"
+# The end mark_start answers for a clock object that is absent or does not
+# open: the template's EtnySecureLock.CLOCK_END.
+CLOCK_END = (20, "INVALID CLOCK SIGNATURE")
 
 
 def load_modules(monkeypatch):
@@ -105,13 +113,14 @@ def recording_swift(mem_swift_class, put_delay=0.0, refuse=()):
 
 class FakeApp:
     """The securelock as etny_session_exec and securelock_probe use it:
-    stage() places a trustedzone object (its plaintext) in the bucket;
-    read_trustedzone_object answers it, refusing one staged with
-    refused=True as an ECH2 object that does not open; push_to_trustedzone
-    and write_ready record what the securelock writes and write it to the
-    bucket, raising on a refused put."""
+    stage() places a trustedzone object (its plaintext) in the bucket, the
+    clock among them unless `clock` is False; read_trustedzone_object answers
+    it, refusing one staged with refused=True as an ECH2 object that does not
+    open; push_to_trustedzone, write_ready and mark_start record what the
+    securelock writes and write it to the bucket, raising on a refused
+    put."""
 
-    def __init__(self, swift, caller=None, payload="", input_data="", binding=True):
+    def __init__(self, swift, caller=None, payload="", input_data="", binding=True, clock=True):
         self.swift_stream_service = swift
         self.etny_bucket = BUCKET
         self.task_binding = {"order_id": ORDER_ID, "challenge": CHALLENGE} if binding else None
@@ -123,6 +132,8 @@ class FakeApp:
         self._refused = set()
         self.pushed = []
         self.log = []
+        if clock:
+            self.stage(CLOCK, CLOCK_TEXT)
 
     def stage(self, name, text, refused=False):
         self._objects[name] = text
@@ -150,6 +161,17 @@ class FakeApp:
 
     def write_ready(self, plaintext):
         self._write("securelock.ready", plaintext)
+
+    def mark_start(self):
+        """The mark as the securelock writes it: the clock read once and its
+        text written back under MARK, None; CLOCK_END, and no mark, where the
+        clock is absent or does not open."""
+        try:
+            clock = self.read_trustedzone_object(CLOCK)
+        except ValueError:
+            return CLOCK_END
+        self._write(MARK, clock)
+        return None
 
     def pushed_data(self, name):
         return next(data for n, data in self.pushed if n == name)

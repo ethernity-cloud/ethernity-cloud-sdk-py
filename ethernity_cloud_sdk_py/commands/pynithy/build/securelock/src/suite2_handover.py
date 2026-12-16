@@ -28,6 +28,13 @@ carried between them.
   plaintext one empty chunk), each under the nonce counter (8) || the chunk's
   number from 0 (4) and the associated data of the object's bytes 0 to 18 + n
   and one byte, 0x01 on the last chunk and 0x00 on every other.
+- The clock (spec handover.json clock), the trustedzone's forward object
+  written directly before the payload: {"order_id":<n>,"block":<n>,"hash":
+  "<64 lower-case hex>"}, these members in this order with no white space,
+  order_id the order and block plain decimals of at most 2^53 - 1, hash the
+  block's without 0x. The mark (started), the securelock's first back
+  object, so of counter 0: the clock's bytes as the securelock read them,
+  sealed once and put directly before the program runs.
 
 The envelope's info is "ecld-s2-seal" 0x00, the chain id (32 bytes), the PoX
 (20) and the envelope's bytes 0 to 24: 90 bytes; its associated data its
@@ -80,6 +87,12 @@ TASK_KEYS = ["order_id", "challenge", "caller", "handover"]
 TASK_HANDOVER = 3
 CALLER_FORM = re.compile(r"0x[0-9a-f]{40}")
 
+# The clock's plaintext (spec handover.json clock.plaintext): order_id and
+# block plain decimals, hash 64 lower-case hex digits, nothing else.
+CLOCK_FORM = re.compile(rb'\{"order_id":(0|[1-9][0-9]*),"block":(0|[1-9][0-9]*),"hash":"[0-9a-f]{64}"\}')
+# The largest order_id and block of a clock's plaintext.
+CLOCK_NUMBER_MAX = 2 ** 53 - 1
+
 
 class EnvelopeRefused(ValueError):
     """An envelope that does not open; `why` is the first test of
@@ -104,6 +117,11 @@ class ObjectRefused(ValueError):
         self.why = why
 
 
+class ClockRefused(ValueError):
+    """A clock object that opened and whose plaintext is not the form of
+    handover.json clock.plaintext for this order."""
+
+
 class TaskBinding(NamedTuple):
     """What task.securelock binds the order to: the order, the enclave
     challenge the trustedzone drew and the task caller."""
@@ -122,10 +140,12 @@ class StoreNames(NamedTuple):
     session_config: str
     session_input: str
     session_control: str
+    clock: str
     session_ready: str
     session_output: str
     result: str
     result_code: str
+    started: str
 
 
 def store_names() -> StoreNames:
@@ -134,11 +154,13 @@ def store_names() -> StoreNames:
     heartbeat.json objects.pynithy, securelock.ready bare; the trustedzone's
     objects for the securelock with the suffix .securelock, the
     securelock's bare), each object under its store name of today as spec
-    handover.json objects.rule writes it. handover.json objects.names lists
-    the names of etny-nodenithy main, the JavaScript stack's. The fence's
-    name, session.fence.securelock, is etny_session_exec.FENCE_OBJECT (spec
-    session-fence.json objects.pynithy.fence). The securelock reads no
-    object under another name."""
+    handover.json objects.rule writes it; the clock's and the mark's are
+    handover.json clock.names.pynithy and started.names.pynithy.
+    handover.json objects.names lists the names of etny-nodenithy main, the
+    JavaScript stack's. The fence's name, session.fence.securelock, is
+    etny_session_exec.FENCE_OBJECT (spec session-fence.json
+    objects.pynithy.fence). The securelock reads no object under another
+    name."""
     return StoreNames(
         task="task.securelock",
         ready="securelock.ready",
@@ -147,10 +169,12 @@ def store_names() -> StoreNames:
         session_config="session.config.securelock",
         session_input="session.input.{}.securelock",
         session_control="session.control.securelock",
+        clock="task.clock.securelock",
         session_ready="session.ready",
         session_output="session.output.{}",
         result="result.trustedzone",
         result_code="result_code.trustedzone",
+        started="run.started",
     )
 
 
@@ -251,6 +275,22 @@ def read_task(plaintext: bytes, order_id: int) -> TaskBinding:
     if type(task["handover"]) is not int or task["handover"] != TASK_HANDOVER:
         raise TaskRefused("task.securelock is not of hand-over 3")
     return TaskBinding(task["order_id"], task["challenge"], task["caller"])
+
+
+def clock_block(plaintext: bytes, order_id: int) -> int:
+    """The block of a clock object's plaintext, the bytes as the securelock
+    read them: CLOCK_FORM, order_id and block at most CLOCK_NUMBER_MAX,
+    order_id the order `order_id`. Raises ClockRefused for any other; its
+    text quotes no byte of the plaintext."""
+    form = CLOCK_FORM.fullmatch(bytes(plaintext))
+    if form is None:
+        raise ClockRefused("the clock is not of its form")
+    digits = len(str(CLOCK_NUMBER_MAX))
+    if any(len(number) > digits or int(number) > CLOCK_NUMBER_MAX for number in form.groups()):
+        raise ClockRefused("a number of the clock is above 2^53 - 1")
+    if int(form[1]) != order_id:
+        raise ClockRefused(f"the clock is not of order {order_id}")
+    return int(form[2])
 
 
 def open_task(envelope: bytes, order_id: int, private_key, chain_id: int, pox: str, kem=suite2_kem.KEM):

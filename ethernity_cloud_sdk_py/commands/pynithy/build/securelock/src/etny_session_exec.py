@@ -30,6 +30,14 @@ suite2_handover.NAMES and FENCE_OBJECT):
                               without it; absent on an unreserved one,
                               which waits for nothing
   session.input.<seq>.securelock   one streamed input
+  task.clock.securelock            {"order_id", "block", "hash"} (spec
+                                   handover.json clock), read once by
+                                   app.mark_start before the payload's
+                                   first run
+  run.started                      the mark: the clock's bytes, the first
+                                   back object, written before the
+                                   payload's first run and before
+                                   session.ready
   session.ready                    {"ready": true, "handler": <bool>}
   session.output.<n>               {"ack", "code", "data", "commits",
                                     "esr": {"wallet", "commits"}}
@@ -168,9 +176,16 @@ class SecureLockSession:
         return bool(status)
 
     def _initial_run(self):
-        """Create the payload context. Its own result is not a session output
-        -- setup code runs, a handler may get defined, state gets created.
-        Its commits are held until the first output's envelope."""
+        """Mark the program's start (app.mark_start), then create the payload
+        context. Its own result is not a session output -- setup code runs,
+        a handler may get defined, state gets created. Its commits are held
+        until the first output's envelope. A clock the mark refuses ends the
+        session with the app's end of it, its code and text, as a payload
+        that cannot set up ends it: nothing runs and no session.ready is
+        written."""
+        end = self.app.mark_start()
+        if end is not None:
+            return end
         if self.esr:
             ecld_state.begin_step()
         self._busy()

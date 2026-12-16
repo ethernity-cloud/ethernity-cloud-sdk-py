@@ -540,6 +540,10 @@ class EtnySecureLock:
     # suite2-envelope.json binding.ends.texts).
     PAYLOAD_NOT_TEXT = 'PAYLOAD DOES NOT DECRYPT TO UTF-8 TEXT'
     INPUT_NOT_TEXT = 'INPUT DOES NOT DECRYPT TO UTF-8 TEXT'
+    # The task's code and result where the clock's object is absent, does
+    # not open or is outside its form (spec handover.json securelock: code 20
+    # at the securelock): no mark is written and nothing runs.
+    CLOCK_END = (TaskStatus.SIGNATURE_ERROR, 'INVALID CLOCK SIGNATURE')
 
     @staticmethod
     def handed_text(data: bytes):
@@ -644,18 +648,74 @@ class EtnySecureLock:
             return
         self.is_valid_client_data = True
 
+    def mark_start(self):
+        """The mark of the program's start (spec handover.json started),
+        made directly before the program runs: the clock's object read once,
+        a forward object under Kf, its plaintext held to the clock's form
+        for this order (suite2_handover.clock_block); then the same bytes
+        sealed once under Kb under the mark's name, the run's first back
+        object, and put until the store takes them, again every second with
+        the same bytes, with no other end. None once the store took the
+        mark; CLOCK_END, with nothing sealed, where the store holds no clock
+        object or it does not open or is outside its form. Of the mark only
+        the block's number is logged."""
+        data = self.__held_bytes(NAMES.clock)
+        if data is None:
+            logging.error(f'the store holds no {NAMES.clock}')
+            return self.CLOCK_END
+        try:
+            clock = self.directions.read(NAMES.clock, data)
+            block = suite2_handover.clock_block(clock, self.order_id)
+        except ValueError as refused:
+            logging.error(str(refused))
+            return self.CLOCK_END
+        mark = self.directions.write(NAMES.started, clock)
+        while True:
+            try:
+                self.__put(NAMES.started, mark)
+                break
+            except Exception as error:
+                logging.error(f'{NAMES.started} not taken by the store ({error_class(error)}); put again in 1 s')
+                time.sleep(1)
+        logging.info(f'the program starts at block {block}')
+        return None
+
+    def __held_bytes(self, object_name: str):
+        """The bytes the store holds under `object_name`; None where its
+        answer is that it holds none (a refusal with no error, or with an
+        error of code NoSuchKey). A read the store does not answer, one
+        that raises or answers another error, is made again every
+        second."""
+        while True:
+            try:
+                status, answer = self.swift_stream_service.get_file_content_bytes(self.etny_bucket, object_name)
+            except Exception as error:
+                status, answer = None, error
+            if status:
+                return answer
+            if status is False and getattr(answer, 'code', None) in (None, 'NoSuchKey'):
+                return None
+            logging.error(f'the store did not answer the read of {object_name} ({error_class(answer)}); '
+                          'read again in 1 s')
+            time.sleep(1)
+
     def wait_for_payload_and_input(self):
         logging.info('Waiting for payload and input')
         self.wait_for_trustedzone(self.etny_bucket, NAMES.payload)
         self.wait_for_trustedzone(self.etny_bucket, NAMES.input)
 
-    def wait_for_trustedzone(self, bucket_name: str, object_name: str, timeout: int = 3600):
-        i = 0
+    def wait_for_trustedzone(self, bucket_name: str, object_name: str):
+        """Waits until the store holds `object_name`, checking once a second
+        with no end of its own: the node agent stops the run of an order
+        that ended. A presence check the store does not answer, one that
+        raises or answers an error, is an absent object at that second."""
         logging.info(f'Checking if object {object_name} exists in bucket {bucket_name}')
-        while i < timeout:
+        while True:
             time.sleep(1)
-            i += 1
-            status, _ = self.swift_stream_service.is_object_in_bucket(bucket_name, object_name)
+            try:
+                status, _ = self.swift_stream_service.is_object_in_bucket(bucket_name, object_name)
+            except Exception:
+                status = False
             if status:
                 break
         logging.info('trusted zone finished the upload')
@@ -1061,7 +1121,8 @@ class EtnySecureLock:
             raise ValueError(self.task_result)
         self.configure_state_registry()
         # Interactive session: the trustedzone stages session.config when the
-        # request asked for one; the executor keeps the payload context alive,
+        # request asked for one; the executor marks the program's start
+        # (mark_start) before its first run, keeps the payload context alive,
         # streams inputs/outputs, and finalizes with a SUCCESS summary when
         # the running period completes (see etny_session_exec).
         status, _ = self.swift_stream_service.is_object_in_bucket(
@@ -1074,6 +1135,13 @@ class EtnySecureLock:
                 self.transferred = True
                 return
         else:
+            # The mark directly before the program, the heartbeat idle until
+            # the store took it; a clock the mark refuses ends the task as a
+            # payload that does not open does.
+            end = self.mark_start()
+            if end is not None:
+                self.task_code, self.task_result = end
+                raise ValueError(self.task_result)
             if self.probe is not None:
                 self.probe.busy(securelock_probe.PHASE_TASK)
             task_result = execute_task_v3(self.payload_data, self.input_data)
