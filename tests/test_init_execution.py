@@ -40,13 +40,22 @@ def test_ecld_exec_variables_are_parsed_and_written(tmp_path):
                      ECLD_EXEC_PARALLELISM="2", ECLD_EXEC_MAX_GFLOPS="150", ECLD_EXEC_HEADROOM_PERCENT="10",
                      ECLD_EXEC_SESSION_EXPECTED_INPUTS="5", ECLD_EXEC_SESSION_KEEP_OPEN="true",
                      ECLD_EXEC_SESSION_RENEW="yes", ECLD_EXEC_SESSION_MAX_RENEWALS="2",
-                     ECLD_EXEC_ESR_EXPECTED_COMMITS="4")
+                     ECLD_EXEC_ESR_EXPECTED_COMMITS="4", ECLD_EXEC_ESR_EXPECTED_NEW_KEYS="2")
     assert run.returncode == 0, run.stdout + run.stderr
     assert _config(tmp_path)["EXECUTION"] == {
         "mode": "session", "durationHours": 3, "parallelism": 2, "maxGflops": 150, "headroomPercent": 10,
         "session": {"expectedInputs": 5, "keepOpen": True, "renew": True, "maxRenewals": 2},
-        "esr": {"expectedCommits": 4}}
+        "esr": {"expectedCommits": 4, "expectedNewKeys": 2}}
     assert "durationHours [ECLD_EXEC_DURATION_HOURS -> 3]" in run.stdout
+    # relays.rule: a session of 5 inputs and 4 commits in 3 hours.
+    assert "Execution: mode session, 3 h, parallelism 2, 2 relays/hour expected" in run.stdout
+
+
+def test_new_keys_above_the_commits_end_the_run_with_the_schemas_message(tmp_path):
+    run = _ecld_init(tmp_path, ECLD_EXEC_ESR_EXPECTED_COMMITS="2", ECLD_EXEC_ESR_EXPECTED_NEW_KEYS="3")
+    assert run.returncode == 2, run.stdout + run.stderr
+    assert ("ERROR: execution.esr.expectedNewKeys must be an integer between 0 and execution.esr.expectedCommits"
+            in run.stdout)
 
 
 def test_a_stored_block_is_kept_and_an_unset_key_keeps_its_value(tmp_path):

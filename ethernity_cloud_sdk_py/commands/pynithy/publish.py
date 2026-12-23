@@ -889,6 +889,45 @@ def main(private_key):
             local_kubo.release()
 
 
+def saved_state_notice(ipfs_hash):
+    """Before the registration of `ipfs_hash` with saved state on, says that
+    the version starts with empty saved state: a new version is a new
+    enclave identity and a new state wallet. The state wallet of the version
+    before is ESR.wallet_address, which its publish took from its harvest;
+    the number of keys it committed in the network's state registry
+    (keyCount) is said with it. Where it committed any, a terminal is asked
+    whether to go on, and an answer other than yes ends the publish with
+    nothing registered; without a terminal the publish goes on. Nothing is
+    said with saved state off and for an image registered already. A read
+    of the count that fails ends the publish."""
+    esr = config.read_esr()
+    if not esr.get("enabled"):
+        return
+    details = image_registry.get_image_details(ipfs_hash)
+    if details is not None and int(str(details.owner), 16) != 0:
+        return
+    print("\t⚠  A new version starts with empty saved state: its enclave is a new identity with a state "
+          "wallet of its own.")
+    wallet = str(esr.get("wallet_address") or "").strip()
+    if not wallet:
+        print("\t   No state wallet of a version before is recorded in .config.json.")
+        return
+    state_registry = BlockchainNetworks.get_esr_contract_address(config.read("BLOCKCHAIN_NETWORK"))
+    try:
+        keys = image_registry.state_key_count(state_registry, wallet)
+    except Exception as e:
+        print(f"\t✖  Could not read the keys the version before saved (keyCount of {wallet}): {e}")
+        exit(1)
+    print(f"\t   The version before saved {keys} key(s) under its state wallet {wallet}; they stay readable by "
+          "that version alone.")
+    if keys == 0 or non_interactive():
+        return
+    answer = prompt_options("\tPublish this version with empty saved state? [y/N]:", ["y", "n", "yes", "no"], "n")
+    if answer not in ("y", "yes"):
+        print("\t✖  Nothing was registered.")
+        exit(1)
+
+
 def _record_epc_need(ipfs_hash):
     """The EPC need ECLD_EPC_MIB states, recorded for the registered image
     `ipfs_hash` (ImageRegistry.record_epc_need), and what the developer is
@@ -1310,6 +1349,7 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
             print("\t\u2716  Error: Could not hash the enclave for IPFS")
             exit(1)
 
+    saved_state_notice(IPFS_HASH)
     ipfs_peer = ""
     if local_kubo is not None:
         ipfs_peer = local_kubo.peer_multiaddr()

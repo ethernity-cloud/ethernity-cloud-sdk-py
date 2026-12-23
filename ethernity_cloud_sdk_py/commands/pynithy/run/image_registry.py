@@ -123,6 +123,12 @@ KEY_SET_ABI = [
     {"type": "function", "name": "getImageSession", "stateMutability": "view",
      "inputs": [{"name": "ipfsHash", "type": "string"}], "outputs": [{"name": "", "type": "string"}]},
 ]
+# The state registry's keyCount(enclave) (pox-smart-contract-litvm
+# abi/EnclaveStateRegistry.json): the number of keys the state wallet
+# `enclave` committed.
+KEY_COUNT_ABI = [{"type": "function", "name": "keyCount", "stateMutability": "view",
+                  "inputs": [{"name": "enclave", "type": "address"}],
+                  "outputs": [{"name": "", "type": "uint256"}]}]
 KEY_STORE_ABI = [
     {"type": "function", "name": "keyStore", "stateMutability": "view", "inputs": [],
      "outputs": [{"name": "", "type": "address"}]},
@@ -579,6 +585,13 @@ class ImageRegistry:
         store = self.provider.eth.contract(address=registry.functions.keyStore().call(), abi=KEY_STORE_ABI)
         version, key, _ = store.functions.identityKey(name).call()
         return int(version), bytes(key)
+
+    def state_key_count(self, state_registry, wallet):
+        """The number of keys the state wallet `wallet` committed in the
+        state registry at `state_registry` (keyCount). A node that does not
+        answer and a call that reverts raise."""
+        registry = self.provider.eth.contract(address=to_checksum_address(state_registry), abi=KEY_COUNT_ABI)
+        return int(registry.functions.keyCount(to_checksum_address(wallet)).call())
 
     def image_name_owner(self, image_name):
         """The wallet that owns the securelock name on an ECImageRegistryV3 or

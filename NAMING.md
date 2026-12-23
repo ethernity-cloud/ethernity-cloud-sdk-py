@@ -82,7 +82,8 @@ runners and the JS SDK) has one spelling per surface, in schema order:
 | keep open | `session.keepOpen` | `EXEC_SESSION_KEEP_OPEN` | `ECLD_EXEC_SESSION_KEEP_OPEN` | `--keep-open` / `--no-keep-open` |
 | renew | `session.renew` | `EXEC_SESSION_RENEW` | `ECLD_EXEC_SESSION_RENEW` | `--renew` / `--no-renew` |
 | renewals | `session.maxRenewals` | `EXEC_SESSION_MAX_RENEWALS` | `ECLD_EXEC_SESSION_MAX_RENEWALS` | `--max-renewals` |
-| ESR commits | `esr.expectedCommits` | `EXEC_ESR_EXPECTED_COMMITS` | `ECLD_EXEC_ESR_EXPECTED_COMMITS` | `--expected-commits` |
+| state commits | `esr.expectedCommits` | `EXEC_ESR_EXPECTED_COMMITS` | `ECLD_EXEC_ESR_EXPECTED_COMMITS` | `--expected-commits` |
+| new state keys | `esr.expectedNewKeys` | `EXEC_ESR_EXPECTED_NEW_KEYS` | `ECLD_EXEC_ESR_EXPECTED_NEW_KEYS` | `--expected-new-keys` |
 
 The module is `ethernity_cloud_sdk_py.commands.execution`: `DEFAULTS`,
 `SCHEMA`, `ENV_KEYS` (the `EXEC_*` list above), `validate()`, `normalize()`
@@ -91,9 +92,10 @@ and `from_env()` (strings parsed into numbers and booleans before the check),
 `check_env()` (a variable of the `EXEC_` prefix, or `ECLD_EXEC_` for
 `ecld-init`, that is not in the list above is refused with a message naming
 it and listing the variables), `to_env()` and `relays_per_hour()`
-(`1 + session.expectedInputs`, plus 10 with ESR enabled). An error names the
-key in the `.config.json` spelling, `execution.session.expectedInputs must be an integer between 1 and
+(addDORequestV2's relaysPerHour by the file's `relays.rule`: in mode task 0
+without a declared commit, else `ceil(expectedCommits / durationHours)` and
+at least 1; in mode session `ceil((expectedInputs + 1 + floor(expectedCommits
+/ 16)) / durationHours)`). An error names the key in the `.config.json`
+spelling, `execution.session.expectedInputs must be an integer between 1 and
 256`, on every surface. `ecld-publish` writes exactly the `EXEC_*` list to
-`src/.env` and drops any other `EXEC_*` line there. The JS SDK's
-`execution.js` uses the same keys, the same `EXEC_*` list and the same
-messages.
+`src/.env` and drops any other `EXEC_*` line there.

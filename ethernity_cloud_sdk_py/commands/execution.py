@@ -17,6 +17,10 @@ both SDKs share:
   the session and esr blocks being objects without unknown keys), then the
   values in schema order; the first failing check names the error. The JS
   SDK's execution.js checks in the same order.
+
+The object sizes addDORequestV2's relaysPerHour (relays_per_hour, the file's
+relays.rule), its commits (esr.expectedCommits) and its newKeys
+(esr.expectedNewKeys).
 """
 
 import copy
@@ -36,6 +40,7 @@ DEFAULTS = {
     },
     "esr": {
         "expectedCommits": 0,
+        "expectedNewKeys": 0,
     },
 }
 
@@ -60,8 +65,10 @@ SCHEMA = (
      "message": "execution.session.renew must be true or false"},
     {"key": "session.maxRenewals", "type": "integer", "min": 0, "max": None, "default": 0,
      "message": "execution.session.maxRenewals must be an integer >= 0"},
-    {"key": "esr.expectedCommits", "type": "integer", "min": 0, "max": 100, "default": 0,
-     "message": "execution.esr.expectedCommits must be an integer between 0 and 100"},
+    {"key": "esr.expectedCommits", "type": "integer", "min": 0, "max": 256, "default": 0,
+     "message": "execution.esr.expectedCommits must be an integer between 0 and 256"},
+    {"key": "esr.expectedNewKeys", "type": "integer", "min": 0, "max": 256, "default": 0,
+     "message": "execution.esr.expectedNewKeys must be an integer between 0 and execution.esr.expectedCommits"},
 )
 
 RENEW_MESSAGE = "execution.session.maxRenewals must be >= 1 when execution.session.renew is true"
@@ -71,7 +78,7 @@ RENEW_MESSAGE = "execution.session.maxRenewals must be >= 1 when execution.sessi
 ENV_PREFIX = "EXEC_"
 
 # The EXEC_* variable of each key, in schema order: the list ecld-publish
-# writes to src/.env and the template reads back (the same list in the JS SDK).
+# writes to src/.env and the template reads back.
 ENV_KEYS = (
     ("EXEC_MODE", "mode"),
     ("EXEC_DURATION_HOURS", "durationHours"),
@@ -83,11 +90,12 @@ ENV_KEYS = (
     ("EXEC_SESSION_RENEW", "session.renew"),
     ("EXEC_SESSION_MAX_RENEWALS", "session.maxRenewals"),
     ("EXEC_ESR_EXPECTED_COMMITS", "esr.expectedCommits"),
+    ("EXEC_ESR_EXPECTED_NEW_KEYS", "esr.expectedNewKeys"),
 )
 
-# Relays an order with ESR enabled adds per hour to its 1 + expectedInputs
-# rows (the etny-sw row plus one etny-so per input).
-ESR_RELAYS_PER_HOUR = 10
+# The records a save row carries at most (session-commits.json saves): a
+# session's step of more than this many commits takes a save row more.
+RECORDS_PER_ROW = 16
 
 _TRUE = ("true", "1", "yes", "y", "on")
 _FALSE = ("false", "0", "no", "n", "off")
@@ -284,6 +292,8 @@ def validate(execution=None):
             _set(out, dotted, checked)
         if dotted == "session.maxRenewals" and out["session"]["renew"] and out["session"]["maxRenewals"] < 1:
             raise ExecutionError(RENEW_MESSAGE)
+        if dotted == "esr.expectedNewKeys" and out["esr"]["expectedNewKeys"] > out["esr"]["expectedCommits"]:
+            raise ExecutionError(row["message"])
     return out
 
 
@@ -306,9 +316,21 @@ def normalize(resources):
     return {"resources": flat, "execution": validate(execution)}
 
 
-def relays_per_hour(execution, esr_enabled):
-    """The relays an order of this execution needs per hour of its duration:
-    1 + session.expectedInputs rows, plus ESR_RELAYS_PER_HOUR commits when
-    the dApp has ESR enabled. A value the user gives wins over this default."""
-    rows = 1 + validate(execution)["session"]["expectedInputs"]
-    return rows + (ESR_RELAYS_PER_HOUR if esr_enabled else 0)
+def relays_per_hour(execution):
+    """addDORequestV2's relaysPerHour of `execution` (None or a partial
+    object, validated first), by execution-spec.json's relays.rule: in mode
+    task 0 where esr.expectedCommits is 0, else ceil(expectedCommits /
+    durationHours) and at least 1; in mode session ceil((expectedInputs + 1
+    + floor(expectedCommits / RECORDS_PER_ROW)) / durationHours). A session
+    handler that saves after it answered takes a save row more for that
+    input, which the figure does not count. Raises ExecutionError as
+    validate() does."""
+    complete_object = validate(execution)
+    hours = complete_object["durationHours"]
+    commits = complete_object["esr"]["expectedCommits"]
+    if complete_object["mode"] == "session":
+        rows = complete_object["session"]["expectedInputs"] + 1 + commits // RECORDS_PER_ROW
+        return -(-rows // hours)
+    if commits == 0:
+        return 0
+    return max(1, -(-commits // hours))

@@ -324,8 +324,9 @@ def main():
 
 
         print("""
-\t\tYour enclave containing the backend funcions was published successfully!
-\t\tYou can run the example application like this:
+\t\tYour enclave containing the backend functions was published successfully!
+\t\tA task's files go to an IPFS API you name: set IPFS_API in src/.env to a Kubo RPC API URL
+\t\t(and IPFS_TOKEN where it takes writes with a token), then run the example application:
 
 \t\t\tpython src/ethernity_task.py
             """

@@ -1,48 +1,73 @@
-"""ecld-run's task: --input / --input-text reach the runner as the task's input
-dataset, a task the enclave reports with a non-zero task code prints its
-error report and exits 1, --task-price takes a fractional price, and the
-execution object reaches the runner nested in the resources: the EXECUTION
-block of .config.json, the EXEC_* variables over it, the flags over both. No
-chain and no network: the runner is replaced."""
+"""ecld-run's request: --input / --input-text reach the runner as the task's
+input dataset, a task the enclave reports with a non-zero task code prints
+its error report and exits 1, and the resources reach the runner as the
+flat cpu, memory, storage and bandwidth, the execution object nested (the
+EXECUTION block of .config.json, the EXEC_* variables over it, the flags
+over both) and the runner's settings each flag gives, under the runner's
+names. Without --bid-wei the bid is the runner's quote_task's, printed with
+the price and the escrow before the request; with --json the standard
+output holds the result's JSON alone; --timeout has no default. No chain
+and no network: the runner is replaced."""
 import json
-from decimal import Decimal
 
 import pytest
 
 from ethernity_cloud_sdk_py.commands import execution, run
+from tests.litvm_checkout import litvm_checkout, not_held, shown_at, spec_json
 
 KEY = "0x" + "44" * 32
+IPFS = "http://127.0.0.1:5001"
+QUOTE = {"price_per_cu_hour_wei": 4000000000000000000, "bid_wei": 5000000000000000000, "lowest_bid_wei": None,
+         "escrow_wei": 23400000000000000000, "parts": {}, "serving_gas": 0}
 
 
 class _Runner:
-    """Records run()'s arguments and answers with the configured outcome."""
+    """Records the calls made and answers with the configured outcome: the
+    state, the result, the quote, and the passes of is_running() that answer
+    true."""
+    calls = []
     run_args = None
     run_kwargs = None
     state = None
     result = None
+    quote = QUOTE
+    running = 0
     order_id = 7
     do_request_id = 9
 
     def __init__(self, network_name, network_type):
-        pass
+        _Runner.calls.append(("init", network_name, network_type))
 
     def set_log_level(self, level):
         pass
 
     def set_private_key(self, key):
-        pass
+        _Runner.calls.append(("key",))
 
-    def set_public_intake(self):
-        pass
+    def set_public_intake(self, *args, **kwargs):
+        _Runner.calls.append(("intake",))
+
+    def set_storage_ipfs(self, url, token=""):
+        _Runner.calls.append(("ipfs", url, token))
 
     def connect(self):
-        pass
+        _Runner.calls.append(("connect",))
+
+    def quote_task(self, resources, securelock, trustedzone=None):
+        _Runner.calls.append(("quote", json.loads(json.dumps(resources)), securelock, trustedzone))
+        if isinstance(_Runner.quote, Exception):
+            raise _Runner.quote
+        return dict(_Runner.quote)
 
     def run(self, *args, **kwargs):
+        _Runner.calls.append(("run",))
         _Runner.run_args = args
         _Runner.run_kwargs = kwargs
 
     def is_running(self):
+        if _Runner.running > 0:
+            _Runner.running -= 1
+            return True
         return False
 
     def get_state(self):
@@ -64,17 +89,26 @@ RAISED = ({"status": "ERROR", "progress": "FINISHED",
 def ecld_run(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("ECLD_PRIVATE_KEY", KEY)
+    monkeypatch.delenv("ECLD_IPFS_TOKEN", raising=False)
     monkeypatch.setattr("ethernity_cloud_runner_py.runner.EthernityCloudRunner", _Runner)
+    monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
 
-    def ecld_run(*argv, outcome=SUCCESS):
+    def ecld_run(*argv, outcome=SUCCESS, ipfs=IPFS):
         _Runner.state, _Runner.result = outcome
         _Runner.run_args = _Runner.run_kwargs = None
-        return run.main(["--network", "BLOXBERG_TESTNET", "--securelock", "demo", *argv, "f()"])
+        _Runner.calls = []
+        _Runner.quote = QUOTE
+        storage = ["--ipfs", ipfs] if ipfs is not None else []
+        return run.main(["--network", "BLOXBERG_TESTNET", "--securelock", "demo", *storage, *argv, "f()"])
     return ecld_run
 
 
 def _resources():
     return _Runner.run_args[0]
+
+
+def _named(name):
+    return [call for call in _Runner.calls if call[0] == name]
 
 
 def test_input_text_is_the_input_dataset(ecld_run):
@@ -106,42 +140,192 @@ def test_a_successful_task_exits_0_without_a_task_code_line(ecld_run, capsys):
     assert "task code" not in capsys.readouterr().out
 
 
-def test_a_whole_task_price_is_passed_as_an_int(ecld_run):
-    assert ecld_run("--task-price", "3") == 0
-    assert _resources()["taskPrice"] == 3 and type(_resources()["taskPrice"]) is int
-
-
-def test_a_fractional_task_price_is_passed_as_the_decimal_given(ecld_run):
-    assert ecld_run("--task-price", "2.5") == 0
-    assert _resources()["taskPrice"] == Decimal("2.5")
-    assert isinstance(_resources()["taskPrice"], Decimal)
-
-
-@pytest.mark.parametrize("price", ["x", "-1", "NaN", "inf"])
-def test_a_task_price_that_is_not_a_non_negative_number_is_a_usage_error(ecld_run, price, capsys):
-    with pytest.raises(SystemExit) as raised:
-        ecld_run("--task-price", price)
-    assert raised.value.code == 2
-    assert "--task-price" in capsys.readouterr().err
-    assert _Runner.run_args is None
-
-
 def test_parse_args_is_exported_and_duration_maps_to_duration_hours():
     args = run.build_parser().parse_args(["--duration", "4", "f()"])
     assert args.duration_hours == "4"
     assert run.build_parser().parse_args(["--duration-hours", "5", "f()"]).duration_hours == "5"
 
 
-def test_the_default_execution_reaches_the_runner_nested_beside_the_flat_duration(ecld_run):
+# ------------------------------------------------------------- the resources
+
+def test_the_resources_are_the_flat_four_and_the_execution_and_the_quoted_bid(ecld_run):
+    assert ecld_run() == 0
+    assert _resources() == {"cpu": 1, "memory": 1, "storage": 10, "bandwidth": 1, "execution": execution.DEFAULTS,
+                            "max_price_per_cu_hour_wei": QUOTE["bid_wei"]}
+
+
+@pytest.mark.parametrize("flag", ["--task-price", "--validators", "--bid-ceiling-wei", "--min-node-score"])
+def test_a_flag_the_runner_does_not_read_is_no_flag_of_ecld_run(ecld_run, flag, capsys):
+    with pytest.raises(SystemExit) as raised:
+        ecld_run(flag, "1")
+    assert raised.value.code == 2
+    assert f"unrecognized arguments: {flag}" in capsys.readouterr().err
+    assert _Runner.calls == []
+
+
+def test_every_setting_flag_reaches_its_setting_under_the_runners_name(ecld_run):
+    assert ecld_run("--bid-wei", str(2**88 - 1), "--escrow-wei", str(2**96 - 1), "--required-gflops", "250",
+                    "--gas-level", "2000000000000000000", "--epc-mib", "256", "--relays-per-hour", "0",
+                    "--allow-marked-image", "--allow-large-files", "--cpu", "2", "--memory", "3", "--storage", "40",
+                    "--bandwidth", "4") == 0
+    assert _resources() == {
+        "cpu": 2, "memory": 3, "storage": 40, "bandwidth": 4, "execution": execution.DEFAULTS,
+        "max_price_per_cu_hour_wei": 2**88 - 1, "escrow_wei": 2**96 - 1, "required_gflops": 250,
+        "gas_level": 2000000000000000000, "epc_mib": 256, "relays_per_hour": 0, "allow_marked_image": True,
+        "allow_large_files": True}
+
+
+def test_the_resources_hold_the_runners_settings_alone():
+    """Every key ecld-run passes is a setting the runner reads
+    (ethernity-cloud-runner-py request_terms.SETTINGS) and its settings()
+    takes them; skipped where the installed runner holds no request_terms."""
+    request_terms = pytest.importorskip("ethernity_cloud_runner_py.request_terms")
+    args = run.build_parser().parse_args([
+        "--ipfs", IPFS, "--bid-wei", "1", "--escrow-wei", "9", "--required-gflops", "1", "--gas-level",
+        str(10**18), "--epc-mib", "64", "--relays-per-hour", "1", "--allow-marked-image", "--allow-large-files",
+        "f()"])
+    resources = run._build_resources(args, execution.validate({}))
+    assert set(resources) <= set(request_terms.SETTINGS)
+    request_terms.settings(resources, session=False)
+
+
+@pytest.mark.parametrize("args", [
+    ("--bid-wei", "0"), ("--bid-wei", "1.5"), ("--bid-wei", str(2**88)), ("--bid-wei", "-1"),
+    ("--escrow-wei", "0"), ("--escrow-wei", str(2**96)), ("--gas-level", str(10**18 - 1)),
+    ("--gas-level", str(2**128)), ("--required-gflops", "65536"), ("--epc-mib", "0"), ("--epc-mib", "4194241"),
+    ("--relays-per-hour", "-1"), ("--relays-per-hour", "65536"), ("--cpu", "0"), ("--memory", "256"),
+    ("--storage", "0"), ("--bandwidth", "256"),
+])
+def test_a_setting_outside_the_pox_s_bounds_is_a_usage_error(ecld_run, args, capsys):
+    with pytest.raises(SystemExit) as raised:
+        ecld_run(*args)
+    assert raised.value.code == 2
+    assert args[0] in capsys.readouterr().err
+    assert _Runner.calls == []
+
+
+def test_the_bounds_admit_their_ends(ecld_run):
+    assert ecld_run("--bid-wei", "1", "--escrow-wei", "1", "--epc-mib", "4194240", "--gas-level", str(2**128 - 1),
+                    "--required-gflops", "65535", "--relays-per-hour", "65535", "--cpu", "255") == 0
+    resources = _resources()
+    assert (resources["max_price_per_cu_hour_wei"], resources["escrow_wei"], resources["epc_mib"],
+            resources["gas_level"], resources["required_gflops"], resources["relays_per_hour"], resources["cpu"]) == (
+        1, 1, 4194240, 2**128 - 1, 65535, 65535, 255)
+
+
+def test_the_bounds_are_the_pox_s():
+    """MAX_PRICE and MAX_ESCROW are EthernityState20.sol's at SOURCE_COMMIT,
+    the gas level's and the bid's ends those runner-terms.json's cases
+    name."""
+    checkout = litvm_checkout()
+    source = None if checkout is None else shown_at(checkout, "EthernityState20.sol")
+    terms = spec_json("runner-terms.json")
+    if source is None or terms is None:
+        pytest.skip(not_held())
+    text = source.decode("utf-8")
+    assert "MAX_PRICE = type(uint88).max;" in text and run.MAX_PRICE == 2**88 - 1
+    assert "MAX_ESCROW = type(uint96).max;" in text and run.MAX_ESCROW == 2**96 - 1
+    assert "MAX_GAS_LEVEL = type(uint128).max;" in text and run.MAX_GAS_LEVEL == 2**128 - 1
+    assert "MAX_RESOURCE = type(uint8).max;" in text and run.MAX_RESOURCE == 2**8 - 1
+    cases = {case["name"]: case for case in terms["cases"]}
+    assert int(cases["price-at-u88"]["settings"]["bid"]) == run.MAX_PRICE
+    assert int(cases["price-above-u88"]["settings"]["bid"]) == run.MAX_PRICE + 1
+    assert int(cases["gas-level-below-average"]["settings"]["gasLevel"]) == run.GAS_LEVEL_MIN - 1
+    assert int(cases["gas-level-above-u128"]["settings"]["gasLevel"]) == run.MAX_GAS_LEVEL + 1
+    assert cases["epc-above-max"]["settings"]["clientEpcMiB"] == run.EPC_MIB_MAX + 64
+
+
+# ------------------------------------------------------------- the bid
+
+def test_without_a_bid_the_quote_s_bid_is_sent_after_the_price_the_bid_and_the_escrow_are_printed(ecld_run, capsys):
+    assert ecld_run("--max-gflops", "100", "--relays-per-hour", "3") == 0
+    quote = _named("quote")
+    assert len(quote) == 1
+    resources, securelock, trustedzone = quote[0][1:]
+    assert resources["execution"]["maxGflops"] == 100 and resources["relays_per_hour"] == 3
+    assert "max_price_per_cu_hour_wei" not in resources
+    assert (securelock, trustedzone) == ("demo", "etny-pynithy-testnet-pox20")
+    assert [call[0] for call in _Runner.calls] == ["init", "key", "ipfs", "connect", "quote", "run"]
+    assert _resources()["max_price_per_cu_hour_wei"] == QUOTE["bid_wei"]
+    out = capsys.readouterr().out
+    assert f"price     : {QUOTE['price_per_cu_hour_wei']} wei per CU-hour" in out
+    assert f"bid       : {QUOTE['bid_wei']} wei per CU-hour" in out
+    assert f"escrow    : {QUOTE['escrow_wei']} wei" in out
+    assert out.index("escrow    :") < out.index("submitting the request")
+
+
+def test_with_a_bid_no_quote_is_asked_and_the_bid_is_sent(ecld_run):
+    assert ecld_run("--bid-wei", "1200000000000000000") == 0
+    assert _named("quote") == []
+    assert _resources()["max_price_per_cu_hour_wei"] == 1200000000000000000
+
+
+@pytest.mark.parametrize("quote", [RuntimeError("the read failed"), dict(QUOTE, bid_wei=0),
+                                   dict(QUOTE, bid_wei=2**88)])
+def test_a_quote_that_fails_or_bids_outside_the_pox_s_bounds_sends_nothing(ecld_run, quote, capsys, monkeypatch):
+    def failing(*argv):
+        _Runner.quote = quote
+        return run.main(["--network", "BLOXBERG_TESTNET", "--securelock", "demo", "--ipfs", IPFS, *argv, "f()"])
+    _Runner.state, _Runner.result = SUCCESS
+    _Runner.calls = []
+    assert failing() == 1
+    assert _named("run") == []
+    assert "Nothing was sent." in capsys.readouterr().err
+
+
+# ------------------------------------------------------------- the storage, --json, --timeout
+
+def test_without_an_ipfs_api_nothing_is_sent(ecld_run, capsys):
+    with pytest.raises(SystemExit) as raised:
+        ecld_run(ipfs=None)
+    assert raised.value.code == 2
+    assert run.NO_IPFS in capsys.readouterr().err
+    assert _Runner.calls == []
+
+
+def test_with_json_the_standard_output_is_the_result_s_json_alone(ecld_run, capsys):
+    result = {"value": "ok", "result_task_code": "SUCCESS", "result_task_code_int": 0, "checksum": "ab"}
+    assert ecld_run("--json", outcome=(SUCCESS[0], result)) == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out) == result
+    assert "network   :" in err and "escrow    :" in err and "order     : 7 (DO request 9)" in err
+
+
+def test_with_json_a_run_without_a_result_prints_null(ecld_run, capsys):
+    state = {"status": "ERROR", "progress": "INIT", "last_error": "refused"}
+    assert ecld_run("--json", outcome=(state, None)) == 1
+    out, err = capsys.readouterr()
+    assert json.loads(out) is None
+    assert "error     : refused" in err
+
+
+def test_without_a_timeout_ecld_run_waits_until_the_run_ends(ecld_run):
+    assert run.build_parser().parse_args(["f()"]).timeout is None
+    _Runner.running = 50
+    assert ecld_run() == 0
+    assert _Runner.running == 0
+
+
+def test_a_timeout_ends_ecld_run_s_own_wait(ecld_run, monkeypatch, capsys):
+    clock = iter(range(0, 10**6, 100))
+    monkeypatch.setattr(run.time, "monotonic", lambda: next(clock))
+    _Runner.running = 10**6
+    assert ecld_run("--timeout", "150") == 0
+    assert "[timeout] no result after 150s" in capsys.readouterr().err
+    _Runner.running = 0
+
+
+# ------------------------------------------------------------- the execution
+
+def test_the_default_execution_reaches_the_runner_nested(ecld_run):
     assert ecld_run() == 0
     assert _resources()["execution"] == execution.DEFAULTS
-    assert _resources()["duration"] == 1
+    assert "duration" not in _resources()
 
 
-def test_duration_sets_execution_duration_hours_and_the_flat_duration(ecld_run):
+def test_duration_sets_execution_duration_hours(ecld_run):
     assert ecld_run("--duration", "4") == 0
     assert _resources()["execution"]["durationHours"] == 4
-    assert _resources()["duration"] == 4
 
 
 def test_the_config_block_is_read_and_the_flags_override_it(ecld_run, tmp_path):
@@ -150,11 +334,9 @@ def test_the_config_block_is_read_and_the_flags_override_it(ecld_run, tmp_path):
     assert ecld_run() == 0
     assert _resources()["execution"]["mode"] == "session"
     assert _resources()["execution"]["session"]["expectedInputs"] == 4
-    assert _resources()["duration"] == 3
     assert ecld_run("--expected-inputs", "9", "--duration-hours", "2") == 0
     assert _resources()["execution"]["session"]["expectedInputs"] == 9
     assert _resources()["execution"]["durationHours"] == 2
-    assert _resources()["duration"] == 2
 
 
 def test_exec_variables_override_the_config_and_the_flags_override_them(ecld_run, tmp_path, monkeypatch):
@@ -201,11 +383,20 @@ def test_a_stored_block_that_is_not_an_object_is_named_and_not_replaced(ecld_run
 def test_every_execution_flag_is_parsed_and_the_boolean_flags_stand_alone(ecld_run):
     assert ecld_run("--mode", "session", "--parallelism", "2", "--max-gflops", "150", "--headroom", "10",
                     "--expected-inputs", "5", "--keep-open", "--renew", "--max-renewals", "2",
-                    "--expected-commits", "4") == 0
+                    "--expected-commits", "4", "--expected-new-keys", "3") == 0
     assert _resources()["execution"] == {
         "mode": "session", "durationHours": 1, "parallelism": 2, "maxGflops": 150, "headroomPercent": 10,
         "session": {"expectedInputs": 5, "keepOpen": True, "renew": True, "maxRenewals": 2},
-        "esr": {"expectedCommits": 4}}
+        "esr": {"expectedCommits": 4, "expectedNewKeys": 3}}
+
+
+def test_new_keys_above_the_commits_are_a_usage_error_with_the_schemas_message(ecld_run, capsys):
+    with pytest.raises(SystemExit) as raised:
+        ecld_run("--expected-commits", "2", "--expected-new-keys", "3")
+    assert raised.value.code == 2
+    assert ("execution.esr.expectedNewKeys must be an integer between 0 and execution.esr.expectedCommits"
+            in capsys.readouterr().err)
+    assert _Runner.calls == []
 
 
 def test_max_gflops_sets_the_node_cap_in_gflops(ecld_run, monkeypatch):
@@ -251,88 +442,21 @@ def test_an_execution_value_outside_the_schema_is_a_usage_error_with_the_schemas
     assert _Runner.run_args is None
 
 
-def test_relays_per_hour_is_printed_from_the_execution_and_a_given_value_wins(ecld_run, capsys):
-    assert ecld_run("--expected-inputs", "5") == 0
-    assert "relays/h  : 6" in capsys.readouterr().out
+def test_relays_per_hour_is_printed_by_the_file_s_rule_and_a_given_value_wins(ecld_run, capsys):
+    assert ecld_run() == 0
+    assert "relays/h  : 0" in capsys.readouterr().out
+    assert ecld_run("--expected-commits", "3", "--duration-hours", "2") == 0
+    assert "relays/h  : 2" in capsys.readouterr().out
+    assert ecld_run("--mode", "session", "--expected-inputs", "5", "--duration-hours", "3") == 0
+    assert "relays/h  : 2" in capsys.readouterr().out
     assert ecld_run("--relays-per-hour", "20") == 0
     assert "relays/h  : 20" in capsys.readouterr().out
+    assert _resources()["relays_per_hour"] == 20
 
 
-# The claims settings of the resources (ethernity-cloud-runner-py run()).
-CLAIMS_KEYS = {"max_price_per_cu_hour_wei", "max_bid_per_cu_hour_wei", "escrow_wei", "required_gflops",
-               "gas_level", "epc_mib", "max_gflops", "relays_per_hour", "min_node_score", "allow_marked_image"}
-
-
-def _claims():
-    return {key: value for key, value in _resources().items() if key in CLAIMS_KEYS}
-
-
-def test_without_a_claims_flag_the_resources_carry_no_claims_setting(ecld_run):
-    assert ecld_run("--max-gflops", "150", "--relays-per-hour", "3") == 0
-    assert _claims() == {}
-
-
-def test_bid_wei_adds_the_v2_terms_with_the_gflops_ceiling_and_the_relays_and_each_flag_reaches_its_key(ecld_run):
-    assert ecld_run("--bid-wei", "1200000000000000000") == 0
-    assert _claims() == {"max_price_per_cu_hour_wei": 1200000000000000000, "max_gflops": 0, "relays_per_hour": 2}
-    assert ecld_run("--bid-wei", str(2**128 - 1), "--bid-ceiling-wei", "2000000000000000000",
-                    "--escrow-wei", "5000000000000000000", "--required-gflops", "250",
-                    "--gas-level", "2000000000000000000", "--epc-mib", "256", "--max-gflops", "400",
-                    "--relays-per-hour", "7", "--min-node-score", "0.5", "--allow-marked-image") == 0
-    assert _claims() == {
-        "max_price_per_cu_hour_wei": 2**128 - 1, "max_bid_per_cu_hour_wei": 2000000000000000000,
-        "escrow_wei": 5000000000000000000, "required_gflops": 250, "gas_level": 2000000000000000000,
-        "epc_mib": 256, "max_gflops": 400, "relays_per_hour": 7, "min_node_score": 0.5, "allow_marked_image": True}
-    assert ecld_run("--bid-wei", "1", "--expected-inputs", "5") == 0
-    assert _claims()["relays_per_hour"] == 6
-    assert ecld_run("--min-node-score", "0") == 0
-    assert _claims() == {"min_node_score": 0.0}
-
-
-@pytest.mark.parametrize("args", [
-    ("--bid-wei", "0"), ("--bid-wei", "1.5"), ("--bid-wei", str(2**128)), ("--bid-wei", "-1"),
-    ("--bid-wei", "1", "--bid-ceiling-wei", "0"), ("--bid-wei", "1", "--escrow-wei", "0"),
-    ("--bid-wei", "1", "--gas-level", str(10**18 - 1)), ("--bid-wei", "1", "--required-gflops", "65536"),
-    ("--bid-wei", "1", "--epc-mib", "0"), ("--bid-wei", "1", "--epc-mib", "4194241"),
-    ("--min-node-score", "5.01"), ("--min-node-score", "-1"), ("--min-node-score", "x"), ("--min-node-score", ".5"),
-])
-def test_a_claims_flag_outside_the_runners_bounds_is_a_usage_error(ecld_run, args, capsys):
-    with pytest.raises(SystemExit) as raised:
-        ecld_run(*args)
-    assert raised.value.code == 2
-    assert args[-2] in capsys.readouterr().err
-    assert _Runner.run_args is None
-
-
-def test_the_bounds_admit_their_ends(ecld_run):
-    assert ecld_run("--bid-wei", "1", "--epc-mib", "4194240", "--gas-level", str(10**18),
-                    "--required-gflops", "65535") == 0
-    assert (_claims()["epc_mib"], _claims()["gas_level"], _claims()["required_gflops"]) == (4194240, 10**18, 65535)
-
-
-@pytest.mark.parametrize("flag", ["--bid-ceiling-wei", "--escrow-wei", "--gas-level", "--required-gflops",
-                                  "--epc-mib"])
-def test_a_v2_term_without_bid_wei_is_a_usage_error(ecld_run, flag, capsys):
-    with pytest.raises(SystemExit) as raised:
-        ecld_run(flag, str(10**18) if flag == "--gas-level" else "64")
-    assert raised.value.code == 2
-    assert (f"{flag} states a V2 term of the request, which is added with V2 terms only with --bid-wei"
-            in capsys.readouterr().err)
-    assert _Runner.run_args is None
-
-
-def test_min_node_score_and_allow_marked_image_stand_alone(ecld_run):
-    assert ecld_run("--allow-marked-image") == 0
-    assert _claims() == {"allow_marked_image": True}
-
-
-REFUSAL = ("This network serves DO requests by claims (PoxMatching's claimsOn() is true), so a request is added "
-           "with V2 terms: give the task setting max_price_per_cu_hour_wei (the bid per CU-hour, wei), above 0; "
-           "escrow_wei, when given, is the most addDORequestV2 may pull, above 0.")
-
-
-def test_the_runners_refusal_of_a_request_without_a_bid_ends_ecld_run_with_exit_1_and_its_message(ecld_run, capsys):
-    assert ecld_run(outcome=({"status": "ERROR", "progress": "INIT", "last_error": REFUSAL}, None)) == 1
+def test_the_runners_refusal_ends_ecld_run_with_exit_1_and_its_message(ecld_run, capsys):
+    refusal = 'resources holds "taskPrice", which this release does not read. Nothing was sent.'
+    assert ecld_run(outcome=({"status": "ERROR", "progress": "INIT", "last_error": refusal}, None)) == 1
     err = capsys.readouterr().err
     assert "status    : ERROR" in err
-    assert f"error     : {REFUSAL}" in err
+    assert f"error     : {refusal}" in err

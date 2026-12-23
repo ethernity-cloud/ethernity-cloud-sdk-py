@@ -178,7 +178,8 @@ EXECUTION_PROMPTS = (
     ("session.keepOpen", "Keep the session open until the dApp closes it? (true/false)"),
     ("session.renew", "Renew the session on another node when it expires with inputs pending? (true/false)"),
     ("session.maxRenewals", "Renewals allowed (>= 1 when renewing)"),
-    ("esr.expectedCommits", "State commits the dApp expects to relay per order (0-100)"),
+    ("esr.expectedCommits", "State commits the dApp makes per order (0-256)"),
+    ("esr.expectedNewKeys", "Of those commits, the first commits of a state key (0 to the commits)"),
 )
 
 
@@ -207,7 +208,7 @@ def configure_execution():
     ECLD_EXEC_DURATION_HOURS, ... the EXEC_* names of execution.ENV_KEYS with
     the ECLD_ prefix), else, interactively, the answer to its prompt, else the
     value already stored, else the default. The session keys are asked only in
-    mode "session" and esr.expectedCommits only with ESR enabled; a stored
+    mode "session" and the esr keys only with ESR enabled; a stored
     block or a value outside the schema, or an ECLD_EXEC_* variable that is
     not one of these, ends the run with its message (execution.check_env).
     """
@@ -248,7 +249,9 @@ def configure_execution():
                 continue
             if dotted == "session.maxRenewals" and not block["session"]["renew"]:
                 continue
-            if dotted == "esr.expectedCommits" and not esr_enabled:
+            if dotted.startswith("esr.") and not esr_enabled:
+                continue
+            if dotted == "esr.expectedNewKeys" and block["esr"]["expectedCommits"] == 0:
                 continue
             _prompt_execution_value(block, dotted, question)
 
@@ -257,7 +260,7 @@ def configure_execution():
     except execution.ExecutionError as e:
         die(str(e))
     config.write_execution(block)
-    relays = execution.relays_per_hour(block, esr_enabled)
+    relays = execution.relays_per_hour(block)
     print(f"Execution: mode {block['mode']}, {block['durationHours']} h, parallelism {block['parallelism']}, "
           f"{relays} relays/hour expected; ecld-run --help lists the flags that override it per run.")
 

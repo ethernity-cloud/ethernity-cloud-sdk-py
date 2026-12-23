@@ -2,96 +2,95 @@
 
 The network-side sibling of `ecld-test`: same payload flags (a code string,
 --file, --input/--input-text), but instead of executing locally it drives the
-real runner (ethernity_cloud_runner_py.EthernityCloudRunner) end to end --
-encrypt the payload, place the on-chain DO request, deliver the artefacts to
-the bootnode's payload intake, wait for a node to process it, download and
-decrypt the result.
+runner (ethernity_cloud_runner_py.EthernityCloudRunner) end to end: encrypt
+the payload, add the request on chain, hand its files to the IPFS API --ipfs
+names, wait for a node to process it, download and decrypt the result.
 
 Where ecld-test answers "does my CALL work?", ecld-run answers "does it work on
 the network, on the enclave I published?" -- it costs gas and needs a funded
 key.
 
 Network and enclave come from the project's .config.json (falling back to
-.env), exactly as `ecld-publish` wired them:
+.env), as `ecld-publish` wired them:
 
     BLOCKCHAIN_NETWORK   e.g. "BLOXBERG_TESTNET" -> network name + type
     PROJECT_NAME         the securelock enclave to run
     TRUSTED_ZONE_IMAGE   the trustedzone enclave
 
-The signing key is resolved like ecld-test's caller, but here it must be a real
-funded key (it pays for the order):
+The signing key pays for the request:
 
-    1. ECLD_PRIVATE_KEY            -- a plaintext 0x-prefixed key (dev convenience)
+    1. ECLD_PRIVATE_KEY            -- a plaintext 0x-prefixed key
     2. ENC_PRIVATE_KEY (.config/.env) -- encrypted; decrypted with ECLD_KEY_PASSWORD
                                      or an interactive prompt
 
-The execution object (commands/execution.py, pox-smart-contract-litvm spec/execution-spec.json)
-comes from .config.json's EXECUTION block, the EXEC_* variables of the
-environment over it, and the flags over both: --mode, --duration-hours (or
---duration), --parallelism, --max-gflops, --headroom, --expected-inputs,
---keep-open, --renew, --max-renewals, --expected-commits. It is validated
-before the runner is constructed and passed nested as resources["execution"],
-with the flat resources["duration"] a runner without the PoX 2.0 execution
-object reads. An EXEC_* variable outside execution.ENV_KEYS and an unknown
-option are usage errors.
---relays-per-hour replaces the default execution.relays_per_hour computes.
+A request's files go to an IPFS API the caller names: --ipfs, a Kubo RPC API
+URL, with --ipfs-token / ECLD_IPFS_TOKEN sent verbatim as its Authorization
+header. Without --ipfs ecld-run ends before anything is sent.
 
-The claims flags go to the runner's claims settings in the resources
-(_claims_resources): with --bid-wei the request's V2 terms
-(max_price_per_cu_hour_wei, the execution's maxGflops as max_gflops, the
-relays per hour as relays_per_hour, and --bid-ceiling-wei, --escrow-wei,
---required-gflops, --gas-level and --epc-mib when given, each of which needs
---bid-wei); --min-node-score and --allow-marked-image beside them. On a
-network that serves requests by claims the runner refuses a request without
-a bid before anything is sent, and ecld-run prints that refusal and exits 1.
+The execution object (commands/execution.py, pox-smart-contract-litvm
+spec/execution-spec.json) comes from .config.json's EXECUTION block, the
+EXEC_* variables of the environment over it, and the flags over both:
+--mode, --duration-hours (or --duration), --parallelism, --max-gflops,
+--headroom, --expected-inputs, --keep-open, --renew, --max-renewals,
+--expected-commits, --expected-new-keys. It is validated before the runner
+is constructed and passed nested as resources["execution"]. Every request
+is sent through the runner's run(), whatever the execution's mode.
+
+The resources are the flat cpu, memory, storage and bandwidth, the execution
+and the runner's settings (ethernity-cloud-runner-py request_terms.SETTINGS)
+each flag of SETTING_FLAGS gives, under the runner's names. Without --bid-wei
+ecld-run asks the runner's quote_task for the bid (the quote's price and
+headroomPercent of it), prints the price, the bid and the escrow, and sends
+that bid as max_price_per_cu_hour_wei.
+
+With --json the standard output holds the result's JSON alone, as the
+runner gives it; every other line goes to the error output. --timeout ends
+ecld-run's own wait; without it ecld-run waits until the runner's run ends.
 
 Usage, from the project root (where .config.json lives):
 
-    ecld-run 'hello("World")'
-    ecld-run --file payload.py
-    ecld-run --input data.json 'process(___etny_data_set___)'
-    ecld-run --network BLOXBERG_TESTNET --task-price 2.5 'esr_increment()'
-    ecld-run --mode session --expected-inputs 5 --duration-hours 2 'serve()'
-    ecld-run --bid-wei 1200000000000000000 --bid-ceiling-wei 2000000000000000000 --epc-mib 256 'hello("World")'
-    ecld-run --json 'hello("World")'      # machine-readable result
+    ecld-run --ipfs http://127.0.0.1:5001 'hello("World")'
+    ecld-run --ipfs http://127.0.0.1:5001 --file payload.py
+    ecld-run --ipfs http://127.0.0.1:5001 --input data.json 'process(___etny_data_set___)'
+    ecld-run --ipfs http://127.0.0.1:5001 --bid-wei 1200000000000000000 --max-gflops 100 'hello("World")'
+    ecld-run --ipfs http://127.0.0.1:5001 --json 'hello("World")'
 
-Exit code 0 on a SUCCESS task result, 1 otherwise.
+Exit code 0 on a SUCCESS task result, 1 otherwise, 2 for a usage error.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import sys
 import time
-from decimal import Decimal, InvalidOperation
 from urllib.parse import urlparse
 
 from ethernity_cloud_sdk_py.commands import execution
 
 
-# The runner queries the image registry with the PROTOCOL version ("v3"), not
-# the enclave/template VERSION. See ethernity_task.py -- passing the template
-# version resolves a stale/missing image. This is a fixed constant.
+# The protocol version run() takes, the key the image registry records an
+# image's latest version under (getLatestImageVersionPublicKey(name, "v3")),
+# not the project's VERSION.
 SECURELOCK_PROTOCOL_VERSION = "v3"
 
-# `--ipfs intake` (the default): no IPFS API of our own; artefact CIDs are
-# computed locally and the bytes are delivered to the bootnode's payload intake
-# once the DO request is on chain (runner set_public_intake). `--ipfs <url>`
-# uploads and reads through that Kubo RPC API instead (runner set_storage_ipfs,
-# given the URL with /api/v0 appended when it does not end in it), with
-# `--ipfs-token` / ECLD_IPFS_TOKEN sent verbatim as the Authorization header;
-# the public API takes writes only with a token.
-INTAKE_KEYWORD = "intake"
-DEFAULT_IPFS = INTAKE_KEYWORD
+# The refusal of a run that names no IPFS API.
+NO_IPFS = ("a request's files go to an IPFS API you name: pass --ipfs <Kubo RPC API URL>, e.g. "
+           "http://127.0.0.1:5001 (with --ipfs-token / ECLD_IPFS_TOKEN where it takes writes with a token). "
+           "Nothing was sent.")
 
 
 def _load_config():
-    """Return a Config over ./.config.json, or None if it cannot be read."""
+    """A Config over ./.config.json, or None where there is none or it
+    cannot be read. What Config.load prints goes to the error output."""
+    if not os.path.isfile(".config.json"):
+        return None
     try:
         from ethernity_cloud_sdk_py.commands.config import Config
         cfg = Config(".config.json")
-        cfg.load()
+        with contextlib.redirect_stdout(sys.stderr):
+            cfg.load()
         return cfg
     except Exception:
         return None
@@ -153,9 +152,9 @@ def _resolve_network(explicit, cfg, member=None):
 
 
 def _resolve_private_key(cfg):
-    """A real, funded signing key (it pays for the order). Resolution:
+    """A real, funded signing key (it pays for the request). Resolution:
 
-      1. ECLD_PRIVATE_KEY -- a plaintext 0x key (dev convenience).
+      1. ECLD_PRIVATE_KEY -- a plaintext 0x key.
       2. ENC_PRIVATE_KEY (.config.json / .env) -- decrypted with ECLD_KEY_PASSWORD,
          else an interactive password prompt.
 
@@ -169,7 +168,7 @@ def _resolve_private_key(cfg):
     if not enc:
         raise RuntimeError(
             "no signing key found. Set ECLD_PRIVATE_KEY to a funded 0x key, or "
-            "run `ecld-publish` first so ENC_PRIVATE_KEY is stored, then set "
+            "run `ecld-publish` with ECLD_KEY_PASSWORD set so ENC_PRIVATE_KEY is stored, then set "
             "ECLD_KEY_PASSWORD (or enter it when prompted)."
         )
 
@@ -177,7 +176,7 @@ def _resolve_private_key(cfg):
     if pwd is None:
         try:
             import getpass
-            pwd = getpass.getpass("Private key password (to sign the order): ")
+            pwd = getpass.getpass("Private key password (to sign the request): ")
         except Exception:
             raise RuntimeError(
                 "ENC_PRIVATE_KEY is set but no password is available "
@@ -188,19 +187,6 @@ def _resolve_private_key(cfg):
         return PrivateKeyManager(pwd).decrypt_private_key(enc)
     except Exception as e:
         raise RuntimeError(f"could not decrypt ENC_PRIVATE_KEY (wrong password?): {e}")
-
-
-def _task_price(text):
-    """--task-price in tokens: a non-negative decimal. A whole number is passed
-    as an int, a fractional one as the Decimal it was given (a runner without
-    the PoX 2.0 execution object takes whole tokens only)."""
-    try:
-        price = Decimal(text.strip())
-    except (InvalidOperation, ValueError, AttributeError):
-        raise argparse.ArgumentTypeError(f"{text!r} is not a number")
-    if not price.is_finite() or price < 0:
-        raise argparse.ArgumentTypeError(f"{text!r} is not a non-negative number")
-    return int(price) if price == price.to_integral_value() else price
 
 
 # (flag dest, execution key) of every execution flag, in schema order.
@@ -215,6 +201,7 @@ EXECUTION_FLAGS = (
     ("renew", "session.renew"),
     ("max_renewals", "session.maxRenewals"),
     ("expected_commits", "esr.expectedCommits"),
+    ("expected_new_keys", "esr.expectedNewKeys"),
 )
 
 
@@ -243,48 +230,44 @@ def _build_execution(args, cfg, env):
     return execution.validate(block)
 
 
-def _build_resources(args, run_execution, relays_per_hour):
-    """The resources object run() expects: the flat keys from the flags, the
-    validated execution nested, its durationHours as the flat duration a
-    runner without the PoX 2.0 execution object reads, and the claims
-    settings (_claims_resources)."""
-    resources = {
-        "taskPrice": args.task_price,
-        "cpu": args.cpu,
-        "memory": args.memory,
-        "storage": args.storage,
-        "bandwidth": args.bandwidth,
-        "duration": run_execution["durationHours"],
-        "validators": args.validators,
-        "execution": run_execution,
-    }
-    resources.update(_claims_resources(args, run_execution, relays_per_hour))
-    return resources
-
-
-# The bounds of the claims flags, the runners' (ethernity-cloud-runner-py
-# resources, ethernity-cloud-runner-js options.v2): a bid and a bid ceiling
-# per CU-hour 1 to 2^128 - 1 wei and a gas level 1e18 to 2^128 - 1 (the PoX
-# 2.0's MAX_PRICE and MAX_GAS_LEVEL; the pricing refuses a gas level below
-# 1e18), a required GFLOPS figure 0 to 65,535, an EPC figure 1 to 4,194,240
-# MiB (65,535 units of 64 MiB, which the runner rounds the figure up to) and
-# a minimum node score 0 to 5.00 points.
-UINT128_MAX = 2**128 - 1
-UINT256_MAX = 2**256 - 1
+# The PoX's bounds of an add (pox-smart-contract-litvm EthernityState20.sol
+# MAX_PRICE, MAX_ESCROW, MAX_GAS_LEVEL, MAX_RESOURCE; runner-terms.json):
+# a bid per CU-hour of 1 to 2^88 - 1 wei, an escrow of at most 2^96 - 1 wei,
+# a gas level of 1e18 to 2^128 - 1, a required GFLOPS figure of at most
+# 65,535 where no ceiling is given, an EPC figure of 1 to 4,194,240 MiB
+# (65,535 units of 64 MiB, which the runner rounds the figure up to),
+# relaysPerHour a uint16, and cpu, memory, storage and bandwidth 1 to 255.
+MAX_PRICE = 2**88 - 1
+MAX_ESCROW = 2**96 - 1
+MAX_GAS_LEVEL = 2**128 - 1
 GAS_LEVEL_MIN = 10**18
 REQUIRED_GFLOPS_MAX = 65_535
 EPC_MIB_MAX = 65_535 * 64
-SCORE_MAX = Decimal(5)
+RELAYS_PER_HOUR_MAX = 65_535
+MAX_RESOURCE = 255
 
-# (flag, dest, the runner's resources key, lowest, highest) of each claims
-# flag that states a V2 term of the request; each needs --bid-wei.
-CLAIMS_FLAGS = (
-    ("--bid-wei", "bid_wei", "max_price_per_cu_hour_wei", 1, UINT128_MAX),
-    ("--bid-ceiling-wei", "bid_ceiling_wei", "max_bid_per_cu_hour_wei", 1, UINT128_MAX),
-    ("--escrow-wei", "escrow_wei", "escrow_wei", 1, UINT256_MAX),
+# (flag, dest, the runner's resources key, lowest, highest) of each flag
+# that gives a setting of the runner.
+SETTING_FLAGS = (
+    ("--bid-wei", "bid_wei", "max_price_per_cu_hour_wei", 1, MAX_PRICE),
+    ("--escrow-wei", "escrow_wei", "escrow_wei", 1, MAX_ESCROW),
     ("--required-gflops", "required_gflops", "required_gflops", 0, REQUIRED_GFLOPS_MAX),
-    ("--gas-level", "gas_level", "gas_level", GAS_LEVEL_MIN, UINT128_MAX),
+    ("--gas-level", "gas_level", "gas_level", GAS_LEVEL_MIN, MAX_GAS_LEVEL),
     ("--epc-mib", "epc_mib", "epc_mib", 1, EPC_MIB_MAX),
+    ("--relays-per-hour", "relays_per_hour", "relays_per_hour", 0, RELAYS_PER_HOUR_MAX),
+)
+# (flag, dest, the runner's resources key) of each flag that sets a
+# boolean setting of the runner.
+SWITCH_FLAGS = (
+    ("--allow-marked-image", "allow_marked_image", "allow_marked_image"),
+    ("--allow-large-files", "allow_large_files", "allow_large_files"),
+)
+# The flat resources: (flag, dest, default).
+RESOURCE_FLAGS = (
+    ("--cpu", "cpu", 1),
+    ("--memory", "memory", 1),
+    ("--storage", "storage", 10),
+    ("--bandwidth", "bandwidth", 1),
 )
 
 
@@ -300,64 +283,44 @@ def _whole_in(flag, low, high):
     return parse
 
 
-def _score(text):
-    """--min-node-score: points, a plain decimal from 0 to 5.00."""
-    if not re.fullmatch(r"[0-9]+(\.[0-9]+)?", text.strip()) or Decimal(text.strip()) > SCORE_MAX:
-        raise argparse.ArgumentTypeError(f"--min-node-score takes a score from 0 to 5.00, got {text!r}")
-    return float(text.strip())
+def _build_resources(args, run_execution):
+    """The resources run() takes: the flat resources, the validated
+    execution nested, and the runner's setting of each setting flag given."""
+    resources = {dest: getattr(args, dest) for _, dest, _ in RESOURCE_FLAGS}
+    resources["execution"] = run_execution
+    for _, dest, key, _, _ in SETTING_FLAGS:
+        value = getattr(args, dest)
+        if value is not None:
+            resources[key] = value
+    for _, dest, key in SWITCH_FLAGS:
+        if getattr(args, dest):
+            resources[key] = True
+    return resources
 
 
-def _claims_resources(args, run_execution, relays_per_hour):
-    """The claims settings run()'s resources take: with --bid-wei the
-    request's V2 terms (the bid, the execution's maxGflops as the GFLOPS
-    ceiling, the relays per hour and each claims flag given);
-    --min-node-score and --allow-marked-image when given. Without a claims
-    flag, none."""
-    found = {}
-    if args.bid_wei is not None:
-        found["max_gflops"] = run_execution["maxGflops"]
-        found["relays_per_hour"] = relays_per_hour
-        for _, dest, key, _, _ in CLAIMS_FLAGS:
-            value = getattr(args, dest)
-            if value is not None:
-                found[key] = value
-    if args.min_node_score is not None:
-        found["min_node_score"] = args.min_node_score
-    if args.allow_marked_image:
-        found["allow_marked_image"] = True
-    return found
-
-
-def _unbid_flag(args):
-    """The first claims flag given without --bid-wei, or None: a request is
-    added with V2 terms only with a bid."""
-    if args.bid_wei is not None:
-        return None
-    return next((flag for flag, dest, _, _, _ in CLAIMS_FLAGS if getattr(args, dest) is not None), None)
-
-
-def _relays_per_hour(args, run_execution, cfg):
-    """--relays-per-hour when given, else the default for this execution and
-    the project's ESR setting."""
+def _relays_per_hour(args, run_execution):
+    """--relays-per-hour when given, else addDORequestV2's relaysPerHour of
+    the execution (execution.relays_per_hour)."""
     if args.relays_per_hour is not None:
         return args.relays_per_hour
-    esr_enabled = bool(cfg.read_esr().get("enabled")) if cfg is not None else False
-    return execution.relays_per_hour(run_execution, esr_enabled)
+    return execution.relays_per_hour(run_execution)
 
 
-def _ipfs_api_url(url):
+def ipfs_api_url(url):
     """The Kubo RPC API URL for runner.set_storage_ipfs(), which posts to
     <url>/add and <url>/cat: a node's base URL (http://127.0.0.1:5001) gets
-    /api/v0 appended, a URL already ending in /api/v0 is kept."""
+    /api/v0 appended, a URL already ending in /api/v0 is kept. The
+    template's task (templates/src/ethernity_task.py) calls it too."""
     url = url.strip().rstrip("/")
     if not urlparse(url).path.endswith("/api/v0"):
         url = f"{url}/api/v0"
     return url
 
 
-def _print_progress(runner, timeout):
-    """Poll the runner, printing each new progress phase, until it stops or
-    the timeout elapses. Returns the final state dict."""
+def _print_progress(runner, timeout, out):
+    """Poll the runner, printing each new progress phase to `out`, until it
+    stops or, with a `timeout`, that many seconds pass. Returns the final
+    state dict."""
     seen = None
     started = time.monotonic()
     while runner.is_running():
@@ -365,9 +328,8 @@ def _print_progress(runner, timeout):
         phase = state.get("progress")
         if phase != seen:
             seen = phase
-            status = state.get("status")
-            print(f"[{phase}] {status}")
-        if timeout and (time.monotonic() - started) > timeout:
+            print(f"[{phase}] {state.get('status')}", file=out)
+        if timeout is not None and (time.monotonic() - started) > timeout:
             print(f"[timeout] no result after {timeout}s; the order may still "
                   f"process on-chain. Check later with the runner.", file=sys.stderr)
             break
@@ -375,14 +337,22 @@ def _print_progress(runner, timeout):
     return runner.get_state()
 
 
-def _positive_int(text):
+def quoted_bid(runner, resources, securelock, trustedzone, out):
+    """The bid of the runner's quote_task for `resources`, after the price,
+    the bid and the escrow are printed to `out`. Raises RuntimeError where
+    the quote fails or its bid is outside the PoX's bounds. The template's
+    task (templates/src/ethernity_task.py) calls it too."""
     try:
-        value = int(text)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"{text!r} is not an integer")
-    if value < 1:
-        raise argparse.ArgumentTypeError(f"{text!r} is not >= 1")
-    return value
+        quote = runner.quote_task(resources, securelock, trustedzone)
+    except Exception as e:
+        raise RuntimeError(f"the quote failed: {e}")
+    bid = quote["bid_wei"]
+    print(f"price     : {quote['price_per_cu_hour_wei']} wei per CU-hour", file=out)
+    print(f"bid       : {bid} wei per CU-hour (the price and headroomPercent of it)", file=out)
+    print(f"escrow    : {quote['escrow_wei']} wei", file=out)
+    if not 1 <= bid <= MAX_PRICE:
+        raise RuntimeError(f"the quoted bid {bid} is outside the PoX's bounds, 1 to {MAX_PRICE}")
+    return bid
 
 
 def build_parser():
@@ -410,45 +380,39 @@ def build_parser():
     parser.add_argument("--trustedzone",
                         help="trustedzone enclave name (default: the network's, "
                              "else TRUSTED_ZONE_IMAGE)")
-    parser.add_argument("--ipfs", default=DEFAULT_IPFS,
-                        help=f"'{INTAKE_KEYWORD}' (default) delivers the task's artefacts through the "
-                             f"bootnode's payload intake; a Kubo RPC API URL is your own node, e.g. "
-                             f"http://127.0.0.1:5001 (/api/v0 is appended when the URL does not end "
-                             f"in it), which uploads and reads the artefacts instead (the public API "
-                             f"takes writes only with a token, see --ipfs-token)")
+    parser.add_argument("--ipfs",
+                        help="the Kubo RPC API the request's files go to, e.g. http://127.0.0.1:5001 "
+                             "(/api/v0 is appended when the URL does not end in it); required")
     parser.add_argument("--ipfs-token", dest="ipfs_token", default=None,
                         help="sent verbatim as the Authorization header to the API --ipfs names, "
                              "when it requires one (default: ECLD_IPFS_TOKEN)")
-    parser.add_argument("--timeout", type=int, default=600,
-                        help="seconds to wait for a result before giving up (default: 600)")
+    parser.add_argument("--timeout", type=_whole_in("--timeout", 1, 2**63 - 1), default=None,
+                        help="seconds ecld-run waits for a result (default: until the runner's run ends)")
     parser.add_argument("--log-level", default="ERROR",
                         help="runner log level: ERROR|WARNING|INFO|DEBUG (default: ERROR)")
-    parser.add_argument("--json", action="store_true", help="print the full result as JSON")
-    # Resource flags (run()'s resources object).
-    parser.add_argument("--task-price", type=_task_price, default=3,
-                        help="price in tokens (default: 3); a fractional price, e.g. 2.5, is passed as "
-                             "given: no runner-py up to 0.5.38 can encode it into the request, and on a "
-                             "network with an ERC-20 token it sends the approve transaction before "
-                             "failing there")
-    parser.add_argument("--cpu", type=int, default=1)
-    parser.add_argument("--memory", type=int, default=1)
-    parser.add_argument("--storage", type=int, default=10)
-    parser.add_argument("--bandwidth", type=int, default=1)
-    parser.add_argument("--validators", type=int, default=1)
+    parser.add_argument("--json", action="store_true",
+                        help="print the result's JSON alone on the standard output, every other line "
+                             "on the error output")
+    # The flat resources of run()'s resources object.
+    for flag, dest, default in RESOURCE_FLAGS:
+        parser.add_argument(flag, dest=dest, type=_whole_in(flag, 1, MAX_RESOURCE), default=default,
+                            metavar="N", help=f"1 to {MAX_RESOURCE} (default: {default})")
     # Execution flags (resources["execution"]): each overrides the EXEC_*
     # variable and the .config.json EXECUTION key of the same name; values are
     # parsed as EXEC_* strings are (the two boolean flags take no value) and
     # checked against the schema.
     ex = parser.add_argument_group("execution",
                                    "override .config.json's EXECUTION block and the EXEC_* variables")
-    ex.add_argument("--mode", choices=("task", "session"), help="task: one payload run per order; "
-                    "session: the order stays open for inputs")
+    ex.add_argument("--mode", choices=("task", "session"), help="execution.mode; the request is sent "
+                    "through the runner's run() in either mode")
     ex.add_argument("--duration-hours", "--duration", dest="duration_hours", metavar="HOURS",
                     help="the order duration, 1-65535")
     ex.add_argument("--parallelism", metavar="N", help="orders opened at once, each its own enclave")
     ex.add_argument("--max-gflops", dest="max_gflops", metavar="GFLOPS",
-                    help="the largest node paid for, in GFLOPS (one CU is 100 GFLOPS); 0 = any node")
-    ex.add_argument("--headroom", metavar="PERCENT", help="margin over the quoted price, 0-100")
+                    help="the largest node paid for, in GFLOPS (one CU is 100 GFLOPS); 0 = any node, "
+                         "the escrow then counted for the network's gflopsMaxDefault")
+    ex.add_argument("--headroom", metavar="PERCENT",
+                    help="without --bid-wei, the per cent over the quoted price the bid takes, 0-100")
     ex.add_argument("--expected-inputs", dest="expected_inputs", metavar="N",
                     help="inputs the dApp expects to send per session, 1-256")
     ex.add_argument("--keep-open", dest="keep_open", action=argparse.BooleanOptionalAction, default=None,
@@ -457,37 +421,38 @@ def build_parser():
                     help="open a new order on another node when the session expires with inputs pending")
     ex.add_argument("--max-renewals", dest="max_renewals", metavar="N", help="renewals allowed")
     ex.add_argument("--expected-commits", dest="expected_commits", metavar="N",
-                    help="state commits the dApp expects to relay per order, 0-100")
-    ex.add_argument("--relays-per-hour", dest="relays_per_hour", type=_positive_int, metavar="N",
-                    help="relays the order needs per hour (default: 1 + expected inputs, + 10 with ESR)")
-    # Claims flags (the runner's claims settings in run()'s resources).
-    cl = parser.add_argument_group(
-        "claims", "the request's V2 terms and the claims path's options; a network that serves requests by "
-                  "claims takes none without --bid-wei")
+                    help="state commits the dApp makes per order, 0-256")
+    ex.add_argument("--expected-new-keys", dest="expected_new_keys", metavar="N",
+                    help="of those commits, the first commits of a state key, 0 to the commits")
+    # The runner's settings (request_terms.SETTINGS), each passed when given.
+    st = parser.add_argument_group("settings", "the runner's settings of the request, passed when given")
     helps = {
-        "--bid-wei": "the bid per CU-hour, in wei of the network token: the request is added with V2 terms, "
-                     "with --max-gflops as its GFLOPS ceiling and --relays-per-hour",
-        "--bid-ceiling-wei": "the most a raise of the bid goes to, wei per CU-hour",
-        "--escrow-wei": "the most the request's add pulls, in wei",
+        "--bid-wei": "the bid per CU-hour, in wei of the network token, 1 to 2^88 - 1 (default: the "
+                     "runner's quote_task: the quote's price and headroomPercent of it)",
+        "--escrow-wei": "the most the request's add takes, in wei, 1 to 2^96 - 1",
         "--required-gflops": "the GFLOPS the request requires, 0 to 65535 (0: one CU)",
         "--gas-level": "the chain fee's gas level, 1e18 to 2^128 - 1 (default 1e18)",
         "--epc-mib": "the EPC the task needs, in MiB; the runner states it in units of 64 MiB",
+        "--relays-per-hour": "addDORequestV2's relaysPerHour, 0 to 65535 (default: the execution's, "
+                             "execution-spec.json relays.rule)",
     }
-    for flag, dest, _, low, high in CLAIMS_FLAGS:
-        cl.add_argument(flag, dest=dest, type=_whole_in(flag, low, high), metavar="N", help=helps[flag])
-    cl.add_argument("--min-node-score", dest="min_node_score", type=_score, metavar="POINTS",
-                    help="the minimum score of the node whose claim is approved, 0 to 5.00 (0: no test)")
-    cl.add_argument("--allow-marked-image", dest="allow_marked_image", action="store_true",
+    for flag, dest, _, low, high in SETTING_FLAGS:
+        st.add_argument(flag, dest=dest, type=_whole_in(flag, low, high), metavar="N", help=helps[flag])
+    st.add_argument("--allow-marked-image", dest="allow_marked_image", action="store_true",
                     help="send the request when the image is marked likely broken")
+    st.add_argument("--allow-large-files", dest="allow_large_files", action="store_true",
+                    help="send a file above the network's file bound, whose checksum is not checked "
+                         "against the file the operator delivers")
     return parser
 
 
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    unbid = _unbid_flag(args)
-    if unbid is not None:
-        parser.error(f"{unbid} states a V2 term of the request, which is added with V2 terms only with --bid-wei")
+    if not (args.ipfs or "").strip():
+        parser.error(NO_IPFS)
+    # With --json the standard output holds the result's JSON alone.
+    out = sys.stderr if args.json else sys.stdout
 
     # dotenv, if present, so ENC_PRIVATE_KEY / NETWORK_* are available.
     try:
@@ -499,8 +464,6 @@ def main(argv=None):
     # ---- payload ----
     env = os.environ.get
     ipfs_token = args.ipfs_token if args.ipfs_token is not None else env("ECLD_IPFS_TOKEN", "")
-    if args.ipfs_token is not None and args.ipfs == INTAKE_KEYWORD:
-        parser.error("--ipfs-token needs --ipfs <url>: the payload intake takes no token")
     if args.file:
         with open(args.file, encoding="utf-8") as fh:
             code = fh.read()
@@ -530,22 +493,20 @@ def main(argv=None):
     project = _cfg_or_env(cfg, "PROJECT_NAME")
     securelock = args.securelock or (
         member.securelock_name(project) if (member is not None and project) else project)
+    # None where neither names one: run() then takes the network's default
+    # trustedzone. It is never guessed from the securelock's name.
     trustedzone = (args.trustedzone or _trustedzone_for(member, cfg)
-                   or _cfg_or_env(cfg, "TRUSTED_ZONE_IMAGE"))
+                   or _cfg_or_env(cfg, "TRUSTED_ZONE_IMAGE") or None)
 
     if not securelock:
         parser.error("no securelock enclave: set PROJECT_NAME in .config.json "
                      "(run ecld-init/ecld-publish) or pass --securelock.")
-    if not trustedzone:
-        # Fall back to run()'s own default trustedzone (etny-pynithy-testnet).
-        # Never guess it from the securelock name -- that resolves a wrong image.
-        trustedzone = None
 
     try:
         run_execution = _build_execution(args, cfg, os.environ)
     except execution.ExecutionError as e:
         parser.error(str(e))
-    relays_per_hour = _relays_per_hour(args, run_execution, cfg)
+    relays_per_hour = _relays_per_hour(args, run_execution)
 
     try:
         private_key = _resolve_private_key(cfg)
@@ -553,13 +514,13 @@ def main(argv=None):
         print(f"ecld-run: {e}", file=sys.stderr)
         return 1
 
-    print(f"network   : {network_name}_{network_type}")
-    print(f"securelock: {securelock}  (protocol {SECURELOCK_PROTOCOL_VERSION})")
-    print(f"trustedzone: {trustedzone if trustedzone else '(runner default)'}")
-    print(f"payload   : {code!r}")
-    print(f"input     : {'<empty>' if input_data is None else repr(input_data[:80])}")
-    print(f"execution : {json.dumps(run_execution)}")
-    print(f"relays/h  : {relays_per_hour}")
+    print(f"network   : {network_name}_{network_type}", file=out)
+    print(f"securelock: {securelock}  (protocol {SECURELOCK_PROTOCOL_VERSION})", file=out)
+    print(f"trustedzone: {trustedzone if trustedzone else '(runner default)'}", file=out)
+    print(f"payload   : {code!r}", file=out)
+    print(f"input     : {'<empty>' if input_data is None else repr(input_data[:80])}", file=out)
+    print(f"execution : {json.dumps(run_execution)}", file=out)
+    print(f"relays/h  : {relays_per_hour}", file=out)
 
     # ---- drive the runner ----
     try:
@@ -569,20 +530,6 @@ def main(argv=None):
               f"(pip install ethernity-cloud-runner-py): {e}", file=sys.stderr)
         return 1
 
-    # The bootnode's payload intake serves the networks the bootnode's agent
-    # runs (runner ipfs.INTAKE_NETWORKS); on another network the artefacts go
-    # through a Kubo RPC API named by --ipfs, decided here, before the order.
-    if args.ipfs == INTAKE_KEYWORD:
-        try:
-            from ethernity_cloud_runner_py.ipfs import INTAKE_NETWORKS
-        except Exception:
-            INTAKE_NETWORKS = ()
-        network_key = f"{network_name.lower()}_{network_type.lower()}"
-        if INTAKE_NETWORKS and network_key not in INTAKE_NETWORKS:
-            parser.error(f"the bootnode's payload intake serves {', '.join(INTAKE_NETWORKS)}, not "
-                         f"{network_key}: pass --ipfs <Kubo RPC API URL> (your own node, or "
-                         f"https://ipfs.ethernity.cloud with --ipfs-token / ECLD_IPFS_TOKEN set to a writer token)")
-
     try:
         runner = EthernityCloudRunner(network_name, network_type)
         try:
@@ -590,20 +537,23 @@ def main(argv=None):
         except Exception:
             pass
         runner.set_private_key(private_key)
-        if args.ipfs == INTAKE_KEYWORD:
-            runner.set_public_intake()
-        else:
-            runner.set_storage_ipfs(_ipfs_api_url(args.ipfs), ipfs_token)
+        runner.set_storage_ipfs(ipfs_api_url(args.ipfs), ipfs_token)
         runner.connect()
 
-        resources = _build_resources(args, run_execution, relays_per_hour)
-        print(f"resources : {resources}")
-        print("submitting order... (this places an on-chain request and costs gas)")
+        resources = _build_resources(args, run_execution)
+        if args.bid_wei is None:
+            try:
+                resources["max_price_per_cu_hour_wei"] = quoted_bid(runner, resources, securelock, trustedzone, out)
+            except RuntimeError as e:
+                print(f"ecld-run: {e}. Nothing was sent.", file=sys.stderr)
+                return 1
+        print(f"resources : {resources}", file=out)
+        print("submitting the request... (it is added on chain and costs gas)", file=out)
 
         runner.run(resources, securelock, SECURELOCK_PROTOCOL_VERSION, code, args.node,
                    trustedzone_enclave=trustedzone, input_data=input_data)
 
-        state = _print_progress(runner, args.timeout)
+        state = _print_progress(runner, args.timeout, out)
     except KeyboardInterrupt:
         print("\necld-run: interrupted; the order may still be processing on-chain.",
               file=sys.stderr)
@@ -614,20 +564,18 @@ def main(argv=None):
 
     status = state.get("status")
     result = runner.get_result()
+    if args.json:
+        print(json.dumps(result, indent=2, default=str))
     if isinstance(result, dict):
         # The order this result came from, so the run can be followed on
         # chain: the CAS validators' verdict is keyed by order id. A run that
         # ends in ERROR with a result is a task the enclave reported with a
         # non-zero task code; the result's value is its error report.
-        result["order_id"] = runner.order_id
-        result["do_request_id"] = runner.do_request_id
-        if args.json:
-            print(json.dumps(result, indent=2, default=str))
-        else:
+        print(f"order     : {runner.order_id} (DO request {runner.do_request_id})", file=out)
+        if not args.json:
             task_code = result.get("result_task_code_int")
             if task_code not in (None, 0):
                 print(f"task code : {task_code} ({result.get('result_task_code')})")
-            print(f"order     : {runner.order_id} (DO request {runner.do_request_id})")
             print("result    :")
             print(result.get("value"))
         if status == "SUCCESS":

@@ -62,7 +62,7 @@ What it checks:
 5. The ESR identity wallet derivation and address capture.
 6. The publish summary of the relay model: the identity address, no funding.
 7. The `EXEC_*` export `ecld-publish` writes to `src/.env`, through
-   `write_env` directly: the ten variables of `execution.ENV_KEYS` in order,
+   `write_env` directly: the eleven variables of `execution.ENV_KEYS` in order,
    reading back as the block they came from.
 
 Requirements: **bash + python3 + the SDK's dependencies**. No docker daemon,
@@ -361,19 +361,26 @@ row and ending at a mainnet's word.
 
 `test_execution.py` runs `commands/execution.py` against the
 `execution-spec.json` copy: the defaults and the schema rows, the three
-normalization cases, the ten validation cases with their exact messages, the
-`EXEC_*` parsing (`from_env`) and export (`to_env`), the refusal of an
-`EXEC_*` or `ECLD_EXEC_*` variable outside `ENV_KEYS` (`check_env`), and the
-relays-per-hour default. `test_init_execution.py` drives `ecld-init` as
-`unattended_acceptance.sh` does and asserts the complete `EXECUTION` block it
-writes, the `ECLD_EXEC_*` parsing and the message on a bad value, an unknown
-stored key or an unknown `ECLD_EXEC_*` variable;
-`test_run_task.py` covers `ecld-run`'s fractional `--task-price`, the
+normalization cases, the eleven validation cases with their exact messages,
+the seven relays cases (`relays_per_hour`), the `EXEC_*` parsing
+(`from_env`) and export (`to_env`), and the refusal of an `EXEC_*` or
+`ECLD_EXEC_*` variable outside `ENV_KEYS` (`check_env`).
+`test_init_execution.py` drives `ecld-init` as `unattended_acceptance.sh`
+does and asserts the complete `EXECUTION` block it writes, the
+`ECLD_EXEC_*` parsing, the relays it prints and the message on a bad value,
+an unknown stored key or an unknown `ECLD_EXEC_*` variable;
+`test_run_task.py` covers `ecld-run`'s resources (the flat four, the nested
+`execution`, each setting flag under the runner's name), the PoX's bounds
+held to `EthernityState20.sol` and `runner-terms.json`, the bid of the
+runner's `quote_task` without `--bid-wei`, `--json` and `--timeout`, the
 execution flags over the `EXEC_*` variables over the `.config.json` block,
-the usage error of an unknown option or `EXEC_*` variable, and the nested
-`execution` the runner receives beside the flat `duration`.
+and the usage error of an unknown option or `EXEC_*` variable;
+`test_run_ipfs.py` the IPFS API a request needs; `test_template_task.py` the
+template's task, which sends the same way.
 `test_publish_execution.py` covers the publish's gate on the stored block
-and `write_env` leaving exactly the `ENV_KEYS` variables in `src/.env`.
+and `write_env` leaving exactly the `ENV_KEYS` variables in `src/.env`;
+`test_publish_saved_state.py` the publish's notice, with saved state on, that
+a new version starts with empty saved state.
 
 ## The fee per gas and its ceiling
 

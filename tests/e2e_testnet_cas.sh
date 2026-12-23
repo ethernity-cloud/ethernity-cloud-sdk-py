@@ -34,17 +34,19 @@
 #   E2E_NODE              node operator address to pin the order to; unset lets
 #                         any node on the network take it, including one whose
 #                         platform the CAS refuses
-#   E2E_TASK_PRICE        tETNY offered per task, default 3
+#   E2E_IPFS              the Kubo RPC API the request's files go to (required)
+#   E2E_BID_WEI           the bid per CU-hour in wei; unset, the runner's quote
+#                         and headroomPercent of it
 #   E2E_VERDICT_TIMEOUT   seconds to wait for the CAS verdict, default 1200
 #   VALIDATOR_REGISTRY    default 0xc346BfFC83f318FbbC34987cEF85716a3f7dCcB0
 #   ECLD_CAS_ADDR         optional; names the CAS instead of resolving one
 set -euo pipefail
 
 [ -n "${ECLD_PRIVATE_KEY:-}" ] || { echo "FAIL: ECLD_PRIVATE_KEY is required"; exit 1; }
+[ -n "${E2E_IPFS:-}" ] || { echo "FAIL: E2E_IPFS is required"; exit 1; }
 
 PROJECT="${E2E_PROJECT:-cas-e2e}"
 WORK="${E2E_WORKDIR:-$PWD/cas-e2e-work}"
-TASK_PRICE="${E2E_TASK_PRICE:-3}"
 VERDICT_TIMEOUT="${E2E_VERDICT_TIMEOUT:-1200}"
 VALIDATOR_REGISTRY="${VALIDATOR_REGISTRY:-0xc346BfFC83f318FbbC34987cEF85716a3f7dCcB0}"
 RPC="${ETNY_WEB3_PROVIDER:-https://bloxberg.ethernity.cloud}"
@@ -89,14 +91,16 @@ print("securelock", c["SECURELOCK_SESSION"], "image", c["IPFS_HASH"], "mrenclave
 PY
 
 step "4. run one task on the network${E2E_NODE:+ (node $E2E_NODE)}"
-ecld-run --json --task-price "$TASK_PRICE" ${E2E_NODE:+--node "$E2E_NODE"} 'hello("CAS")' > run.json < /dev/null
-ORDER_ID="$("$PY" -c 'import json; r=json.load(open("run.json")); print(r["order_id"])')"
+ecld-run --json --ipfs "$E2E_IPFS" ${E2E_BID_WEI:+--bid-wei "$E2E_BID_WEI"} ${E2E_NODE:+--node "$E2E_NODE"} \
+  'hello("CAS")' > run.json 2> run.err < /dev/null
+ORDER_ID="$(sed -n 's/^order     : \([0-9]*\) .*/\1/p' run.err)"
+[ -n "$ORDER_ID" ] || { cat run.err; fail "ecld-run named no order"; }
 "$PY" - <<'PY'
 import json
 r = json.load(open("run.json"))
-assert r.get("task_code_int") in (None, 0), r
+assert r.get("result_task_code_int") in (None, 0), r
 assert "Hello CAS" in str(r.get("value", "")), r
-print("order", r["order_id"], "result", r.get("value"))
+print("result", r.get("value"))
 PY
 
 step "5. the CAS validators' verdict for order $ORDER_ID"

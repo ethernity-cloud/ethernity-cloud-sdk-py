@@ -1,10 +1,10 @@
 """commands/execution.py against pox-smart-contract-litvm
 spec/execution-spec.json at SOURCE_COMMIT (tests/litvm_checkout.py): the
-defaults and the schema rows, the three normalization cases, the ten
-validation cases with their exact messages, the EXEC_* parsing and export,
-the refusal of an EXEC_* or ECLD_EXEC_* variable outside ENV_KEYS and of a
-stored maxCu key, and the relays-per-hour default. The tests that read the
-file skip where no checkout holds the commit."""
+defaults and the schema rows, the three normalization cases, the eleven
+validation cases with their exact messages, the seven relays cases, the
+EXEC_* parsing and export, the refusal of an EXEC_* or ECLD_EXEC_* variable
+outside ENV_KEYS and of a stored maxCu key. The tests that read the file
+skip where no checkout holds the commit."""
 import pytest
 
 from ethernity_cloud_sdk_py.commands import execution
@@ -69,7 +69,7 @@ def test_a_partial_object_takes_the_defaults_for_its_missing_keys():
     out = execution.validate({"mode": "session", "session": {"expectedInputs": 5}})
     assert out["mode"] == "session"
     assert out["session"] == {"expectedInputs": 5, "keepOpen": False, "renew": False, "maxRenewals": 0}
-    assert out["esr"] == {"expectedCommits": 0}
+    assert out["esr"] == {"expectedCommits": 0, "expectedNewKeys": 0}
 
 
 def test_none_is_not_a_value():
@@ -107,9 +107,31 @@ def test_renew_with_renewals_is_accepted_and_renew_alone_is_refused():
 
 def test_checks_run_in_schema_order():
     with pytest.raises(ExecutionError, match=r"execution\.durationHours"):
-        execution.validate({"esr": {"expectedCommits": 101}, "durationHours": 0})
+        execution.validate({"esr": {"expectedCommits": 257}, "durationHours": 0})
     with pytest.raises(ExecutionError, match=r"execution\.session\.maxRenewals must be >= 1"):
-        execution.validate({"esr": {"expectedCommits": 101}, "session": {"renew": True}})
+        execution.validate({"esr": {"expectedCommits": 257}, "session": {"renew": True}})
+    with pytest.raises(ExecutionError, match=r"execution\.esr\.expectedCommits must be an integer between 0 and 256"):
+        execution.validate({"esr": {"expectedCommits": 257, "expectedNewKeys": 300}})
+
+
+NEW_KEYS = "execution.esr.expectedNewKeys must be an integer between 0 and execution.esr.expectedCommits"
+
+
+@pytest.mark.parametrize("esr", [
+    {"expectedNewKeys": 1}, {"expectedCommits": 2, "expectedNewKeys": 3}, {"expectedCommits": 256, "expectedNewKeys": 257},
+    {"expectedCommits": 4, "expectedNewKeys": -1}, {"expectedCommits": 4, "expectedNewKeys": 1.5},
+    {"expectedCommits": 4, "expectedNewKeys": True}, {"expectedCommits": 4, "expectedNewKeys": "2"},
+])
+def test_expected_new_keys_outside_zero_to_the_commits_is_refused_with_one_text(esr):
+    with pytest.raises(ExecutionError) as raised:
+        execution.validate({"esr": esr})
+    assert str(raised.value) == NEW_KEYS
+
+
+@pytest.mark.parametrize("commits,new_keys", [(0, 0), (3, 0), (3, 3), (256, 256), (256, 1)])
+def test_expected_new_keys_from_zero_to_the_commits_is_taken(commits, new_keys):
+    out = execution.validate({"esr": {"expectedCommits": commits, "expectedNewKeys": new_keys}})
+    assert out["esr"] == {"expectedCommits": commits, "expectedNewKeys": new_keys}
 
 
 def test_the_shape_is_checked_before_the_values_as_the_js_sdk_checks_it():
@@ -162,11 +184,12 @@ def test_an_ecld_exec_variable_outside_env_keys_is_refused_naming_it():
 
 
 @needs_spec
-def test_env_keys_are_the_ten_exec_variables_in_schema_order():
+def test_env_keys_are_the_eleven_exec_variables_in_schema_order():
     assert [env for env, _ in execution.ENV_KEYS] == [
         "EXEC_MODE", "EXEC_DURATION_HOURS", "EXEC_PARALLELISM", "EXEC_MAX_GFLOPS",
         "EXEC_HEADROOM_PERCENT", "EXEC_SESSION_EXPECTED_INPUTS", "EXEC_SESSION_KEEP_OPEN",
-        "EXEC_SESSION_RENEW", "EXEC_SESSION_MAX_RENEWALS", "EXEC_ESR_EXPECTED_COMMITS"]
+        "EXEC_SESSION_RENEW", "EXEC_SESSION_MAX_RENEWALS", "EXEC_ESR_EXPECTED_COMMITS",
+        "EXEC_ESR_EXPECTED_NEW_KEYS"]
     assert [key for _, key in execution.ENV_KEYS] == [row["key"] for row in SPEC["schema"]]
     assert execution.ENV_PREFIX == "EXEC_"
     assert all(env.startswith(execution.ENV_PREFIX) for env, _ in execution.ENV_KEYS)
@@ -178,11 +201,11 @@ def test_from_env_parses_strings_into_numbers_and_booleans_before_validation():
         "EXEC_MAX_GFLOPS": "150", "EXEC_HEADROOM_PERCENT": "10",
         "EXEC_SESSION_EXPECTED_INPUTS": "5", "EXEC_SESSION_KEEP_OPEN": "true",
         "EXEC_SESSION_RENEW": "1", "EXEC_SESSION_MAX_RENEWALS": "2",
-        "EXEC_ESR_EXPECTED_COMMITS": "4", "OTHER": "ignored"})
+        "EXEC_ESR_EXPECTED_COMMITS": "4", "EXEC_ESR_EXPECTED_NEW_KEYS": "3", "OTHER": "ignored"})
     assert parsed == {
         "mode": "session", "durationHours": 3, "parallelism": 2, "maxGflops": 150, "headroomPercent": 10,
         "session": {"expectedInputs": 5, "keepOpen": True, "renew": True, "maxRenewals": 2},
-        "esr": {"expectedCommits": 4}}
+        "esr": {"expectedCommits": 4, "expectedNewKeys": 3}}
     assert execution.validate(parsed) == parsed
 
 
@@ -232,7 +255,8 @@ def test_to_env_writes_every_variable_as_a_string_and_round_trips():
     assert env == {
         "EXEC_MODE": "task", "EXEC_DURATION_HOURS": "1", "EXEC_PARALLELISM": "1", "EXEC_MAX_GFLOPS": "0",
         "EXEC_HEADROOM_PERCENT": "25", "EXEC_SESSION_EXPECTED_INPUTS": "1", "EXEC_SESSION_KEEP_OPEN": "false",
-        "EXEC_SESSION_RENEW": "false", "EXEC_SESSION_MAX_RENEWALS": "0", "EXEC_ESR_EXPECTED_COMMITS": "0"}
+        "EXEC_SESSION_RENEW": "false", "EXEC_SESSION_MAX_RENEWALS": "0", "EXEC_ESR_EXPECTED_COMMITS": "0",
+        "EXEC_ESR_EXPECTED_NEW_KEYS": "0"}
     full = execution.validate({"mode": "session", "session": {"expectedInputs": 7, "keepOpen": True}})
     assert execution.validate(execution.from_env(execution.to_env(full))) == full
 
@@ -248,7 +272,7 @@ def test_parse_block_parses_the_config_blocks_strings_and_keeps_unknown_keys():
 def test_complete_fills_the_defaults_and_keeps_what_was_stored():
     out = execution.complete({"durationHours": 3, "session": {"expectedInputs": 2}, "extra": 1})
     assert out["durationHours"] == 3 and out["session"]["expectedInputs"] == 2
-    assert out["session"]["keepOpen"] is False and out["esr"] == {"expectedCommits": 0}
+    assert out["session"]["keepOpen"] is False and out["esr"] == {"expectedCommits": 0, "expectedNewKeys": 0}
     assert out["extra"] == 1
     assert execution.complete({}) == execution.DEFAULTS
 
@@ -272,10 +296,23 @@ def test_normalize_treats_a_non_object_resources_as_empty_and_an_execution_set_t
         execution.normalize({"execution": "x"})
 
 
-def test_relays_per_hour_is_the_rows_plus_ten_with_esr():
-    assert execution.ESR_RELAYS_PER_HOUR == 10
-    assert execution.relays_per_hour(execution.DEFAULTS, False) == 2
-    assert execution.relays_per_hour(execution.DEFAULTS, True) == 12
-    session = {"mode": "session", "session": {"expectedInputs": 5}}
-    assert execution.relays_per_hour(session, False) == 6
-    assert execution.relays_per_hour(session, True) == 16
+@needs_spec
+@pytest.mark.parametrize("case", spec_cases("relays", "cases"), ids=case_id)
+def test_relays_per_hour_is_the_files_rule(case):
+    given = {"mode": case["mode"], "durationHours": case["durationHours"],
+             "session": {"expectedInputs": case["expectedInputs"]},
+             "esr": {"expectedCommits": case["expectedCommits"]}}
+    assert execution.relays_per_hour(given) == case["relaysPerHour"]
+
+
+@needs_spec
+def test_the_file_s_cases_are_replayed_whole_and_a_save_row_carries_sixteen_records():
+    assert (len(SPEC["validationCases"]), len(SPEC["normalization"]["cases"]), len(SPEC["relays"]["cases"])) == (11, 3, 7)
+    assert "floor(esr.expectedCommits / %d)" % execution.RECORDS_PER_ROW in SPEC["relays"]["rule"]
+
+
+def test_relays_per_hour_of_the_defaults_is_none_and_an_object_outside_the_schema_is_refused():
+    assert execution.relays_per_hour(None) == 0
+    assert execution.relays_per_hour({"esr": {"expectedCommits": 4, "expectedNewKeys": 4}}) == 4
+    with pytest.raises(ExecutionError, match=r"execution\.durationHours"):
+        execution.relays_per_hour({"durationHours": 0})

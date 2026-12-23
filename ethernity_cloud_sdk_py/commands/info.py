@@ -292,7 +292,7 @@ def section_execution(cfg):
     return {
         "execution": block,
         "esr_enabled": esr_enabled,
-        "relays_per_hour": execution.relays_per_hour(block, esr_enabled),
+        "relays_per_hour": execution.relays_per_hour(block),
     }
 
 
@@ -442,11 +442,13 @@ def _print_execution(x):
     print("  session:      expected inputs %s   keep open %s   renew %s   max renewals %s%s"
           % (s["expectedInputs"], "yes" if s["keepOpen"] else "no", "yes" if s["renew"] else "no",
              s["maxRenewals"], "" if b["mode"] == "session" else "   (applied in mode session)"))
-    print("  esr:          expected commits %s   (ESR %s)"
-          % (b["esr"]["expectedCommits"], "enabled" if x["esr_enabled"] else "disabled"))
-    print("  relays/hour:  %s   (1 + expected inputs rows%s)"
+    print("  esr:          expected commits %s   expected new keys %s   (ESR %s)"
+          % (b["esr"]["expectedCommits"], b["esr"]["expectedNewKeys"],
+             "enabled" if x["esr_enabled"] else "disabled"))
+    print("  relays/hour:  %s   (%s)"
           % (x["relays_per_hour"],
-             ", + %d commits with ESR" % execution.ESR_RELAYS_PER_HOUR if x["esr_enabled"] else ""))
+             "ceil((expected inputs + 1 + floor(expected commits / 16)) / hours)" if b["mode"] == "session"
+             else "0 without a commit, else ceil(expected commits / hours), at least 1"))
 
 
 # ---- argument parsing -------------------------------------------------------
