@@ -348,10 +348,14 @@ def test_enclave_root_sh_assembles_the_enclave_s_files_in_a_new_root_and_lists_i
 def test_the_root_holds_no_pyinstaller_pip_or_static_interpreter_archive_and_no_package_of_the_base():
     (freeze,) = [s for s in _stages(_read(DOCKERFILE)) if re.match(r"FROM python:3\.14-alpine\S* AS pyfreeze\n", s)]
     pip_lines = re.findall(r"^RUN pip install (?:[^\n]*\\\n)*[^\n]*$", freeze, re.M)
-    assert len(pip_lines) == 1, "the securelock's packages; the dApp's requirements follow them"
+    assert pip_lines == [
+        "RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r /freeze/requirements.txt",
+        "RUN pip install --no-cache-dir --no-deps --only-binary :all: -r /freeze/requirements-versions.txt",
+    ], "the securelock's packages; the dApp's requirements follow them"
     assert REQUIREMENTS in _steps(freeze)
-    packages = [word.strip('"') for word in pip_lines[0].split("pip install", 1)[1].replace("\\", " ").split()
-                if not word.startswith("-")]
+    packages = [line.split("==")[0] for listing in ("requirements.txt", "requirements-versions.txt")
+                for line in _read(SECURELOCK / listing).split("\n") if "==" in line]
+    assert len(packages) == 45
     assert not [p for p in packages if re.match(r"(pyinstaller|setuptools|wheel|pip)\b", p, re.I)], packages
     for script in (PYFREEZE, ENCLAVE_ROOT_SH, BINARY_FS_BUILD):
         assert "pyinstaller" not in "\n".join(_commands(_read(script))).lower(), script.name

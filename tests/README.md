@@ -292,6 +292,13 @@ launcher refuses, in its own words. `test_build_image.py` holds the enclave's
 root of a hello-world project name by name, the signing key's stage, one
 vector of each enclave in the image, the session and both composes, and the
 session body written with LF alone and registered as written.
+`test_build_pins.py` holds the build's inputs: every image the Dockerfile
+takes that the build does not make named by digest, the SCONE Python base
+in `BASE_IMAGE_TAG`, the registry the agent's digest, `requirements.txt`
+one hash a package and `requirements-versions.txt` web3 at this
+interpreter's version; the digests and the hashed lines are held to
+etny-pynithy's and the registry to mvp-pox-node's where a checkout of either
+stands beside this repository, and skip without one.
 
 ## The build's image at the publish
 

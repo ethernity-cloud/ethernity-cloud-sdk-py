@@ -1,0 +1,9 @@
+# The securelock's Python packages that requirements.txt does not hold, by
+# version alone: web3 at the version the securelock's chain calls are built
+# and tested on (chain_rpc.py's provider), and what it needs beside the
+# packages of requirements.txt, websockets below 14 and types-requests. The
+# SHA-256 of their files stands in none of etny-pynithy's lists. Dockerfile.tpl
+# installs them with --no-deps and wheels alone, after requirements.txt.
+web3==7.6.0
+websockets==13.1
+types-requests==2.33.0.20261030

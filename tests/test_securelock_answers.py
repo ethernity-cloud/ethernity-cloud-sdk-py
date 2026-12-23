@@ -819,9 +819,8 @@ def test_an_https_url_is_dialled_with_certifi_s_roots(mods, monkeypatch, tls_ser
 
 
 def test_the_freeze_stage_installs_certifi_whose_roots_bounded_http_dials_with():
-    dockerfile = (SRC.parent / "Dockerfile.tpl").read_text(encoding="utf-8")
-    packages = re.search(r"^RUN pip install (?:[^\n]*\\\n)*[^\n]*$", dockerfile, re.M).group(0)
-    assert "certifi" in packages.replace("\\", " ").split()
+    listing = (SRC.parent / "requirements.txt").read_text(encoding="utf-8")
+    assert [word for word in listing.split() if word.startswith("certifi==")] == ["certifi==2026.11.20"]
 
 
 # ------------------------------------------------------------------ the store's client

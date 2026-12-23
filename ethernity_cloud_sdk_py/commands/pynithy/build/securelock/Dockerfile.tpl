@@ -10,11 +10,18 @@
 # start whose file system holds another entry (fixed-start/fixed_start.c).
 # The build's own files, the template securelock.py is rendered from and the
 # build scripts, stand in /etny-securelock-build, outside it.
+#
+# The SCONE cross compiler and python:3.14-alpine are named by digest, as
+# etny-pynithy's v3/build/trustedzone/Dockerfile.tmpl names them: the freeze
+# stage's file system gives the shared libraries the enclave's root takes
+# (fixed-start/elf_needed.sh), and the binfs stage makes the measured
+# extension. The SCONE Python base, etny-securelock-base's, is named by
+# digest in commands/enums.py BASE_IMAGE_TAG.
 
 ########################################################################
 # Stage 1 - SGX report helper (crosscompiler build tool)
 ########################################################################
-FROM registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/crosscompilers:alpine-scone6.0.7 AS build-sgx-module
+FROM registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/crosscompilers:alpine-scone6.0.7@sha256:49e8663ce951fe76e4b3d5e1264fd15a85bc80c23e3a9624b03a1525c0ac06b0 AS build-sgx-module
 # The SDK ships the SGX key-gen module ONLY as a PREBUILT .so
 # (get_sgx_report.so) -- never the .c source. The source of truth for
 # get_sgx_report.c lives in the etny-pynithy / etny-nodenithy repos; the .so is
@@ -35,18 +42,22 @@ COPY src/get_sgx_report.so /etny-securelock/get_sgx_report.so
 # python version + musl as the SCONE runtime python, so the installed
 # packages are compatible.
 ########################################################################
-FROM python:3.14-alpine AS pyfreeze
+FROM python:3.14-alpine@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67 AS pyfreeze
+# The build tools a package of the dApp's requirements may be built with;
+# the securelock's own packages are installed from wheels.
 RUN apk add --no-cache bash gcc g++ musl-dev libffi-dev openssl-dev rust cargo make libsodium-dev zlib-dev binutils
 ENV SODIUM_INSTALL=system
 WORKDIR /etny-securelock
 
-# Core securelock runtime deps (built here, off-SCONE, where pip and native
-# builds work normally). cryptography is pinned as the Python trustedzone
-# pins it (etny-pynithy v3/build/trustedzone/Dockerfile.tmpl): suite 2's
-# ML-KEM-1024 (suite2_kem.py) is in cryptography from 47.0.0. certifi holds
-# the roots bounded_http.py dials an https URL with.
-RUN pip install --no-cache-dir \
-      "web3>=6" cryptography==50.0.2 minio certifi
+# The securelock's packages, each at the version requirements.txt and
+# requirements-versions.txt name, from wheels alone: those of requirements.txt
+# from the file whose SHA-256 it names (--require-hashes), as the Python
+# trustedzone installs its own (etny-pynithy v3/build/trustedzone). Among them
+# cryptography 50.0.2, whose ML-KEM-1024 suite 2 takes (suite2_kem.py), and
+# certifi, whose roots bounded_http.py dials an https URL with.
+COPY ./requirements.txt ./requirements-versions.txt /freeze/
+RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r /freeze/requirements.txt
+RUN pip install --no-cache-dir --no-deps --only-binary :all: -r /freeze/requirements-versions.txt
 
 # The enclave's files, the dApp's serverless package among them, and the
 # build's own beside them.
@@ -94,7 +105,7 @@ RUN bash /etny-securelock-build/enclave-root.sh
 # Makes the measured binary-fs of the enclave's root, whole, writes the root's
 # digest, then cross-compiles the binary-fs to libbinary-fs.so.
 ########################################################################
-FROM registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/crosscompilers:alpine-scone6.0.7 AS binfs
+FROM registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/crosscompilers:alpine-scone6.0.7@sha256:49e8663ce951fe76e4b3d5e1264fd15a85bc80c23e3a9624b03a1525c0ac06b0 AS binfs
 COPY --from=pyfreeze /enclave-root /enclave-root
 COPY --from=pyfreeze /fixed_start_elf.txt /binary-fs-dir/fixed_start_elf.txt
 COPY ./scripts/binary-fs-build.sh /etny-securelock-build/binary-fs-build.sh

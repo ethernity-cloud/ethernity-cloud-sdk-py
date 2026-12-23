@@ -325,6 +325,10 @@ def copy_from_module_to_build_dir(build_dir):
     dest_file = build_dir / "securelock" / "Dockerfile.tpl"
     shutil.copy(src_file, dest_file)
 
+    # The securelock's packages the freeze stage installs (Dockerfile.tpl).
+    for listing in ("requirements.txt", "requirements-versions.txt"):
+        shutil.copy(module_dir / "build" / "securelock" / listing, build_dir / "securelock" / listing)
+
     # binary-fs-build.sh makes the binary-fs in the binfs stage; pyfreeze.sh
     # renders securelock.py and compiles site-packages' bytecode, and
     # enclave-root.sh assembles the enclave's root, both in the pyfreeze

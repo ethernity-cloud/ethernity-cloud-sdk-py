@@ -137,6 +137,13 @@ release's.
   signed interpreter alone leaves the stage that holds the key. The build
   records the digest of each of the three images it pushes into the tree,
   the securelock, the trustedzone and, but on an `-unsafe` network, the LAS.
+  The build's inputs are pinned as the Python trustedzone's are: the SCONE
+  cross compiler, `python:3.14-alpine` and the SCONE Python base by digest,
+  the build's registry as `registry:2` by the digest a node agent runs, and
+  the securelock's packages from wheels, those of `requirements.txt` by the
+  SHA-256 of their files (`--require-hashes`) and `web3` 7.6.0 with
+  `websockets` and `types-requests` by version (`requirements-versions.txt`);
+  your `requirements.txt` is installed after them.
 
 - **Publish**: To publish the project, run:
   ```sh

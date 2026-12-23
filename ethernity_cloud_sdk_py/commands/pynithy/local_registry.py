@@ -22,7 +22,9 @@ import requests
 
 from ethernity_cloud_sdk_py.commands.pynithy.local_kubo import free_port
 
-REGISTRY_IMAGE = "registry:2"
+# registry:2 for linux/amd64 by its digest, the image a node agent serves an
+# order's tree with (mvp-pox-node node/etny-node.py REGISTRY_IMAGE).
+REGISTRY_IMAGE = "registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
 READY_SECONDS = 30
 # The repositories ecld-build pushes (etny-las on every network but an -unsafe
 # one), as the tree and the composes name them.

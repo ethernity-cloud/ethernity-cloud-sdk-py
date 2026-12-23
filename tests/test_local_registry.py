@@ -67,7 +67,7 @@ def test_start_serves_the_tree_read_only_on_a_loopback_port_free_on_the_host(mon
     assert docker.commands == [
         ["docker", "rm", "-f", "-v", "ecld-registry-accept-m3"],
         ["docker", "run", "-d", "--name", "ecld-registry-accept-m3", "-p", f"127.0.0.1:{PORT}:5000",
-         "-v", f"{registry.tree}:/var/lib/registry:ro", "registry:2"],
+         "-v", f"{registry.tree}:/var/lib/registry:ro", local_registry.REGISTRY_IMAGE],
     ]
 
 
@@ -96,7 +96,8 @@ def test_a_directory_that_is_no_build_tree_is_refused_before_docker_runs(monkeyp
 def test_a_run_docker_refuses_leaves_no_container(monkeypatch, tmp_path):
     docker = _Docker(run_returncode=125)
     registry = _registry(monkeypatch, tmp_path, docker)
-    with pytest.raises(Exception, match="docker could not start registry:2: port is already allocated"):
+    with pytest.raises(Exception, match=f"docker could not start {local_registry.REGISTRY_IMAGE}: port is already "
+                                        "allocated"):
         registry.start()
     assert [c[:2] for c in docker.commands] == [["docker", "rm"], ["docker", "run"], ["docker", "rm"]]
     assert docker.commands[-1] == ["docker", "rm", "-f", "-v", "ecld-registry-accept-m3"]

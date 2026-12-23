@@ -19,7 +19,11 @@ class dAppTypes(Enum):
 # The SDK registry the base images and the trustedzones are pulled from.
 SDK_REGISTRY = "registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry"
 BASE_IMAGES = f"{SDK_REGISTRY}/sconecuratedimages/apps"
-BASE_IMAGE_TAG = "python-3.14.6-alpine3.24-scone6.0.7"
+# The SCONE Python base of the securelock, by its tag and its digest, as
+# etny-pynithy's v3/build/trustedzone/Dockerfile.tmpl names it: the
+# interpreter and the standard library of the enclave's root are its.
+BASE_IMAGE_TAG = ("python-3.14.6-alpine3.24-scone6.0.7"
+                  "@sha256:55b63a0ad36d77b30aec17a96db0a7dc44b0667c6e132f6b2b8e869c2adddf89")
 # What a project of a network this release holds no row of runs with: the
 # 1.x package, which serves the networks whose PoX is not 2.0.
 ONE_X_PACKAGE = 'pip install "ethernity-cloud-sdk-py<2"'
