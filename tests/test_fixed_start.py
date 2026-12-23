@@ -350,12 +350,19 @@ def test_the_root_holds_no_pyinstaller_pip_or_static_interpreter_archive_and_no_
     pip_lines = re.findall(r"^RUN pip install (?:[^\n]*\\\n)*[^\n]*$", freeze, re.M)
     assert pip_lines == [
         "RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r /freeze/requirements.txt",
-        "RUN pip install --no-cache-dir --no-deps --only-binary :all: -r /freeze/requirements-versions.txt",
     ], "the securelock's packages; the dApp's requirements follow them"
     assert REQUIREMENTS in _steps(freeze)
-    packages = [line.split("==")[0] for listing in ("requirements.txt", "requirements-versions.txt")
-                for line in _read(SECURELOCK / listing).split("\n") if "==" in line]
-    assert len(packages) == 45
+    assert [step for step in _steps(freeze) if "/freeze/" in step] == [
+        "COPY ./requirements.txt /freeze/",
+        "RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r /freeze/requirements.txt",
+    ]
+    listing = [line.strip() for line in _read(SECURELOCK / "requirements.txt").split("\n")]
+    requirements = [line for line in listing if line and not line.startswith(("#", "--hash="))]
+    packages = [line.split("==")[0] for line in requirements]
+    assert len(packages) == 45 == len(set(packages))
+    # Every package's line names its version and is followed by its hash.
+    assert all(re.fullmatch(r"[a-z0-9-]+==\S+ \\", line) for line in requirements), requirements
+    assert all(re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", listing[listing.index(line) + 1]) for line in requirements)
     assert not [p for p in packages if re.match(r"(pyinstaller|setuptools|wheel|pip)\b", p, re.I)], packages
     for script in (PYFREEZE, ENCLAVE_ROOT_SH, BINARY_FS_BUILD):
         assert "pyinstaller" not in "\n".join(_commands(_read(script))).lower(), script.name

@@ -1,9 +1,9 @@
-"""ecld-build pushes the LAS into the image tree ecld-publish uploads on every
-network but an -unsafe one (build.push_las_image), to the build's own
-registry, and records the digest of the manifest it pushed as
-LAS_IMAGE_DIGEST: an -unsafe network's compose runs no LAS, so its tree
-carries none and the record is empty. No docker: the docker stand-in
-(tests/docker_stand_in.py) answers."""
+"""ecld-build pulls the LAS by its tag and digest and pushes it into the image
+tree ecld-publish uploads on every network but an -unsafe one
+(build.push_las_image), to the build's own registry, and records the digest
+of the manifest it pushed as LAS_IMAGE_DIGEST: an -unsafe network's compose
+runs no LAS, so its tree carries none and the record is empty. No docker:
+the docker stand-in (tests/docker_stand_in.py) answers."""
 import pytest
 
 from ethernity_cloud_sdk_py.commands.config import Config
@@ -12,7 +12,8 @@ from ethernity_cloud_sdk_py.commands.pynithy import build
 from ethernity_cloud_sdk_py.commands.pynithy.local_registry import LocalRegistry
 from tests.docker_stand_in import DockerStandIn
 
-LAS = "registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/las:scone6.0.7"
+LAS = ("registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/las:scone6.0.7"
+       "@sha256:ef62f107aa9b8c72444b334e5f654b5c6728aa76f5a48bb2da63aa90d99f10c8")
 UNSAFE = [member for member in BlockchainNetworks if member.is_unsafe]
 OTHERS = [member for member in BlockchainNetworks if not member.is_unsafe]
 

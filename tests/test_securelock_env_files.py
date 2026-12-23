@@ -200,8 +200,7 @@ def test_no_securelock_source_imports_dotenv():
 def test_the_securelock_image_installs_no_python_dotenv():
     lines = {path.name: _pip_lines(path.read_text(encoding="utf-8")) for path in DOCKERFILES}
     assert lines["Dockerfile.tpl"], "the freeze stage installs the securelock's packages"
-    for listing in ("requirements.txt", "requirements-versions.txt"):
-        lines[listing] = (SECURELOCK / listing).read_text(encoding="utf-8").splitlines()
+    lines["requirements.txt"] = (SECURELOCK / "requirements.txt").read_text(encoding="utf-8").splitlines()
     for name, pip in lines.items():
         for line in pip:
             assert not re.search(r"python[-_.]?dotenv\b", line, re.I), f"{name}: {line}"

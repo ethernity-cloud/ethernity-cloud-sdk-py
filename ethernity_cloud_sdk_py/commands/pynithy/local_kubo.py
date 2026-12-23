@@ -28,7 +28,9 @@ import time
 import requests
 from urllib.parse import urlparse
 
-KUBO_IMAGE = os.environ.get("ECLD_KUBO_IMAGE", "ipfs/kubo:release")
+# The Kubo image the publish runs: ECLD_KUBO_IMAGE, else ipfs/kubo by digest.
+KUBO_IMAGE = os.environ.get("ECLD_KUBO_IMAGE",
+                            "ipfs/kubo@sha256:31b965f24ee47e3cb3832a5e3973f5102dd643932a9621a8c2fd7dbe5a0a799b")
 # The bootnode's IPFS node (ipfs.ethernity.cloud), as the node agents peer with it.
 BOOTNODE_MULTIADDR = "/dns4/ipfs.ethernity.cloud/tcp/4001/p2p/QmRBc1eBt4hpJQUqHqn6eA8ixQPD3LFcUDsn6coKBQtia5"
 SWARM_PORT = int(os.environ.get("ECLD_KUBO_SWARM_PORT", "4001"))

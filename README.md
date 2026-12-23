@@ -137,13 +137,24 @@ release's.
   signed interpreter alone leaves the stage that holds the key. The build
   records the digest of each of the three images it pushes into the tree,
   the securelock, the trustedzone and, but on an `-unsafe` network, the LAS.
-  The build's inputs are pinned as the Python trustedzone's are: the SCONE
-  cross compiler, `python:3.14-alpine` and the SCONE Python base by digest,
-  the build's registry as `registry:2` by the digest a node agent runs, and
-  the securelock's packages from wheels, those of `requirements.txt` by the
-  SHA-256 of their files (`--require-hashes`) and `web3` 7.6.0 with
-  `websockets` and `types-requests` by version (`requirements-versions.txt`);
-  your `requirements.txt` is installed after them.
+  What the build pins: the SCONE cross compiler, `python:3.14-alpine` and
+  the SCONE Python base by digest; the build's registry as `registry:2` by
+  the digest a node agent runs; the LAS by its tag and digest
+  (`build.LAS_IMAGE`), and the publish's Kubo by digest
+  (`local_kubo.KUBO_IMAGE`); the securelock's 45 packages from wheels, each
+  by the SHA-256 of its file (`build/securelock/requirements.txt`, installed
+  with `--require-hashes`), and your `requirements.txt` after them. The
+  trustedzone is pulled by its network's tag, which the network's pipeline
+  moves at each registration; the build records the digest the pulled image
+  has in the tree (`TRUSTEDZONE_IMAGE_DIGEST`), and the publish holds the
+  tree to it, as to the LAS's. The packages `apk`
+  installs in the images are not pinned by version: Alpine's repositories
+  keep one version of a package for a release, so a line naming a version
+  fails every build after that package's next update, and `apk` verifies
+  each package against the release's keys, which the base images, named by
+  digest, hold. The build's log lists the shared libraries the enclave's
+  root takes from the freeze stage, with what every ELF file of the root
+  needs.
 
 - **Publish**: To publish the project, run:
   ```sh
@@ -357,8 +368,9 @@ release's.
   node runs without a published swarm port and is reached over the connection
   it opens to the bootnode, as a node behind NAT is. `ECLD_IPFS_PEERS`
   (comma-separated multiaddrs, default the bootnode) are the peers it keeps
-  connected to, and `ECLD_KUBO_IMAGE` (default `ipfs/kubo:release`) the
-  docker image it runs. The publish waits up to three minutes for the
+  connected to, and `ECLD_KUBO_IMAGE` (default `ipfs/kubo` by the digest
+  `local_kubo.KUBO_IMAGE` names) the docker image it runs. The publish
+  waits up to three minutes for the
   extraction service to queue the image from the chain event before posting
   the hash itself.
 

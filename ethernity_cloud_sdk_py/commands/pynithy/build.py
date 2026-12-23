@@ -326,8 +326,7 @@ def copy_from_module_to_build_dir(build_dir):
     shutil.copy(src_file, dest_file)
 
     # The securelock's packages the freeze stage installs (Dockerfile.tpl).
-    for listing in ("requirements.txt", "requirements-versions.txt"):
-        shutil.copy(module_dir / "build" / "securelock" / listing, build_dir / "securelock" / listing)
+    shutil.copy(module_dir / "build" / "securelock" / "requirements.txt", build_dir / "securelock" / "requirements.txt")
 
     # binary-fs-build.sh makes the binary-fs in the binfs stage; pyfreeze.sh
     # renders securelock.py and compiles site-packages' bytecode, and
@@ -589,9 +588,10 @@ def print_packages():
 
 
 # The SCONE 6.0.7 LAS the composes of every network but an -unsafe one run
-# beside the enclaves.
+# beside the enclaves, named by its tag and by the digest docker pulls.
 LAS_IMAGE = ("registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/"
-             "sconecuratedimages/las:scone6.0.7")
+             "sconecuratedimages/las:scone6.0.7"
+             "@sha256:ef62f107aa9b8c72444b334e5f654b5c6728aa76f5a48bb2da63aa90d99f10c8")
 
 
 def push_las_image(network, registry):

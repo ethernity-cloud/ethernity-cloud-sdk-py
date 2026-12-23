@@ -49,15 +49,14 @@ RUN apk add --no-cache bash gcc g++ musl-dev libffi-dev openssl-dev rust cargo m
 ENV SODIUM_INSTALL=system
 WORKDIR /etny-securelock
 
-# The securelock's packages, each at the version requirements.txt and
-# requirements-versions.txt name, from wheels alone: those of requirements.txt
-# from the file whose SHA-256 it names (--require-hashes), as the Python
-# trustedzone installs its own (etny-pynithy v3/build/trustedzone). Among them
-# cryptography 50.0.2, whose ML-KEM-1024 suite 2 takes (suite2_kem.py), and
-# certifi, whose roots bounded_http.py dials an https URL with.
-COPY ./requirements.txt ./requirements-versions.txt /freeze/
+# The securelock's packages, each at the version requirements.txt names, from
+# wheels alone and from the file whose SHA-256 it names (--require-hashes),
+# as the Python trustedzone installs its own (etny-pynithy
+# v3/build/trustedzone). Among them cryptography 50.0.2, whose ML-KEM-1024
+# suite 2 takes (suite2_kem.py), and certifi, whose roots bounded_http.py
+# dials an https URL with.
+COPY ./requirements.txt /freeze/
 RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r /freeze/requirements.txt
-RUN pip install --no-cache-dir --no-deps --only-binary :all: -r /freeze/requirements-versions.txt
 
 # The enclave's files, the dApp's serverless package among them, and the
 # build's own beside them.

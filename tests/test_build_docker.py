@@ -20,6 +20,9 @@ from tests.docker_stand_in import PACKAGES, SIGNED, DockerStandIn
 TEMPLATE = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py" / "templates" / "src" / "serverless"
 TRUSTEDZONE = ("registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/"
                "etny-pynithy-testnet-pox20/trustedzone:bloxberg_testnet_pox20")
+# The LAS, pulled by its tag and digest.
+LAS = ("registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/las:scone6.0.7"
+       "@sha256:ef62f107aa9b8c72444b334e5f654b5c6728aa76f5a48bb2da63aa90d99f10c8")
 FORMAT = "{{range .RepoDigests}}{{println .}}{{end}}"
 REGISTRY = "ecld-build-demo-registry"
 READ = "ecld-build-demo-read"
@@ -95,8 +98,8 @@ def expected(docker, tree, serverless_dockerfile=True):
         ["inspect", f"{host}/etny-trustedzone", "--format", FORMAT],
         ["rm", "-f", READ],
         ["run", "--rm", "--name", READ, "--entrypoint", "cat", TRUSTEDZONE, "/signed_mrenclave.txt"],
-        ["pull", build.LAS_IMAGE],
-        ["tag", build.LAS_IMAGE, f"{host}/etny-las:latest"],
+        ["pull", LAS],
+        ["tag", LAS, f"{host}/etny-las:latest"],
         ["push", f"{host}/etny-las:latest"],
         ["inspect", f"{host}/etny-las", "--format", FORMAT],
     ]
@@ -168,8 +171,8 @@ STEPS = [
     ("the trustedzone's push", lambda a: a[0] == "push" and "/etny-trustedzone:" in a[1]),
     ("the trustedzone's digest", lambda a: a[0] == "inspect" and a[1].endswith("/etny-trustedzone")),
     ("the trustedzone's measurement", lambda a: a[0] == "run" and a[-2:] == [TRUSTEDZONE, "/signed_mrenclave.txt"]),
-    ("the LAS's pull", lambda a: a[:2] == ["pull", build.LAS_IMAGE]),
-    ("the LAS's tag", lambda a: a[:2] == ["tag", build.LAS_IMAGE]),
+    ("the LAS's pull", lambda a: a[:2] == ["pull", LAS]),
+    ("the LAS's tag", lambda a: a[:2] == ["tag", LAS]),
     ("the LAS's push", lambda a: a[0] == "push" and "/etny-las:" in a[1]),
     ("the LAS's digest", lambda a: a[0] == "inspect" and a[1].endswith("/etny-las")),
     ("the tree's copy", lambda a: a[0] == "cp"),

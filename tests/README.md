@@ -294,9 +294,13 @@ vector of each enclave in the image, the session and both composes, and the
 session body written with LF alone and registered as written.
 `test_build_pins.py` holds the build's inputs: every image the Dockerfile
 takes that the build does not make named by digest, the SCONE Python base
-in `BASE_IMAGE_TAG`, the registry the agent's digest, `requirements.txt`
-one hash a package and `requirements-versions.txt` web3 at this
-interpreter's version; the digests and the hashed lines are held to
+in `BASE_IMAGE_TAG`, the registry the agent's digest, the LAS by its tag and
+digest, the Kubo by digest unless `ECLD_KUBO_IMAGE` names another (read by
+an interpreter of its own), and `requirements.txt` the one list, copied into
+the build directory alone: 45 packages, one hash each, web3 at this
+interpreter's version, web3, websockets and types-requests by the hashes of
+their wheels, and what those three need on Linux among the 45 at a version
+it admits; the digests and the other hashed lines are held to
 etny-pynithy's and the registry to mvp-pox-node's where a checkout of either
 stands beside this repository, and skip without one.
 
