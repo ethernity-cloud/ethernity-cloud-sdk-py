@@ -49,6 +49,7 @@ def env(monkeypatch):
     ecld_state.set_local_commit_apply(
         lambda enclave, kh, cid, ev, nonce=0: reg.apply_commit(enclave, kh, cid, ev, nonce))
     gate = threading.Event()
+    runs = []
 
     def start(payload=PAYLOAD, close_after=5):
         app = FakeApp(swift, caller=CALLER, payload=payload)
@@ -57,7 +58,8 @@ def env(monkeypatch):
         session = exec_mod.SecureLockSession(app, m["suite2_handover"].SessionConfig(close_after, 256))
         box = []
         thread = threading.Thread(target=lambda: box.append(session.run()), daemon=True)
-        return SimpleNamespace(app=app, session=session, box=box, thread=thread)
+        runs.append(SimpleNamespace(app=app, session=session, box=box, thread=thread))
+        return runs[-1]
 
     def wait_for(predicate, seconds=3.0):
         deadline = time.monotonic() + seconds
@@ -67,7 +69,15 @@ def env(monkeypatch):
 
     yield SimpleNamespace(ecld_state=ecld_state, exec_mod=exec_mod, swift=swift, reg=reg, gate=gate,
                          start=start, wait_for=wait_for)
+    # No thread of a test outlives it: the handler's gate is opened, each
+    # probe's beat thread ended and joined (stop() returns at once where the
+    # test stopped it) and each session's thread joined.
     gate.set()
+    for run in runs:
+        run.app.probe.stop()
+        if run.thread.ident is not None:
+            run.thread.join(5)
+        assert not run.thread.is_alive()
 
 
 def _run(env, run, after_setup=None):

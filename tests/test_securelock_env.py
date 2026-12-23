@@ -401,8 +401,13 @@ def test_a_store_whose_host_the_resolver_does_not_know_ends_the_start_as_a_harve
 
 
 def test_a_read_of_the_bucket_env_the_store_does_not_answer_is_made_again(monkeypatch, tmp_path, caplog):
+    """The sleeps recorded are those of the thread that runs the template; a
+    sleep of any other thread of the process is slept."""
     sleeps = []
-    monkeypatch.setattr(time, "sleep", sleeps.append)
+    caller = threading.get_ident()
+    real_sleep = time.sleep
+    monkeypatch.setattr(time, "sleep", lambda seconds: (
+        sleeps.append(seconds) if threading.get_ident() == caller else real_sleep(seconds)))
     slow_down = S3Error(code="SlowDown", message="Please reduce your request rate.", resource=".env",
                         request_id="", host_id="", response=None)
     store = _unanswered_first(store_with(network=written(order_env())),

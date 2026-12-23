@@ -3,8 +3,10 @@ SOURCE_COMMIT (tests/litvm_checkout.py): the files spec/README.md's table of
 consumers ("Pinning a copy") gives the SDKs. spec/MANIFEST.sha256 at that
 commit names each of them in bytewise name order, and each file hashes to its
 line there; where neither a local copy nor a checkout holds the commit those
-tests skip. The local copies are ignored by git and none is tracked."""
+tests skip. The local copies are ignored by git and none is tracked; those
+two tests skip where the tree is no git checkout."""
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -42,13 +44,25 @@ def test_each_spec_file_hashes_to_its_manifest_line(entries, name):
     assert spec_bytes(name) is not None, f"spec/{name} is not readable at {SOURCE_COMMIT}"
 
 
-def test_git_ignores_the_local_copy_of_every_spec_file_and_of_the_manifest():
+@pytest.fixture
+def checkout():
+    """Skips where git is not installed or the repository's tree is no git
+    checkout of its own (an export of the tree)."""
+    try:
+        top = git("rev-parse", "--show-toplevel")
+    except FileNotFoundError:
+        pytest.skip("git is not installed")
+    if top.returncode != 0 or Path(top.stdout.strip()).resolve() != REPO.resolve():
+        pytest.skip(f"{REPO} is no git checkout")
+
+
+def test_git_ignores_the_local_copy_of_every_spec_file_and_of_the_manifest(checkout):
     for name in [MANIFEST] + SPEC_FILES:
         path = copy_path(name).relative_to(REPO).as_posix()
         assert git("check-ignore", "-q", "--no-index", path).returncode == 0, f"{path} is not ignored"
 
 
-def test_git_tracks_no_file_in_the_directory_of_the_local_copies():
+def test_git_tracks_no_file_in_the_directory_of_the_local_copies(checkout):
     listed = git("ls-files", "--", COPY_DIR.relative_to(REPO).as_posix())
     assert listed.returncode == 0
     assert listed.stdout == ""
