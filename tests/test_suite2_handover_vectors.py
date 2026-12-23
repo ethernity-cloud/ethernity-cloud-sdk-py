@@ -19,6 +19,7 @@ every decapsulation and every key pair is the library's."""
 import hashlib
 import importlib
 import json
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -371,8 +372,9 @@ def test_the_library_s_encapsulation_opens_under_the_recipient_s_seed(s):
 
 def test_the_securelock_image_pins_the_library_the_python_trustedzone_pins():
     dockerfile = (SRC.parent / "Dockerfile.tpl").read_text(encoding="utf-8")
-    pins = [word for line in dockerfile.splitlines() if line.strip().startswith("python-dotenv")
-            for word in line.split() if word.startswith("cryptography")]
+    # The first pip line of the freeze stage installs the securelock's own packages.
+    packages = re.search(r"^RUN pip install (?:[^\n]*\\\n)*[^\n]*$", dockerfile, re.M).group(0)
+    pins = [word for word in packages.replace("\\", " ").split() if word.startswith("cryptography")]
     assert pins == ["cryptography==50.0.2"]
 
 

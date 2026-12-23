@@ -114,6 +114,45 @@ def clean_up_registry():
 
     return True
 
+# The name of a file src/serverless does not hold: .env or .env.<anything>.
+SERVERLESS_ENV_FILE = re.compile(r"\.env(\..*)?", re.DOTALL)
+
+
+def serverless_env_files(src_dir):
+    """The entries under `src_dir` named .env or .env.<anything> that are not
+    directories, at any depth, as sorted paths relative to `src_dir` with /
+    between the names. A link to a directory is entered, and each directory
+    once. A `src_dir` that does not exist holds none."""
+    found = []
+    entered = set()
+    for folder, folders, files in os.walk(src_dir, followlinks=True):
+        real = os.path.realpath(folder)
+        if real in entered:
+            folders[:] = []
+            continue
+        entered.add(real)
+        found.extend((Path(folder) / name).relative_to(src_dir).as_posix()
+                     for name in files if SERVERLESS_ENV_FILE.fullmatch(name))
+    return sorted(found)
+
+
+def refuse_serverless_env_files(src_dir):
+    """Ends the build with status 1 when `src_dir`, the project's
+    src/serverless, holds a .env file. The build copies the directory whole
+    into the securelock's image, which is published; its files are measured,
+    not encrypted, and the enclaves read no .env file from the image."""
+    found = serverless_env_files(src_dir)
+    if not found:
+        return
+    print("ERROR: src/serverless holds a file named .env or .env.<name>:")
+    for name in found:
+        print(f"       src/serverless/{name}")
+    print("       Everything in src/serverless is published with the enclave image and readable by anyone.")
+    print("       A secret belongs in the task's payload or input, which are encrypted for the enclave.")
+    print("       Remove each file listed from src/serverless before building.")
+    sys.exit(1)
+
+
 def copy_backend_to_build_dir(build_dir):
     # Copy serverless source code (including subdirectories) to the build directory
 
@@ -203,12 +242,20 @@ def copy_from_module_to_build_dir(build_dir):
     dest_file = build_dir / "securelock" / "scripts" / "binary-fs-build.sh"
     shutil.copy(src_file, dest_file)
 
-    # pyfreeze.sh runs PyInstaller off-SCONE in the pyfreeze build stage; it must
-    # be copied into the build dir alongside binary-fs-build.sh or the build
-    # fails ("pyfreeze.sh: not found").
-    src_file = module_dir / "build" / "securelock" / "scripts" / "pyfreeze.sh"
-    dest_file = build_dir / "securelock" / "scripts" / "pyfreeze.sh"
-    shutil.copy(src_file, dest_file)
+    # pyfreeze.sh renders securelock.py and compiles site-packages' bytecode,
+    # and enclave-root.sh assembles the enclave's root, both in the pyfreeze
+    # build stage; the Dockerfile runs them from the build dir's scripts/.
+    for script in ("pyfreeze.sh", "enclave-root.sh"):
+        src_file = module_dir / "build" / "securelock" / "scripts" / script
+        dest_file = build_dir / "securelock" / "scripts" / script
+        shutil.copy(src_file, dest_file)
+
+    # The fixed start the binfs stage links into the extension.
+    src_file = module_dir / "build" / "securelock" / "fixed-start"
+    dest_file = build_dir / "securelock" / "fixed-start"
+    if dest_file.exists():
+        shutil.rmtree(dest_file)
+    shutil.copytree(src_file, dest_file)
 
     src_file = module_dir / "build" / "securelock" / "src"
     dest_file = build_dir / "securelock" / "src"
@@ -257,15 +304,83 @@ def update_dockerfile():
     with open("Dockerfile.base.tpl", "r") as f:
         dockerfile_secure_template = f.read()
 
-    dockerfile_secure_content = (
-        dockerfile_secure_template.replace("__DOCKER_REPO_URL__", DOCKER_REPO_URL)
-        .replace("__BASE_IMAGE_TAG__", BASE_IMAGE_TAG)
-    )
-
     with open("Dockerfile.base", "w") as f:
-        f.write(dockerfile_secure_content)
+        f.write(render_base_dockerfile(dockerfile_secure_template, DOCKER_REPO_URL, BASE_IMAGE_TAG))
 
     return True
+
+
+def render_base_dockerfile(template, docker_repo_url, base_image_tag):
+    """Dockerfile.base from Dockerfile.base.tpl: the SCONE Python base image
+    the securelock's base is built from."""
+    return template.replace("__DOCKER_REPO_URL__", docker_repo_url).replace("__BASE_IMAGE_TAG__", base_image_tag)
+
+
+# A securelock's CAS session name, as render_securelock_dockerfile takes it.
+SESSION_NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def render_securelock_dockerfile(template, blockchain_network, securelock_session, trusted_zone_image, memory, esr,
+                                 production):
+    """The securelock's Dockerfile from Dockerfile.tpl, as ecld-build builds it.
+
+    blockchain_network is the BlockchainNetworks name of the build's network,
+    memory its SCONE_HEAP, esr validate_esr_config()'s answer and production
+    whether the securelock is signed --production (a CAS-provisioned one).
+
+    securelock_session is the securelock's CAS session name. The link line
+    gives it to the launcher as a C string literal inside a shell word
+    (FIXED_START_SESSION), and it names the directories the session places
+    its files in: a name that is not letters, digits, dots, dashes and
+    underscores alone raises ValueError.
+    """
+    if not SESSION_NAME.fullmatch(securelock_session):
+        raise ValueError(f"the session name {securelock_session!r} is not letters, digits, dots, dashes and "
+                         "underscores alone")
+    network = BlockchainNetworks.get_details_by_enum_name(blockchain_network)
+    content = (
+        template.replace("__SECURELOCK_SESSION__", securelock_session)
+        .replace("__BUCKET_NAME__", trusted_zone_image + "-v3")
+        .replace("__SMART_CONTRACT_ADDRESS__", network.protocol_contract_address)
+        .replace("__IMAGE_REGISTRY_ADDRESS__", network.image_registry_contract_address)
+        .replace("__RPC_URL__", network.rpc_url)
+        .replace("__CHAIN_ID__", str(network.chain_id))
+        .replace("__TRUSTED_ZONE_IMAGE__", trusted_zone_image)
+        .replace("__NETWORK_TYPE__", network.network_type)
+        # ethernity-cas ValidatorRegistry, baked so the enclave can verify the
+        # CAS that provisions it (ECAS_CAS_QUOTE). "" = no registry on this
+        # network -> the enclave skips the check.
+        .replace("__VALIDATOR_REGISTRY_ADDRESS__",
+                 BlockchainNetworks.get_validator_registry_address(blockchain_network) or "")
+        .replace("__MEMORY_TO_ALLOCATE__", memory)
+    )
+
+    # ESR env injection (RFC §5.4). Disabled projects get the placeholder line
+    # removed entirely, so the rendered Dockerfile is byte-identical to a
+    # pre-ESR render and existing MRENCLAVEs are unaffected. Enabled projects
+    # get the address(es) baked as runtime env in the final (signed) stage.
+    esr_env_block = ""
+    if esr.get("enabled"):
+        esr_env_block = f"ENV ESR_CONTRACT_ADDRESS={esr['contract_address']}\n"
+        if (esr.get("wallet_address") or "").strip():
+            esr_env_block += f"ENV ESR_WALLET_ADDRESS={esr['wallet_address']}\n"
+    content = content.replace("__ESR_ENV__\n", esr_env_block)
+
+    # The signed binary is /usr/local/bin/python, the one the ENTRYPOINT runs
+    # (/usr/local/bin/python3 is a separate symlink to python3.14). The
+    # enclave-creation parameters (--heap/--stack/--dlopen/--extensions) are
+    # passed explicitly and match the runtime environment: scone-signer embeds
+    # SCONE's defaults for anything not passed as a flag, and a drift makes
+    # SCONE recompute MRENCLAVE and re-sign the enclave as debug at load.
+    # Values mirror publish.py's securelock_env.
+    sign_flags = (
+        f"--key=/enclave-key.pem --env --heap={memory} "
+        f"--stack=4M --tcs=64 --dlopen=1 --extensions=/lib/libbinary-fs.so"
+    )
+    return content.replace(
+        "__SCONE_SIGN__",
+        f"RUN scone-signer sign {sign_flags}{' --production' if production else ''} /usr/local/bin/python",
+    ).replace("__SCONE_ALLOW_DLOPEN__", "ENV SCONE_ALLOW_DLOPEN=1")
 
 
 def start_local_registry():
@@ -442,6 +557,9 @@ def main():
     # Set the build directory path
     build_dir = Path.cwd() / "build"
 
+    # Before anything is copied or built.
+    refuse_serverless_env_files(Path.cwd() / "src" / "serverless")
+
     ESR = validate_esr_config()
 
     copy_from_module_to_build_dir(build_dir)
@@ -588,75 +706,14 @@ def main():
     with open("Dockerfile.tpl", "r") as f:
         dockerfile_secure_template = f.read()
 
-    MEMORY_TO_ALLOCATE_FORMATED = MEMORY_TO_ALLOCATE
-
-    dockerfile_secure_content = (
-        dockerfile_secure_template.replace(
-            "__SECURELOCK_SESSION__", SECURELOCK_SESSION
-        )
-        .replace("__BUCKET_NAME__", TRUSTED_ZONE_IMAGE + "-v3")
-        .replace(
-            "__SMART_CONTRACT_ADDRESS__",
-            BLOCKCHAIN_CONFIG.protocol_contract_address,
-        )
-        .replace("__IMAGE_REGISTRY_ADDRESS__", BLOCKCHAIN_CONFIG.image_registry_contract_address)
-        .replace("__RPC_URL__", BLOCKCHAIN_CONFIG.rpc_url)
-        .replace("__CHAIN_ID__", str(BLOCKCHAIN_CONFIG.chain_id))
-        .replace("__TRUSTED_ZONE_IMAGE__", TRUSTED_ZONE_IMAGE)
-        .replace("__NETWORK_TYPE__", BLOCKCHAIN_CONFIG.network_type)
-        # ethernity-cas ValidatorRegistry, baked so the enclave can verify the
-        # CAS that provisions it (ECAS_CAS_QUOTE). "" = no registry on this
-        # network -> the enclave skips the check.
-        .replace("__VALIDATOR_REGISTRY_ADDRESS__",
-                 BlockchainNetworks.get_validator_registry_address(BLOCKCHAIN_NETWORK) or "")
-        .replace("__MEMORY_TO_ALLOCATE__", MEMORY_TO_ALLOCATE_FORMATED)
-    )
-
-    # ESR env injection (RFC §5.4). Disabled projects get the placeholder line
-    # removed entirely, so the rendered Dockerfile is byte-identical to a
-    # pre-ESR render and existing MRENCLAVEs are unaffected. Enabled projects
-    # get the address(es) baked as runtime env in the final (signed) stage.
-    esr_env_block = ""
-    if ESR.get("enabled"):
-        esr_env_block = f"ENV ESR_CONTRACT_ADDRESS={ESR['contract_address']}\n"
-        if (ESR.get("wallet_address") or "").strip():
-            esr_env_block += f"ENV ESR_WALLET_ADDRESS={ESR['wallet_address']}\n"
-    dockerfile_secure_content = dockerfile_secure_content.replace(
-        "__ESR_ENV__\n", esr_env_block
-    )
-
-    # CRITICAL: sign /usr/local/bin/python -- the binary the enclave actually
-    # EXECUTES (ENTRYPOINT and the publish/run compose command both run
-    # /usr/local/bin/python). /usr/local/bin/python3 is a SEPARATE symlink ->
-    # python3.14; signing that leaves the executed binary as the base image's
-    # DEBUG-signed one (Debug: yes, heap 64MB), so at runtime SCONE recomputes
-    # MRENCLAVE and dynamically re-signs as debug -> CAS rejects the DCAP quote
-    # ("Debug mode is enabled -> enclave not trustworthy").
-    #
-    # The enclave-creation params (--heap/--stack/--dlopen/--extensions) MUST be
-    # passed explicitly and match the runtime env exactly (scone-signer embeds
-    # SCONE defaults for anything not passed as a flag) -- any drift triggers the
-    # same debug re-sign. Values mirror publish.py's securelock_env.
-    sign_flags = (
-        f"--key=/enclave-key.pem --env --heap={MEMORY_TO_ALLOCATE_FORMATED} "
-        f"--stack=4M --tcs=64 --dlopen=1 --extensions=/lib/libbinary-fs.so"
-    )
     # A CAS-provisioned securelock (a network with a SessionRegistry) is
     # signed --production: the CAS session admits
     # production enclaves only, and a debug-signed one is refused at
     # attestation. A self-signing testnet securelock is signed debug.
-    if BLOCKCHAIN_CONFIG.cas_provisioned:
-        dockerfile_secure_content_final_signed = dockerfile_secure_content.replace(
-            "__SCONE_SIGN__", f"RUN scone-signer sign {sign_flags} --production /usr/local/bin/python"
-        ).replace( "__SCONE_ALLOW_DLOPEN__", "ENV SCONE_ALLOW_DLOPEN=1")
-    else:
-        dockerfile_secure_content_final_signed = dockerfile_secure_content.replace(
-            "__SCONE_SIGN__", f"RUN scone-signer sign {sign_flags} /usr/local/bin/python"
-        ).replace( "__SCONE_ALLOW_DLOPEN__", "ENV SCONE_ALLOW_DLOPEN=1")
-
-
     with open("Dockerfile", "w") as f:
-        f.write(dockerfile_secure_content_final_signed)
+        f.write(render_securelock_dockerfile(
+            dockerfile_secure_template, BLOCKCHAIN_NETWORK, SECURELOCK_SESSION, TRUSTED_ZONE_IMAGE,
+            MEMORY_TO_ALLOCATE, ESR, BLOCKCHAIN_CONFIG.cas_provisioned))
 
 
     # Adding dockerfile customizations

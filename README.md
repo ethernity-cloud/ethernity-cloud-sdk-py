@@ -101,6 +101,11 @@ release's.
   ecld-build
   ```
     the project will be built and the docker repository output will be stored in the `registry/` directory. This is the stage where the backend functions are added to the secure images.
+  Everything in `src/serverless` is published with the enclave image and
+  readable by anyone, so the build stops, before it copies or builds
+  anything, when the directory holds a file named `.env` or `.env.<anything>`
+  at any depth, and names each such file; a secret belongs in the task's
+  payload or input, which are encrypted for the enclave.
 
 - **Publish**: To publish the project, run:
   ```sh
@@ -157,6 +162,69 @@ release's.
   `SUITE2_KEY:0051:` line, or 900 s after it began. The certificate
   extraction service's answer is read by its two members: `publicKey`, the
   certificate, and `suite2Key`, the harvest's line.
+
+  The fixed start: `build/securelock/fixed-start/fixed_start.c` is linked into
+  the extension the signer measures (`/lib/libbinary-fs.so`) with the
+  securelock's header `securelock.h`: the enclave's interpreter is called with
+  the ENTRYPOINT's vector (`/usr/local/bin/python -I
+  /etny-securelock/securelock.py`), in the working directory
+  `/etny-securelock`, and with `HOME=/tmp`,
+  `OPENSSL_CONF=/etny-securelock/fixed-start/openssl.cnf`, `OPENSSL_MODULES`
+  and `OPENSSL_ENGINES` at `/etny-securelock/fixed-start` (an empty file of
+  the image and the directory that holds it alone) and the first entry of
+  each of `ETNY_ORDER_ID`, `ECAS_ATTEST_SESSION`, `ECAS_ENCLAVE_NONCE`,
+  `ECAS_CAS_QUOTE` and `ESR_CONTRACT_ADDRESS` its start's environment holds,
+  and nothing else; the arguments, the environment and the working directory
+  of the compose or of a CAS session reach neither the interpreter nor the
+  securelock. A start that did not come through the launcher ends with status
+  78.
+
+  The file tree check covers the whole file system the enclave sees.
+  `scripts/enclave-root.sh` assembles the enclave's files in a new directory,
+  `/enclave-root`: the SCONE interpreter and its standard library without the
+  static archive `libpython3.14.a`, without `ensurepip` (which holds a wheel
+  of pip) and without the base image's
+  site-packages (pip, setuptools, wheel, packaging); the freeze stage's
+  site-packages, as pip installed the securelock's packages and the dApp's
+  `requirements.txt`, without pip; `/etny-securelock` with the dApp's
+  `serverless` package; the empty OpenSSL configuration; and the shared
+  libraries the root's ELF files need and the root does not hold, which
+  `fixed-start/elf_needed.sh` copies from the freeze stage's `/lib`,
+  `/usr/local/lib` and `/usr/lib` and lists, with every ELF file's needed
+  libraries and run paths, in the build's log. The build runs no PyInstaller.
+  `binary-fs-build.sh` makes the binary-fs of that directory whole, and
+  `fixed-start/tree_digest.sh` writes its digest, which the link line compiles
+  into the measured extension with the session's name. Before it calls the
+  interpreter's main the launcher reads the file system from `/` down and
+  ends with status 78 (`the file tree is not the image's at <path>`) unless
+  every entry is one the digest covers (a record per directory, per regular
+  file with its size and SHA-256 and per symbolic link with its target, in a
+  fixed order; `fixed_start.c` and `tree_digest.sh` state the records) or one
+  the header excepts: `/dev` and `/proc`, which are not read; `/etc` with
+  `hosts` and `resolv.conf` and no other name; `/app/<session>` with `ca.pem`
+  and `cert.pem` and `/private/<session>` with `key.pem` and `SUITE2_KEY`,
+  the files the CAS session places, and no other name. An added, removed or changed file, link
+  or directory anywhere else is refused, as is an entry more than 64 names
+  below `/`. The binary-fs holds no empty directory, so an empty directory of
+  `src/serverless` is not in the image; a file that is neither a regular file
+  nor a symbolic link, and a tree deeper than 64 names, fail the build. The
+  session's name is letters, digits, dots, dashes and underscores alone
+  (`build.render_securelock_dockerfile` raises `ValueError` otherwise). The
+  freeze stage compiles site-packages with `unchecked-hash` bytecode headers,
+  so that two builds of the same sources bake the same binary-fs.
+
+  The securelock reads no `.env` file of its file system: it takes the order
+  id from its environment and from the `.env` object of its store bucket
+  (`load_node_env`, `read_env_file` over the bytes `answered.stored` reads), and no
+  securelock source imports dotenv, so the image installs no python-dotenv (a
+  backend that imports it lists it in `src/serverless/requirements.txt`). No
+  `.env` file is built into the image: the build directory's `src/`,
+  `scripts/` and `fixed-start/` hold none and the Dockerfiles and the build
+  scripts name none. `tests/test_securelock_env_files.py` fails on a source
+  of the securelock or of the scaffold's `src/serverless` that loads a `.env`
+  file (`load_dotenv`, `find_dotenv`, `dotenv_values` or `DotEnv` on a path, a
+  file opened by a `.env` name), on an import of dotenv, on python-dotenv in a
+  pip line and on a `.env` file in those trees and lines.
 
   What the publish measures: `ecld-build` records the securelock it pushed in
   `.config.json` (`SECURELOCK_IMAGE_DIGEST`, the digest of the pushed

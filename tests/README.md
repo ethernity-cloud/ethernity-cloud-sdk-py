@@ -14,6 +14,19 @@ files `spec/README.md`'s table of consumers gives the SDKs, to that
 manifest. `commands/pynithy/run/image_registry.abi` is
 that commit's `abi/ECImageRegistryV4.json` (`test_image_registry_abi.py`).
 
+## The fixed start's tests
+
+`test_fixed_start.py` holds the securelock's header, its Dockerfile and its
+build scripts as text on every host. Its launcher's tests compile
+`fixed-start/fixed_start.c` with the securelock's header and start a program
+through it inside a root of their own with chroot: they run on a Linux host
+with a musl C library, gcc and bash, as root, and skip elsewhere, naming what
+is absent. The test that compares `fixed_start.c`, `tree_digest.sh` and
+`elf_needed.sh` with etny-nodenithy's reads the checkout `ETNY_NODENITHY`
+names, else an `etny-nodenithy` beside this repository, and skips without
+one. The case of `test_serverless_env_files.py` with symbolic links skips on
+a host that makes none.
+
 ## `e2e_testnet_cas.sh` — the CAS-attested testnet, end to end
 
 Builds a securelock with this SDK, publishes it against the ethernity-cas
