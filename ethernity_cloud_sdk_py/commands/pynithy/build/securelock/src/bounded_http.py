@@ -11,14 +11,24 @@ CallError: OutOfForm for bytes that are no HTTP/1.1 answer or a body above
 max_body_bytes; NoAnswer for no connection, a host name that is not
 resolved, a connection that ended before the answer was whole, and the
 deadline. A CallError's message names the exchange and the class of the
-failure, never a byte the host sent. An https URL is dialled with the
-default certificate store of the interpreter's ssl module."""
+failure, never a byte the host sent. An https URL is dialled with certifi's
+roots, a file of site-packages: the enclave's root holds no certificate store
+of OpenSSL's own, and its OpenSSL configuration is an empty file
+(fixed-start/securelock.h)."""
 
 import http.client
 import socket
 import ssl
 import threading
 import urllib.parse
+
+import certifi
+
+
+def tls_context():
+    """The context an https URL is dialled with: certifi's roots alone, the
+    host's name and certificate checked."""
+    return ssl.create_default_context(cafile=certifi.where())
 
 
 class CallError(Exception):
@@ -53,7 +63,7 @@ def exchange(url, method, headers, body, deadline_seconds, max_body_bytes=None, 
     path = (target.path or "/") + (f"?{target.query}" if target.query else "")
     if target.scheme == "https":
         connection = http.client.HTTPSConnection(target.hostname, port or 443, timeout=deadline_seconds,
-                                                 context=ssl.create_default_context())
+                                                 context=tls_context())
     else:
         connection = http.client.HTTPConnection(target.hostname, port or 80, timeout=deadline_seconds)
     passed = threading.Event()

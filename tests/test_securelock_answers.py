@@ -9,7 +9,8 @@ and its two ends, CasRefused and CasUnanswered, a debug-signed CAS refused on
 every build that bakes a ValidatorRegistry; the process's exit status at
 each end; the heartbeat's beat that the store does not take; the chain's
 provider over a loopback server, each request made once and ended at its
-deadline whether its answer is whole or not; the store's client, one
+deadline whether its answer is whole or not; an https URL dialled with
+certifi's roots, which the freeze stage installs; the store's client, one
 attempt a request on a connection of its own, ended once its idle bound
 passes; the read of the bucket's .env of a run with no store on its network."""
 import ast
@@ -23,6 +24,7 @@ import os
 import re
 import secrets
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -726,6 +728,98 @@ def test_the_securelock_s_web3_is_built_over_the_provider_of_one_attempt():
     source = (SRC / "securelock.py.tmpl").read_text(encoding="utf-8")
     assert "self.w3 = Web3(chain_rpc.ChainProvider(self.web3_provider))" in source
     assert "HTTPProvider" not in source and "urllib.request" not in source
+
+
+def _tls_files(directory):
+    """A root certificate and a server certificate for 127.0.0.1 it signs,
+    with the server's key, as PEM files under `directory`: (root, server
+    certificate, server key)."""
+    import datetime
+    import ipaddress
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    root_key, server_key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+    root_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "a root of the test")])
+    root = (x509.CertificateBuilder().subject_name(root_name).issuer_name(root_name)
+            .public_key(root_key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False, key_encipherment=False,
+                                         data_encipherment=False, key_agreement=False, key_cert_sign=True,
+                                         crl_sign=True, encipher_only=False, decipher_only=False), critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(root_key.public_key()), critical=False)
+            .sign(root_key, hashes.SHA256()))
+    server = (x509.CertificateBuilder()
+              .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")]))
+              .issuer_name(root_name).public_key(server_key.public_key()).serial_number(x509.random_serial_number())
+              .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=1))
+              .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+              .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+              .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
+                             critical=False)
+              .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(root_key.public_key()),
+                             critical=False)
+              .sign(root_key, hashes.SHA256()))
+    files = directory / "root.pem", directory / "server.pem", directory / "server-key.pem"
+    files[0].write_bytes(root.public_bytes(serialization.Encoding.PEM))
+    files[1].write_bytes(server.public_bytes(serialization.Encoding.PEM))
+    files[2].write_bytes(server_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                  serialization.NoEncryption()))
+    return files
+
+
+@pytest.fixture
+def tls_server(tmp_path):
+    """A loopback HTTPS server whose certificate the root of _tls_files
+    signs, answering every POST 200 with the body {"ok": 1}: (its URL, the
+    root's file)."""
+    root, certificate, key = _tls_files(tmp_path)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            _answer(self, 200, b'{"ok": 1}')
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certificate, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"https://127.0.0.1:{server.server_address[1]}/", root
+    server.shutdown()
+    server.server_close()
+
+
+def test_an_https_url_is_dialled_with_certifi_s_roots(mods, monkeypatch, tls_server):
+    import certifi
+
+    url, root = tls_server
+    bundle = certifi.where()
+    monkeypatch.setattr(mods.bounded_http.certifi, "where", lambda: str(root))
+    assert mods.bounded_http.exchange(url, "POST", {}, b"{}", 10) == (200, b'{"ok": 1}')
+    monkeypatch.setattr(mods.bounded_http.certifi, "where", lambda: bundle)
+    with pytest.raises(mods.bounded_http.NoAnswer) as refused:
+        mods.bounded_http.exchange(url, "POST", {}, b"{}", 10)
+    assert refused.value.detail == "SSLCertVerificationError"
+    # The context holds the bundle's roots and no root of the host's own store.
+    with open(bundle, encoding="ascii") as roots:
+        count = roots.read().count("-----BEGIN CERTIFICATE-----")
+    assert mods.bounded_http.tls_context().cert_store_stats()["x509_ca"] == count
+
+
+def test_the_freeze_stage_installs_certifi_whose_roots_bounded_http_dials_with():
+    dockerfile = (SRC.parent / "Dockerfile.tpl").read_text(encoding="utf-8")
+    packages = re.search(r"^RUN pip install (?:[^\n]*\\\n)*[^\n]*$", dockerfile, re.M).group(0)
+    assert "certifi" in packages.replace("\\", " ").split()
 
 
 # ------------------------------------------------------------------ the store's client

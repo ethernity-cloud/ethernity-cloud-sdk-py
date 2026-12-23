@@ -177,7 +177,9 @@ release's.
   and nothing else; the arguments, the environment and the working directory
   of the compose or of a CAS session reach neither the interpreter nor the
   securelock. A start that did not come through the launcher ends with status
-  78.
+  78. The image holds no certificate store of OpenSSL's own: the securelock
+  dials an https URL, the chain's RPC, with certifi's roots alone
+  (`bounded_http.tls_context`), and the freeze stage installs certifi.
 
   The file tree check covers the whole file system the enclave sees.
   `scripts/enclave-root.sh` assembles the enclave's files in a new directory,

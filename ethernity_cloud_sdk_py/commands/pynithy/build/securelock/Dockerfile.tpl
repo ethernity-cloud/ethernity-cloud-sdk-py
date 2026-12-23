@@ -41,9 +41,10 @@ WORKDIR /etny-securelock
 # Core securelock runtime deps (built here, off-SCONE, where pip and native
 # builds work normally). cryptography is pinned as the Python trustedzone
 # pins it (etny-pynithy v3/build/trustedzone/Dockerfile.tmpl): suite 2's
-# ML-KEM-1024 (suite2_kem.py) is in cryptography from 47.0.0.
+# ML-KEM-1024 (suite2_kem.py) is in cryptography from 47.0.0. certifi holds
+# the roots bounded_http.py dials an https URL with.
 RUN pip install --no-cache-dir \
-      "web3>=6" cryptography==50.0.2 minio
+      "web3>=6" cryptography==50.0.2 minio certifi
 
 # User-supplied additional modules (the customization hook).
 COPY ./src/serverless/requirements.txt /requirements.txt
