@@ -20,6 +20,14 @@ binary-fs). The runners' LOCAL mode talks to it:
 
 The enclave is stateless per task and so is this server: every POST is one
 isolated execution.
+
+The payload runs on the developer's machine, beside the project's files, so
+the server answers this machine alone: a request whose Host is not loopback
+(localhost, 127.0.0.1 or [::1], any port), and one with an Origin whose host
+is not loopback or whose scheme is not http or https (`null` among them), is
+answered 403 before its body is read. A request without an Origin, a
+program's, passes with a loopback Host; an Origin that passes is echoed in
+Access-Control-Allow-Origin.
 """
 
 import hashlib
@@ -27,6 +35,7 @@ import json
 import secrets
 import string
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 import etny_exec
 
@@ -118,24 +127,77 @@ def run_task(payload, input_data=None, caller=None):
     }
 
 
+# The hosts a request's Host and Origin may name: this machine's loopback.
+LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
+ORIGIN_SCHEMES = ("http", "https")
+
+
+def _host_of(authority):
+    """The host of `authority` (a Host header, `host[:port]` or
+    `[v6][:port]`), lower case; None for no host or a port that is no
+    number."""
+    try:
+        parts = urlsplit(f"//{authority}")
+        parts.port
+    except ValueError:
+        return None
+    if parts.username is not None or parts.password is not None:
+        return None
+    return parts.hostname
+
+
+def loopback_host(host):
+    """Whether the Host header `host` names this machine's loopback."""
+    return host is not None and _host_of(host.strip()) in LOOPBACK_HOSTS
+
+
+def loopback_origin(origin):
+    """Whether the Origin header `origin` is http or https on this machine's
+    loopback, at any port; `null` and every other origin are not."""
+    try:
+        parts = urlsplit(origin.strip())
+        parts.port
+    except ValueError:
+        return False
+    return (parts.scheme in ORIGIN_SCHEMES and parts.path in ("", "/") and not parts.query and not parts.fragment
+            and parts.username is None and parts.password is None and parts.hostname in LOOPBACK_HOSTS)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "ecld-local-api/1.0"
+
+    def _admitted(self):
+        """Whether the request may be answered (the module's text); a request
+        that may not is answered 403, its body unread."""
+        origin = self.headers.get("Origin")
+        if loopback_host(self.headers.get("Host")) and (origin is None or loopback_origin(origin)):
+            return True
+        self._send(403, {"error": "this server answers this machine's loopback alone"})
+        self.close_connection = True
+        return False
 
     def _send(self, status, obj):
         body = json.dumps(obj).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
-        # Browser dApps (JS runner local mode) call this from another origin.
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        # A browser dApp on a loopback origin (the JS runner's local mode)
+        # reads the answer.
+        origin = self.headers.get("Origin")
+        if origin is not None and loopback_origin(origin):
+            self.send_header("Access-Control-Allow-Origin", origin.strip())
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Vary", "Origin")
         self.end_headers()
         self.wfile.write(body)
 
     def do_OPTIONS(self):
-        self._send(204, {})
+        if self._admitted():
+            self._send(204, {})
 
     def do_GET(self):
+        if not self._admitted():
+            return
         if self.path == "/v1/health":
             funcs = sorted(getattr(etny_exec, "sdkFunctions", {}).keys())
             self._send(200, {"status": "ok", "backend": funcs})
@@ -143,6 +205,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
     def do_POST(self):
+        if not self._admitted():
+            return
         if self.path != "/v1/task":
             self._send(404, {"error": "not found"})
             return

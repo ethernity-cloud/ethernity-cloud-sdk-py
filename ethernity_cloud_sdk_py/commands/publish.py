@@ -113,6 +113,19 @@ def write_env(key, value, env_file=envfile):
             if not replaced:
                 f.write(f"{key}={value}\n")
 
+
+def remove_env(key, env_file=envfile):
+    """Remove every line of the variable `key` from the .env file, where it
+    stands."""
+    env_path = os.path.join(current_dir, env_file)
+    if not os.path.exists(env_path):
+        return
+    with open(env_path, "r") as f:
+        lines = f.readlines()
+    with open(env_path, "w") as f:
+        f.writelines(line for line in lines if line.split("=", 1)[0].strip() != key)
+
+
 def main():
     global current_dir
     # Set current directory
@@ -149,6 +162,11 @@ def main():
     # in .config.json so later interactive runs work without the env var.
     ECLD_PRIVATE_KEY = os.environ.get("ECLD_PRIVATE_KEY", "").strip()
     ECLD_KEY_PASSWORD = os.environ.get("ECLD_KEY_PASSWORD", "")
+    # The encrypted key of the wallet the publish signs with, once resolved:
+    # the one src/.env holds for the dApp's runtime. None where the
+    # configuration holds none of that wallet (ECLD_PRIVATE_KEY without
+    # ECLD_KEY_PASSWORD).
+    resolved_encrypted_key = None
 
     if ECLD_PRIVATE_KEY:
         PRIVATE_KEY = ECLD_PRIVATE_KEY
@@ -161,7 +179,8 @@ def main():
         WALLET_ADDRESS = pkm.extract_address_from_private_key(PRIVATE_KEY)
         config.write("WALLET_ADDRESS", WALLET_ADDRESS)
         if ECLD_KEY_PASSWORD:
-            config.write("ENC_PRIVATE_KEY", pkm.encrypt_private_key(PRIVATE_KEY))
+            resolved_encrypted_key = pkm.encrypt_private_key(PRIVATE_KEY)
+            config.write("ENC_PRIVATE_KEY", resolved_encrypted_key)
     elif not ENC_PRIVATE_KEY or not WALLET_ADDRESS:
         if non_interactive():
             print("ERROR: no wallet configured and no TTY to prompt on.")
@@ -190,16 +209,17 @@ def main():
         PASSWORD = getpass.getpass("Set a password for your private key:")
 
         pkm = PrivateKeyManager(PASSWORD)
-        ENC_PRIVATE_KEY = pkm.encrypt_private_key(PRIVATE_KEY)
-        config.write("ENC_PRIVATE_KEY", ENC_PRIVATE_KEY)
+        resolved_encrypted_key = pkm.encrypt_private_key(PRIVATE_KEY)
+        config.write("ENC_PRIVATE_KEY", resolved_encrypted_key)
         WALLET_ADDRESS = pkm.extract_address_from_private_key(PRIVATE_KEY)
         config.write("WALLET_ADDRESS", WALLET_ADDRESS)
         print()
     else:
+        resolved_encrypted_key = config.read("ENC_PRIVATE_KEY")
         if ECLD_KEY_PASSWORD:
             try:
                 pkm = PrivateKeyManager(ECLD_KEY_PASSWORD)
-                PRIVATE_KEY = pkm.decrypt_private_key(config.read("ENC_PRIVATE_KEY"))
+                PRIVATE_KEY = pkm.decrypt_private_key(resolved_encrypted_key)
             except Exception:
                 print("ERROR: ECLD_KEY_PASSWORD does not decrypt the stored key.")
                 exit(2)
@@ -293,14 +313,7 @@ def main():
         )
 
 
-        if export.lower() == 'y' or export.lower() == 'yes':
-            options = ["y", "n", "yes", "no"]
-            private_key = prompt_options(
-                "\t\tDo you want to save the private key encrypted? [Y/n]: ",
-                options,
-                "y",
-            )
-        else:
+        if export.lower() not in ("y", "yes"):
             exit(0)
 
         # The securelock the dApp's runtime runs (templates/src/ethernity_task.py
@@ -316,11 +329,16 @@ def main():
         for key, value in execution.to_env(config.read_execution()).items():
             write_env(key, value)
 
-        if private_key == 'y':
-            write_env("ENC_PRIVATE_KEY", ENC_PRIVATE_KEY)
+        # No plain key is written: the encrypted key of the wallet resolved
+        # above, which the template reads, or no key line where the
+        # configuration holds none of it; a PRIVATE_KEY line goes.
+        remove_env("PRIVATE_KEY")
+        if resolved_encrypted_key:
+            write_env("ENC_PRIVATE_KEY", resolved_encrypted_key)
         else:
-            write_env("PRIVATE_KEY", PRIVATE_KEY)
-
+            remove_env("ENC_PRIVATE_KEY")
+            print("\t\tsrc/.env holds no key: the configuration holds no encrypted key of this wallet. Publish with "
+                  "ECLD_PRIVATE_KEY and ECLD_KEY_PASSWORD to store one.")
 
 
         print("""
