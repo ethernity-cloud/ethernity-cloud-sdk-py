@@ -20,7 +20,7 @@ LITVM_ENV = "POX_SMART_CONTRACT_LITVM"
 # The commit of pox-smart-contract-litvm whose spec/ files the tests read and
 # whose abi/ files the ABI copies of this repository are (spec/README.md
 # "Pinning a copy").
-SOURCE_COMMIT = "6504390c"
+SOURCE_COMMIT = "33153c03"
 MANIFEST = "MANIFEST.sha256"
 # The directory of the local copies of SOURCE_COMMIT's spec/ files.
 COPY_DIR = Path(__file__).resolve().parent / "spec"

@@ -4,15 +4,14 @@
 
 The tests read `pox-smart-contract-litvm`'s `spec/` files with
 `git show <commit>:spec/<name>` at the commit `tests/litvm_checkout.py`
-names (`SOURCE_COMMIT`, 6504390c), from the checkout `POX_SMART_CONTRACT_LITVM`
+names (`SOURCE_COMMIT`, 33153c03), from the checkout `POX_SMART_CONTRACT_LITVM`
 names, else a `pox-smart-contract-litvm` beside this repository or beside a
 directory above it; each file is held to its line of that commit's
 `spec/MANIFEST.sha256`. Where no checkout holds the commit, the tests that
 read a spec file skip, naming the commit and `POX_SMART_CONTRACT_LITVM`.
-`test_spec_manifest.py` holds the spec files the SDK is held to (the four
-files `spec/README.md`'s table of consumers gives the SDKs, the files of
-suite 2 the securelock's and the publish's tests read, and the others the
-suite reads) to that manifest. `commands/pynithy/run/image_registry.abi` is
+`test_spec_manifest.py` holds the spec files the SDK is held to, the sixteen
+files `spec/README.md`'s table of consumers gives the SDKs, to that
+manifest. `commands/pynithy/run/image_registry.abi` is
 that commit's `abi/ECImageRegistryV4.json` (`test_image_registry_abi.py`).
 
 ## `e2e_testnet_cas.sh` — the CAS-attested testnet, end to end
@@ -122,7 +121,7 @@ a refused ready put leaves `self.probe` None.
 
 `test_suite2_handover_vectors.py` and `test_suite2_key_set_vectors.py`
 reproduce pox-smart-contract-litvm's `spec/handover.json` and
-`spec/key-set.json` at 6504390c with the securelock's own modules
+`spec/key-set.json` at 33153c03 with the securelock's own modules
 (`suite2_kem.py`, `suite2_hpke.py`, `suite2_handover.py`,
 `suite2_key_set.py`), reading them with `git show`
 (`tests/litvm_checkout.py` `suite2_spec`, each file held to its line of

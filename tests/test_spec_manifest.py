@@ -1,8 +1,9 @@
 """The specification files of pox-smart-contract-litvm the SDK is held to, at
-SOURCE_COMMIT (tests/litvm_checkout.py): spec/MANIFEST.sha256 at that commit
-names each of them in bytewise name order, and each file hashes to its line
-there; where neither a local copy nor a checkout holds the commit those tests
-skip. The local copies are ignored by git and none is tracked."""
+SOURCE_COMMIT (tests/litvm_checkout.py): the files spec/README.md's table of
+consumers ("Pinning a copy") gives the SDKs. spec/MANIFEST.sha256 at that
+commit names each of them in bytewise name order, and each file hashes to its
+line there; where neither a local copy nor a checkout holds the commit those
+tests skip. The local copies are ignored by git and none is tracked."""
 import subprocess
 
 import pytest
@@ -10,10 +11,10 @@ import pytest
 from tests.litvm_checkout import COPY_DIR, MANIFEST, REPO, SOURCE_COMMIT, copy_path, not_held, spec_bytes, spec_manifest
 
 SPEC_FILES = [
-    "abi-selectors.json", "broker-interface-id.json", "capability-record.json", "execution-spec.json",
-    "farm-invite.json", "handover.json", "heartbeat.json", "image-terms.json", "key-set.json",
-    "liveness-message.json", "metadata-keys.md", "reserved-prefixes.json", "result-v5.json", "secret-kinds.json",
-    "session-commits.json", "session-fence.json", "suite2-envelope.json", "time-statement.json",
+    "abi-selectors.json", "agent-objects.json", "broker-interface-id.json", "contract-blocks.json",
+    "execution-spec.json", "handover.json", "heartbeat.json", "image-terms.json", "key-set.json",
+    "metadata-keys.md", "output-seal.json", "reserved-prefixes.json", "secret-kinds.json", "session-commits.json",
+    "session-rows.json", "suite2-envelope.json",
 ]
 
 
