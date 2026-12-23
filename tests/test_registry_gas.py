@@ -1,4 +1,4 @@
-"""Every transaction the image registry is sent (addImage, registerImage,
+"""Every transaction the image registry is sent (registerImage,
 setImageCert, changeImageRewardAddress) carries the node's gas estimate plus
 30% as its gas limit, on every network, the rule of @ethernity-cloud/sdk-js's
 registry writes: a fixed limit of 9,000,000 fits no bloxberg block (10,000,000
@@ -16,11 +16,11 @@ from web3 import Web3
 from web3.exceptions import ContractLogicError
 
 from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
-from tests.test_fee_ceiling import ESTIMATE, GAS_LIMIT, _addimage_registration, _Fn, _image_registry, _Web3
+from tests.test_fee_ceiling import ESTIMATE, GAS_LIMIT, _Fn, _image_registry, _Web3
 
 NETWORKS = pytest.mark.parametrize("network", list(BlockchainNetworks), ids=lambda member: member.name)
 BLOXBERG = BlockchainNetworks.BLOXBERG_TESTNET
-POLYGON = BlockchainNetworks.POLYGON_MAINNET
+POLYGON = BlockchainNetworks.POLYGON_AMOY
 OWNER = "0x" + "77" * 20
 REWARD = "0x" + "88" * 20
 ALREADY = "execution reverted: Image hash is already in registry"
@@ -91,18 +91,6 @@ def test_a_registry_send_is_estimated_from_the_publishing_wallet_and_takes_the_e
     assert w3.eth.calls[-3:] == SENT
 
 
-@NETWORKS
-def test_the_addimage_registration_takes_the_estimate_plus_30_percent_under_both_version_keys(
-        monkeypatch, tmp_path, network):
-    """No fixed limit on bloxberg (9,000,000 before) or elsewhere (1,200,000)."""
-    w3 = _Chain()
-    registry, function, waits = _addimage_registration(monkeypatch, tmp_path, network, w3)
-    assert registry.register_securelock_image("certificate") is True
-    assert [options["gas"] for options in function.built] == [GAS_LIMIT, GAS_LIMIT]
-    assert function.estimated == 2 * [{"from": registry.acct.address}]
-    assert waits == [5, 5]
-
-
 @pytest.mark.parametrize("network", [BLOXBERG, POLYGON], ids=lambda member: member.name)
 def test_register_image_set_image_cert_and_the_reward_address_take_the_estimate_plus_30_percent(
         monkeypatch, tmp_path, network):
@@ -155,38 +143,6 @@ def test_a_simulation_that_reverts_stops_the_send_before_the_estimate(monkeypatc
     assert str(refusal.value) == f"Registering demo v3: the image registry refuses it ({NOT_FOUND})"
     assert function.estimated == [] and function.built == []
     assert w3.eth.calls == []
-
-
-def test_an_estimate_refused_at_the_addimage_registration_ends_it_at_once(monkeypatch, tmp_path):
-    """One wait and one estimate: the refusal is not tried again, and nothing
-    is built, signed or sent."""
-    w3 = _Chain()
-    registry, _, waits = _addimage_registration(monkeypatch, tmp_path, BLOXBERG, w3)
-    function = _NoEstimate(ValueError("out of gas"))
-    registry.image_registry_contract = types.SimpleNamespace(
-        functions=types.SimpleNamespace(addImage=lambda *arguments: function))
-    with pytest.raises(_module().RegistryRefusal) as refusal:
-        registry.register_securelock_image("certificate")
-    assert str(refusal.value) == (
-        "Registering demo v3 as QmImage: no gas estimate, the transaction would revert (out of gas)")
-    assert len(function.estimated) == 1 and function.built == []
-    assert w3.eth.calls == []
-    assert waits == [5]
-
-
-def test_an_image_already_in_the_registry_is_skipped_at_the_estimate(monkeypatch, tmp_path, capsys):
-    """Under each version key, with nothing sent."""
-    w3 = _Chain()
-    registry, _, waits = _addimage_registration(monkeypatch, tmp_path, BLOXBERG, w3)
-    function = _NoEstimate(ContractLogicError(ALREADY))
-    registry.image_registry_contract = types.SimpleNamespace(
-        functions=types.SimpleNamespace(addImage=lambda *arguments: function))
-    assert registry.register_securelock_image("certificate") is None
-    out = capsys.readouterr().out
-    for version_key in ("v3", "1"):
-        assert f"securelock already registered under version '{version_key}' (skipping)" in out
-    assert function.built == [] and w3.eth.calls == []
-    assert waits == [5, 5]
 
 
 def test_the_module_names_no_gas_limit_but_a_plain_transfers():

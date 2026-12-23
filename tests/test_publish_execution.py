@@ -18,15 +18,27 @@ from ethernity_cloud_sdk_py.commands import execution
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+# ecld-publish with the read of the network's PoX (pox_check.read_pox)
+# answering the row's PoX 2.0, so that no chain is reached.
+_PUBLISH = """
+from ethernity_cloud_sdk_py.commands import pox_check
+from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
+row = BlockchainNetworks.BLOXBERG_TESTNET
+pox_check.read_pox = lambda rpc_url, address, state: (
+    "2.0", row.image_registry_contract_address, BlockchainNetworks.get_esr_contract_address(row.name))
+from ethernity_cloud_sdk_py.cli import main_publish
+main_publish()
+"""
+
+
 def _ecld_publish(tmp_path, block):
     (tmp_path / ".config.json").write_text(json.dumps({
         "PROJECT_NAME": "demo", "BLOCKCHAIN_NETWORK": "BLOXBERG_TESTNET", "DAPP_TYPE": "Pynithy",
         "VERSION": "v3", "EXECUTION": block}), encoding="utf-8")
     env = {name: value for name, value in os.environ.items() if not name.startswith("ECLD_")}
     env.update(PYTHONPATH=REPO_ROOT, PYTHONIOENCODING="utf-8", ECLD_NON_INTERACTIVE="1")
-    return subprocess.run(
-        [sys.executable, "-c", "from ethernity_cloud_sdk_py.cli import main_publish; main_publish()"],
-        cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8")
+    return subprocess.run([sys.executable, "-c", _PUBLISH],
+                          cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8")
 
 
 @pytest.mark.parametrize("block, message", [

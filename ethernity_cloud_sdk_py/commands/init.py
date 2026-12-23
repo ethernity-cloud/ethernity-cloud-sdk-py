@@ -7,7 +7,7 @@ import getpass
 from pathlib import Path
 from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks, dAppTypes, TemplateConfig
 from ethernity_cloud_sdk_py.commands.config import Config, config
-from ethernity_cloud_sdk_py.commands import execution
+from ethernity_cloud_sdk_py.commands import execution, pox_check
 from ethernity_cloud_sdk_py.commands.cli_env import env_str, env_bool, non_interactive, die, resolve
 from ethernity_cloud_sdk_py.commands.pynithy.run.image_registry import ImageRegistry
 
@@ -312,13 +312,17 @@ def main():
     )
 
     # ECLD_BLOCKCHAIN_NETWORK accepts either the enum name (BLOXBERG_TESTNET)
-    # or the display name ("Bloxberg Testnet").
+    # or the display name ("Bloxberg Testnet"). Every network of the table is
+    # offered, those without contracts too: ecld-build refuses them
+    # (pox_check). A name of no network of the table, a mainnet's among them,
+    # ends init with the 1.x package that serves it.
     env_network = env_str("ECLD_BLOCKCHAIN_NETWORK")
-    if env_network and "_" in env_network:
-        for display in display_options_list:
-            if BlockchainNetworks.get_enum_name(display).lower() == env_network.lower():
-                os.environ["ECLD_BLOCKCHAIN_NETWORK"] = display
-                break
+    if env_network:
+        member = next((m for m in BlockchainNetworks if env_network.lower() in (m.name.lower(), m.display_name.lower())),
+                      None)
+        if member is None:
+            die(pox_check.unknown_network(env_network))
+        os.environ["ECLD_BLOCKCHAIN_NETWORK"] = member.display_name
 
     selected_display_option = prompt_options(
         prompt_message,
@@ -338,7 +342,7 @@ def main():
 
     if BLOCKCHAIN_CONFIG.is_unsafe:
         sibling = BLOCKCHAIN_CONFIG.cas_variant.display_name
-        print(f"{BLOCKCHAIN_CONFIG.display_name} runs your dApp WITHOUT a CAS, on the chain and contracts of {sibling},")
+        print(f"{BLOCKCHAIN_CONFIG.display_name} runs your dApp WITHOUT a CAS, on the chain of {sibling},")
         print("for SGX platforms the CAS cannot attest (EPID-only, SGX1). Its enclaves are debug-signed and")
         print("sign their own certificates from their measurement: a result proves which image ran, not that")
         print(f"an enclave ran it. The securelock is registered as <project>-unsafe; choose {sibling} for")
@@ -475,7 +479,6 @@ def main():
     config.write("IPFS_ENDPOINT", custom_url)
     config.write("IPFS_TOKEN", ipfs_token or "")
     config.write("VERSION", 0)
-    config.write("PREDECESSOR_HASH_SECURELOCK", "")
 
     configure_esr()
     configure_execution()

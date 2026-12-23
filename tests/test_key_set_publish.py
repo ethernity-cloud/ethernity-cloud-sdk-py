@@ -43,9 +43,9 @@ def test_the_road_of_every_network_of_the_sdk():
         trustedzone = member.template_image["Pynithy"].trusted_zone_image
         roads[member.name] = ksp.road(member, trustedzone)
     assert roads == {
-        "BLOXBERG_MAINNET": None, "BLOXBERG_TESTNET": "attested", "BLOXBERG_TESTNET_UNSAFE": "unsafe",
-        "POLYGON_MAINNET": None, "POLYGON_AMOY": "attested", "POLYGON_AMOY_UNSAFE": "unsafe", "IOTEX_TESTNET": None,
-        "ETHEREUM_SEPOLIA": "attested", "ETHEREUM_SEPOLIA_UNSAFE": "unsafe", "LITVM_LITEFORGE": "attested",
+        "BLOXBERG_TESTNET": "attested", "BLOXBERG_TESTNET_UNSAFE": "unsafe",
+        "POLYGON_AMOY": None, "POLYGON_AMOY_UNSAFE": "unsafe", "IOTEX_TESTNET": None,
+        "ETHEREUM_SEPOLIA": None, "ETHEREUM_SEPOLIA_UNSAFE": "unsafe", "LITVM_LITEFORGE": None,
         "LITVM_LITEFORGE_UNSAFE": "unsafe"}
 
 

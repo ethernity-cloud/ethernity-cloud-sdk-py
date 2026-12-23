@@ -286,45 +286,20 @@ taken-over one left to `release`, `stop`, also without a docker binary,
 is kept with the notice naming it, and `exit_on_interrupt` making a SIGTERM
 or SIGHUP raise KeyboardInterrupt.
 
-## The pin on the public IPFS API
+## The networks of this release
 
-`test_ipfs_client_pin.py` runs `IPFSClient.pin`, which a publish on a
-first-generation image registry asks of the public IPFS API, with
-`requests.post` and the module's clock replaced. The bounds are held by
-value: 5 attempts, 10 s between two, 30 s to connect and for a `pin/ls`,
-120 s of silence, a byte at a read. The `pin/add` is asked with
-`recursive=true&progress=true` under the client's `Authorization` header and
-`Accept-Encoding: identity`, and read as a stream, its two timeouts cut to
-the time the pin has left; the pin is true at the line that names the CID
-among its `Pins`, after progress lines in the forms of Kubo 0.4.23 and of
-later versions or at once, with nothing printed. The lines are put together
-from the pieces the reads return (lines split and joined, a byte each), and
-a last line without a line feed is read. An answer that ends without the pin
-line, a read timeout or a dropped connection mid-stream, a request that gets
-no answer, an error line and a status that is no refusal are each followed
-by `pin/ls` under the `Authorization` header alone: a CID it lists is pinned
-after one `pin/add`, and anything else (the API's "not pinned", another CID
-listed, the CID listed under a 500, `Keys` that are a string holding the CID
-or a number, a 503, no answer) is followed 10 s later by another `pin/add`,
-with `the pin took 2 attempts` printed when that one reports the pin. Five
-attempts without a pin are false with what the last one ended with printed
-once: the answer's end (a line whose `Pins` do not name the CID, or are a
-string holding it, an object keyed by it, a number or `true`, is not its
-pin), the exception, the status and the first 300 characters of the body, or
-the error line's `Message` (which may name the CID). A 401 and a 403 are
-false after one request, at the first attempt and at a later one, with the
-status and the body printed. The body of a status is read as far as its
-first 300 characters, 1200 bytes of UTF-8, and left when the pin's time runs
-out. Once the pin's time has passed no attempt starts and no `pin/ls` is
-asked; an answer still arriving then, in lines or in bytes without a line
-end, is left at the next piece a read returns, the line that piece completes
-is still read, and a pin given no time makes no request. Under the publish's
-spinner a pin is one line and a repeated pin one more. Three cases run over
-HTTP against an `http.server` on the loopback interface: the pin read from a
-chunked stream asked with `Accept-Encoding: identity`, a silent answer left
-at the silence bound, before the server ends it, and settled by `pin/ls`,
-and a pin line read when it arrives in an answer without chunks or a length
-that stays open.
+`test_unsafe_network.py` holds the table of `commands/enums.py`: the PoX 2.0
+testnets and their -unsafe twins and no mainnet, the bloxberg testnet's row
+to the contracts of its PoX 2.0 (PoX, ECImageRegistryV4, SessionRegistry of
+rules form 2, ValidatorRegistry, state registry, trustedzone and its tag),
+every other row without a contract, and each row's trustedzone name.
+`test_pox_check.py` holds `commands/pox_check.py`: the three views of the PoX
+to `spec/abi-selectors.json`, the refusal of a network the release holds no
+row of (with the 1.x package), of a row without its contracts (no read
+made), of a `VERSION()` other than `2.0`, another image registry and, with
+saved state on, another state registry; `ecld-build` and `ecld-publish`
+ending at a refusal with nothing else done, and `ecld-init` offering every
+row and ending at a mainnet's word.
 
 ## The execution object
 
@@ -352,11 +327,11 @@ EIP-1559 network of the table are held by value. At the image registry's
 transaction options (`ImageRegistry._transaction_options`, the module
 imported from a directory holding a `.config.json`) and at the
 SessionRegistry's fee fields (`session_registry.fee_fields`), each case on
-both: Polygon mainnet's default ceiling of 500 gwei (a base fee of 425 gwei
-gives `maxFeePerGas` 499.5 gwei, 426 is refused after one read of the block,
+both: Polygon Amoy's default ceiling of 64 gwei (a base fee of 29 gwei
+gives `maxFeePerGas` 63.9 gwei, 30 is refused after one read of the block,
 with one text for both sends; a fee equal to the ceiling is sent and a fee
 one wei above it is refused);
-`ECLD_MAX_FEE_PER_GAS` as the ceiling, above and below Polygon mainnet's
+`ECLD_MAX_FEE_PER_GAS` as the ceiling, above and below Polygon Amoy's
 default and on every EIP-1559 network of the table; an empty value leaving
 the default; a value that is not a positive whole number in up to 30 digits
 alone (a number with spaces around it, one of 31 digits and one of 5000,
@@ -364,18 +339,14 @@ more than `int()` converts by default, included) refused with the variable
 and the value named, before the block is read, and one of 30 digits taken as
 the ceiling; a network of legacy transactions (bloxberg) taking its gas
 price whatever the variable holds.
-An `addImage` transaction is not built and `ImageRegistry._send` raises
-above the ceiling, with nothing signed.
-`ImageRegistry.register_securelock_image`, the registration on a registry
-that takes an image by `addImage`, raises the refusal after one read of the
-block, with nothing built and no second attempt; at a base fee the ceiling
-admits it reads the block before each of its two transactions and again as
-it builds each, and on bloxberg it reads none. `ecld-publish`'s main
+`ImageRegistry._send` raises above the ceiling, with nothing built or
+signed. `ecld-publish`'s main
 (`commands/publish.py`) runs in-process from the key to the publish script,
-its image registry the real one over the stand-in chain, the ownership check
+its network check answering the member, its image registry the real one
+over the stand-in chain, the ownership check
 and the publish script (which posts the session, pins the image and sends
 the registration) replaced by recorders and every request of `requests`
-recorded: above the ceiling (on Polygon mainnet, and on every EIP-1559
+recorded: above the ceiling (on Polygon Amoy, and on every EIP-1559
 network at a base fee equal to its default ceiling), and on a variable it
 cannot read, it stops at the step after the gas balance with the refusal
 printed and exit code 1, having reached neither recorder, made no request
@@ -389,15 +360,12 @@ networks' default ceilings.
 `test_registry_gas.py` runs the image registry's sends over the stand-ins of
 `test_fee_ceiling.py`, whose contract function gives a gas estimate of
 1,074,333 (the gas of the addImage of 2026-12-08 on the bloxberg testnet PoX
-1.0 copy). On every network of the table a send (`ImageRegistry._send`) and
-the `addImage` registration under both version keys are estimated from the
-publishing wallet and built with the estimate plus 30% (1,396,632), not the
-fixed 9,000,000 of bloxberg or 1,200,000 of the other networks;
-`registerImage`, `setImageCert` and `changeImageRewardAddress` take it too.
+1.0 copy). On every network of the table a send (`ImageRegistry._send`) is
+estimated from the publishing wallet and built with the estimate plus 30%
+(1,396,632); `registerImage`, `setImageCert` and `changeImageRewardAddress`
+take it too.
 An estimate the node does not give (a revert, a node error) raises
 `RegistryRefusal` with the transaction and the node's reason, with no nonce
 or fee read and nothing built, signed or sent; a simulation that reverts
-raises it before the estimate is asked. At the `addImage` registration such
-a refusal ends it after one attempt, and an image already in the registry
-is skipped under each version key with nothing sent. The only integer of
+raises it before the estimate is asked. The only integer of
 five digits or more in `image_registry.py` is the 21000 of a plain transfer.

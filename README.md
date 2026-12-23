@@ -55,37 +55,38 @@ The sdk has been tested on the following operating systems:
 - linux (Ubuntu 20.04)
 
 ## Blockchain compatibility
+This release builds and publishes for the PoX 2.0 networks alone. A project
+of a network whose PoX is not 2.0, a mainnet's among them, is built and
+published with the 1.x package: `pip install "ethernity-cloud-sdk-py<2"`.
+`ecld-init` offers every network of the table below; before anything else
+`ecld-build` and `ecld-publish` refuse a network whose PoX 2.0 contracts this
+release does not hold (`This release holds no PoX 2.0 contract of
+<network>.`) and, by one read of its PoX, one whose `VERSION()` is not `2.0`
+or whose image registry, or with saved state its state registry, is not the
+release's.
 - Bloxberg:
-    - Testnet - tested and working. CAS-attested: the securelock is
-      provisioned by the ethernity-cas validator set exactly as on mainnet.
-      `ecld-publish` registers the image in the ImageRegistry
-      (ECImageRegistryV3, `0xa372a6e1...`) before anything discloses its
-      name, which makes the name the publishing wallet's; then registers the
-      securelock session on-chain in the SessionRegistry (`0x78f0c5E9...`),
-      which takes it only from that wallet, resolves a CAS from the
-      ValidatorRegistry (`0xc346BfFC...`, or `ECLD_CAS_ADDR=host:port`) for
-      the compose and the certificate harvest, and links the session to the
+    - Testnet - PoX 2.0 `0x692De5b4...`, image registry ECImageRegistryV4
+      `0xB7542D79...`, SessionRegistry `0xD072e752...` (rules per service),
+      ValidatorRegistry `0xb45C7274...`, state registry `0x375C4812...`; the
+      trustedzone `etny-pynithy-testnet-pox20`. CAS-attested: the securelock
+      is provisioned by the ethernity-cas validator set.
+      `ecld-publish` registers the image in the image registry before
+      anything discloses its name, which makes the name the publishing
+      wallet's; then registers the securelock session on-chain in the
+      SessionRegistry, which takes it only from that wallet, resolves a CAS
+      from the ValidatorRegistry (or `ECLD_CAS_ADDR=host:port`) for the
+      compose and the certificate harvest, and links the session to the
       published image. `ecld-build` signs the securelock `--production`.
       The certificate is harvested on an SGX host or, without one,
-      extracted by publickey.ethernity.cloud, which fetches the image from
-      the publish's IPFS node and attests it through a CAS member it
-      resolves from the ValidatorRegistry. `tests/e2e_testnet_cas.sh` runs the whole
-      path -- init, build, publish, one task, and the CAS validators'
-      verdict on it. Amoy, IoTeX and Sepolia have no ethernity-cas
-      deployment: their enclaves are debug-signed and sign their own
-      certificates from their measurement, and `ecld-publish` registers no
-      CAS session for them.
+      extracted by publickey.ethernity.cloud. `tests/e2e_testnet_cas.sh`
+      runs the whole path -- init, build, publish, one task, and the CAS
+      validators' verdict on it.
     - Testnet unsafe (no CAS) - the unsafe network beside the testnet (see
-      "The testnets and their unsafe networks").
-    - Mainnet - to be provided during the following updates
-- LitVM:
-    - LiteForge - CAS-attested the same way, by LitVM's own ethernity-cas
-      validator set (SessionRegistry `0xfA70B5Df...`, ValidatorRegistry
-      `0xbE3759f3...`, ECImageRegistryV3 `0xAf8Ce291...`).
-    - LiteForge unsafe (no CAS) - the unsafe network beside LiteForge.
-- Polyhon:
-    - Amoy Testnet - to be provided during the following updates
-    - Mainnet - to be provided during the following updates
+      "The testnets and their unsafe networks"); its contracts are not in
+      this release yet.
+- Polygon Amoy, LitVM LiteForge, Ethereum Sepolia (each with its unsafe
+  network) and the IoTeX testnet: their PoX 2.0 contracts are not in this
+  release yet.
 
 ### Scripts
 
@@ -177,9 +178,8 @@ The sdk has been tested on the following operating systems:
   publish runs its own node. For an API of your own that requires one,
   `IPFS_TOKEN` (or `ECLD_IPFS_TOKEN`) is sent verbatim as the `Authorization`
   header, on the image upload and on the session body's add alike; your own
-  node needs none. On a network whose image registry records images
-  before their certificate (the bloxberg testnet), the publish registers the
-  image from your wallet first (`registerImage`, with your node's address),
+  node needs none. The image registry records images before their
+  certificate: the publish registers the image from your wallet first (`registerImage`, with your node's address),
   has the certificate extracted (on your SGX host, or by
   publickey.ethernity.cloud, which fetches the image from your node or the
   bootnode and reports its progress) and writes it from the same wallet
@@ -201,37 +201,17 @@ The sdk has been tested on the following operating systems:
   it opens to the bootnode, as a node behind NAT is. `ECLD_IPFS_PEERS`
   (comma-separated multiaddrs, default the bootnode) are the peers it keeps
   connected to, and `ECLD_KUBO_IMAGE` (default `ipfs/kubo:release`) the
-  docker image it runs. On such a registry the publish waits up to three
-  minutes for the service to queue the image from the chain event before
-  posting the hash itself. On a network whose image registry records an
-  image only with its certificate (the registry's first generation: bloxberg
-  mainnet, Polygon mainnet) nothing is on chain for the bootnode to pin
-  before the certificate exists, so a publish that runs its own node pins
-  the compose and the image on the public IPFS API (`ipfs.ethernity.cloud`)
-  before the certificate is extracted. That API takes a pin only with a
-  writer token, `IPFS_TOKEN` (or `ECLD_IPFS_TOKEN`); without one the publish
-  stops there, before anything is on chain. Each pin is asked with its
-  progress (`pin/add` with `progress=true`), so the API answers with a line
-  every half second while it fetches the blocks from your node and with one
-  that names the CID once the pin is complete. When an answer ends without
-  that line, breaks, stays silent for two minutes or is an error, the
-  publish asks the API whether it holds the pin (`pin/ls`), and when it does
-  not it asks for the pin again ten seconds later; a pin is asked five times
-  at most, and not again once an hour has passed since the first. A pin that
-  took more than one attempt says how many. A token the API refuses (a 401
-  or 403) ends the pin at once, and a pin that fails ends the publish with
-  what its last attempt ended with: the status and the start of the API's
-  answer, its error message, how the connection failed, that the answer
-  ended without the pin, or that the pin's time ran out.
+  docker image it runs. The publish waits up to three minutes for the
+  extraction service to queue the image from the chain event before posting
+  the hash itself.
 
   The fee per gas: on a network that sends EIP-1559 transactions (Polygon
-  mainnet and Amoy, Ethereum Sepolia, LitVM LiteForge, the IoTeX testnet)
+  Amoy, Ethereum Sepolia, LitVM LiteForge, the IoTeX testnet)
   every transaction of the publish offers the latest block's base fee plus a
-  tenth, plus the network's priority fee (32 gwei on Polygon), as its
+  tenth, plus the network's priority fee (32 gwei on Amoy), as its
   `maxFeePerGas`, and none is sent above a ceiling. The default ceiling is
-  the network's: 500 gwei on Polygon mainnet, which admits a base fee up to
-  425.4 gwei, 64 on Amoy, 15 on Sepolia, 2 on LitVM LiteForge and 1500 on the
-  IoTeX testnet. `ECLD_MAX_FEE_PER_GAS` in the environment, a positive whole
+  the network's: 64 gwei on Amoy, which admits a base fee up to 29.09 gwei,
+  15 on Sepolia, 2 on LitVM LiteForge and 1500 on the IoTeX testnet. `ECLD_MAX_FEE_PER_GAS` in the environment, a positive whole
   number of gwei, is the ceiling instead, on whichever of those networks the
   publish runs:
   ```sh
@@ -252,8 +232,8 @@ The sdk has been tested on the following operating systems:
   a session, pins the image or sends a transaction, and again at each send,
   from the base fee of the block that is the latest then. Above the ceiling
   it stops with exit code 1 and a message that states the base fee, the fee,
-  the ceiling and what set it (`Polygon Mainnet: a base fee of 426 gwei puts
-  the fee per gas at 500.6 gwei, above the network's default ceiling of 500
+  the ceiling and what set it (`Polygon Amoy: a base fee of 30 gwei puts
+  the fee per gas at 65 gwei, above the network's default ceiling of 64
   gwei (ECLD_MAX_FEE_PER_GAS sets another, in whole gwei)`). A value of the
   variable that is not a positive whole number in up to 30 digits alone
   (`500 gwei`, `1.5`, `0`, a number with spaces around it) stops it the same
@@ -266,9 +246,8 @@ The sdk has been tested on the following operating systems:
   node gives no estimate for would revert, and the publish stops with the
   node's reason before it signs or sends it.
   `ecld-run` and the dApp's `src/ethernity_task.py` send through the runner
-  (ethernity-cloud-runner-py), which bounds the fee of its own transactions:
-  500 gwei on Polygon mainnet by default, and the same variable for another
-  ceiling. Runner 0.5.38 is the first that does both; this package requires
+  (ethernity-cloud-runner-py), which bounds the fee of its own transactions,
+  and the same variable sets another ceiling. Runner 0.5.38 is the first that does both; this package requires
   the runner of the PoX 2.0 line, 2.0.0b2 up to below 3.0.0.
 
 - **Test (local, no chain)**: To run your backend locally with the enclave's own
@@ -394,15 +373,17 @@ The sdk has been tested on the following operating systems:
   runner takes the nested object and the relay rate once it carries the
   PoX 2.0 execution object; until then they are inert for `runner.run`.
 
-- **The testnets and their unsafe networks**: `Bloxberg Testnet` (`BLOXBERG_TESTNET`),
-  `LitVM LiteForge` (`LITVM_LITEFORGE`) and `Ethereum Sepolia` (`ETHEREUM_SEPOLIA`)
-  run your securelock in an enclave
+- **The testnets and their unsafe networks**: `Bloxberg Testnet` (`BLOXBERG_TESTNET`)
+  runs your securelock in an enclave
   attested through that chain's Ethernity CAS validator set, on nodes whose
-  platform the CAS can attest (DCAP). Each has an unsafe network beside it,
-  `Bloxberg Testnet unsafe (no CAS)` (`BLOXBERG_TESTNET_UNSAFE`), `LitVM
-  LiteForge unsafe (no CAS)` (`LITVM_LITEFORGE_UNSAFE`) and `Ethereum Sepolia
-  unsafe (no CAS)` (`ETHEREUM_SEPOLIA_UNSAFE`): the same chain and
-  contracts, for hardware SGX platforms the CAS cannot attest (EPID-only,
+  platform the CAS can attest (DCAP), and so do `LitVM LiteForge`, `Ethereum
+  Sepolia` and `Polygon Amoy` once their PoX 2.0 is in this release. Each has
+  an unsafe network beside it, `Bloxberg Testnet unsafe (no CAS)`
+  (`BLOXBERG_TESTNET_UNSAFE`), `LitVM LiteForge unsafe (no CAS)`
+  (`LITVM_LITEFORGE_UNSAFE`), `Ethereum Sepolia unsafe (no CAS)`
+  (`ETHEREUM_SEPOLIA_UNSAFE`) and `Polygon Amoy unsafe (no CAS)`
+  (`POLYGON_AMOY_UNSAFE`): the same chain, with contracts of its own, for
+  hardware SGX platforms the CAS cannot attest (EPID-only,
   SGX1). No CAS: enclaves are debug-signed and self-signed from their
   measurement, so a result proves which image ran but not that an enclave ran
   it. No LAS either: neither the composes nor the image tree `ecld-build`
@@ -410,9 +391,8 @@ The sdk has been tested on the following operating systems:
   trustedzone on nothing else, so a dApp that runs without a CAS always says
   so in the network it names. A dApp publishes one securelock per network from
   two project directories with the same project name: the unsafe one is
-  registered as `<project>-unsafe` and runs on the `etny-pynithy-testnet-unsafe`
-  (`ecld-pynithy-litvm-testnet-unsafe`) trustedzone. Mainnet has no unsafe
-  network.
+  registered as `<project>-unsafe` and runs on the network's -unsafe
+  trustedzone (`etny-pynithy-testnet-pox20-unsafe` on bloxberg).
 
 - **Inspect (read-only)**: To read enclave and on-chain diagnostics — network,
   trustedzone/securelock registration, and ESR state — without spending gas, run:

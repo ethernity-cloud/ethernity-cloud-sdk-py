@@ -1,5 +1,5 @@
-"""The ceiling of the fee per gas on an EIP-1559 network: Polygon mainnet's
-default of 500 gwei, ECLD_MAX_FEE_PER_GAS over a network's default, the
+"""The ceiling of the fee per gas on an EIP-1559 network: Polygon Amoy's
+default of 64 gwei, ECLD_MAX_FEE_PER_GAS over a network's default, the
 refusal at the image registry's and the SessionRegistry's sends, and
 ecld-publish stopping beside its gas balance check before a session is
 posted, an image pinned or a transaction sent. No network: web3 is replaced.
@@ -18,7 +18,7 @@ from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
 from ethernity_cloud_sdk_py.commands.pynithy import session_registry
 from ethernity_cloud_sdk_py.commands.spinner import Spinner
 
-POLYGON = BlockchainNetworks.POLYGON_MAINNET
+POLYGON = BlockchainNetworks.POLYGON_AMOY
 LITVM = BlockchainNetworks.LITVM_LITEFORGE
 BLOXBERG = BlockchainNetworks.BLOXBERG_TESTNET
 VARIABLE = "ECLD_MAX_FEE_PER_GAS"
@@ -30,22 +30,22 @@ ESTIMATE = 1_074_333
 GAS_LIMIT = 1_396_632
 STEP = "Checking the fee per gas"
 
-REFUSAL_AT_500 = ("Polygon Mainnet: a base fee of 426 gwei puts the fee per gas at 500.6 gwei, "
-                  "above the network's default ceiling of 500 gwei "
-                  "(ECLD_MAX_FEE_PER_GAS sets another, in whole gwei)")
-REFUSAL_AT_600 = ("Polygon Mainnet: a base fee of 517 gwei puts the fee per gas at 600.7 gwei, "
+REFUSAL_AT_64 = ("Polygon Amoy: a base fee of 30 gwei puts the fee per gas at 65 gwei, "
+                 "above the network's default ceiling of 64 gwei "
+                 "(ECLD_MAX_FEE_PER_GAS sets another, in whole gwei)")
+REFUSAL_AT_600 = ("Polygon Amoy: a base fee of 517 gwei puts the fee per gas at 600.7 gwei, "
                   "above the ceiling of 600 gwei that ECLD_MAX_FEE_PER_GAS sets")
-REFUSAL_AT_100 = ("Polygon Mainnet: a base fee of 62 gwei puts the fee per gas at 100.2 gwei, "
+REFUSAL_AT_100 = ("Polygon Amoy: a base fee of 62 gwei puts the fee per gas at 100.2 gwei, "
                   "above the ceiling of 100 gwei that ECLD_MAX_FEE_PER_GAS sets")
 LITVM_REFUSAL = ("LitVM LiteForge: a base fee of 3 gwei puts the fee per gas at 3.3 gwei, "
                  "above the network's default ceiling of 2 gwei "
                  "(ECLD_MAX_FEE_PER_GAS sets another, in whole gwei)")
 
-# The highest base fee Polygon mainnet's default ceiling admits, in wei:
-# int(425_454_545_455 * 1.1) + 32 gwei is 500 gwei to the wei.
-BASE_FEE_AT_THE_CEILING = 425_454_545_455
-REFUSAL_ONE_WEI_ABOVE = ("Polygon Mainnet: a base fee of 425.454545456 gwei puts the fee per gas at "
-                         "500.000000001 gwei, above the network's default ceiling of 500 gwei "
+# The highest base fee Polygon Amoy's default ceiling admits, in wei:
+# int(29_090_909_091 * 1.1) + 32 gwei is 64 gwei to the wei.
+BASE_FEE_AT_THE_CEILING = 29_090_909_091
+REFUSAL_ONE_WEI_ABOVE = ("Polygon Amoy: a base fee of 29.090909092 gwei puts the fee per gas at "
+                         "64.000000001 gwei, above the network's default ceiling of 64 gwei "
                          "(ECLD_MAX_FEE_PER_GAS sets another, in whole gwei)")
 
 
@@ -54,7 +54,7 @@ def gwei(amount):
 
 
 def polygon_fees(base_fee_gwei):
-    """The fee fields of a Polygon mainnet transaction at that base fee: the
+    """The fee fields of a Polygon Amoy transaction at that base fee: the
     base fee plus a tenth, plus the network's priority fee of 32 gwei."""
     return {"type": 2, "maxFeePerGas": int(gwei(base_fee_gwei) * 1.1) + gwei(32),
             "maxPriorityFeePerGas": gwei(32)}
@@ -195,39 +195,39 @@ SENDS = [pytest.param(_image_registry_fees, id="image registry"),
 REFUSED_AS = {_image_registry_fees: Exception, _session_registry_fees: SystemExit}
 
 
-def test_polygon_mainnets_default_ceiling_is_500_gwei():
+def test_polygon_amoys_default_ceiling_is_64_gwei():
     assert POLYGON.is_eip1559
-    assert POLYGON.max_fee_per_gas == 500
+    assert POLYGON.max_fee_per_gas == 64
     assert POLYGON.max_priority_fee_per_gas == 32
 
 
 def test_the_default_ceilings_and_priority_fees_of_the_eip1559_networks():
     assert {member.name: (member.max_fee_per_gas, member.max_priority_fee_per_gas)
             for member in BlockchainNetworks if member.is_eip1559} == {
-        "POLYGON_MAINNET": (500, 32), "POLYGON_AMOY": (64, 32), "POLYGON_AMOY_UNSAFE": (64, 32),
+        "POLYGON_AMOY": (64, 32), "POLYGON_AMOY_UNSAFE": (64, 32),
         "IOTEX_TESTNET": (1500, 1), "ETHEREUM_SEPOLIA": (15, 1), "ETHEREUM_SEPOLIA_UNSAFE": (15, 1),
         "LITVM_LITEFORGE": (2, 0), "LITVM_LITEFORGE_UNSAFE": (2, 0)}
 
 
 @pytest.mark.parametrize("send", SENDS)
-def test_at_the_default_a_base_fee_of_425_gwei_is_sent_on_polygon_mainnet(monkeypatch, tmp_path, send):
-    assert send(monkeypatch, tmp_path, POLYGON, _Web3(gwei(425))) == polygon_fees(425)
-    assert polygon_fees(425)["maxFeePerGas"] == 499_500_000_000
+def test_at_the_default_a_base_fee_of_29_gwei_is_sent_on_polygon_amoy(monkeypatch, tmp_path, send):
+    assert send(monkeypatch, tmp_path, POLYGON, _Web3(gwei(29))) == polygon_fees(29)
+    assert polygon_fees(29)["maxFeePerGas"] == 63_900_000_000
 
 
 @pytest.mark.parametrize("send", SENDS)
-def test_at_the_default_a_base_fee_of_426_gwei_is_refused_on_polygon_mainnet(monkeypatch, tmp_path, send):
+def test_at_the_default_a_base_fee_of_30_gwei_is_refused_on_polygon_amoy(monkeypatch, tmp_path, send):
     """After one read of the block."""
-    w3 = _Web3(gwei(426))
+    w3 = _Web3(gwei(30))
     with pytest.raises(REFUSED_AS[send]) as refusal:
         send(monkeypatch, tmp_path, POLYGON, w3)
-    assert str(refusal.value) == REFUSAL_AT_500
+    assert str(refusal.value) == REFUSAL_AT_64
     assert w3.eth.calls.count("get_block") == 1
 
 
 @pytest.mark.parametrize("send", SENDS)
 def test_a_fee_equal_to_the_ceiling_is_sent_and_one_wei_above_it_is_refused(monkeypatch, tmp_path, send):
-    assert send(monkeypatch, tmp_path, POLYGON, _Web3(BASE_FEE_AT_THE_CEILING))["maxFeePerGas"] == gwei(500)
+    assert send(monkeypatch, tmp_path, POLYGON, _Web3(BASE_FEE_AT_THE_CEILING))["maxFeePerGas"] == gwei(64)
     with pytest.raises(REFUSED_AS[send]) as refusal:
         send(monkeypatch, tmp_path, POLYGON, _Web3(BASE_FEE_AT_THE_CEILING + 1))
     assert str(refusal.value) == REFUSAL_ONE_WEI_ABOVE
@@ -264,10 +264,10 @@ def test_the_variable_is_the_ceiling_on_every_eip1559_network(monkeypatch, tmp_p
 @pytest.mark.parametrize("send", SENDS)
 def test_an_empty_variable_leaves_the_networks_default(monkeypatch, tmp_path, send):
     monkeypatch.setenv(VARIABLE, "")
-    assert send(monkeypatch, tmp_path, POLYGON, _Web3(gwei(425))) == polygon_fees(425)
+    assert send(monkeypatch, tmp_path, POLYGON, _Web3(gwei(29))) == polygon_fees(29)
     with pytest.raises(REFUSED_AS[send]) as refusal:
-        send(monkeypatch, tmp_path, POLYGON, _Web3(gwei(426)))
-    assert str(refusal.value) == REFUSAL_AT_500
+        send(monkeypatch, tmp_path, POLYGON, _Web3(gwei(30)))
+    assert str(refusal.value) == REFUSAL_AT_64
 
 
 @pytest.mark.parametrize("send", SENDS)
@@ -287,9 +287,9 @@ def test_a_variable_that_is_not_a_positive_whole_number_in_digits_is_refused(mon
 
 @pytest.mark.parametrize("send", SENDS)
 def test_a_variable_of_30_digits_is_the_ceiling(monkeypatch, tmp_path, send):
-    """A base fee of 426 gwei, which Polygon mainnet's default refuses, is sent."""
+    """A base fee of 30 gwei, which Polygon Amoy's default refuses, is sent."""
     monkeypatch.setenv(VARIABLE, "9" * 30)
-    assert send(monkeypatch, tmp_path, POLYGON, _Web3(gwei(426))) == polygon_fees(426)
+    assert send(monkeypatch, tmp_path, POLYGON, _Web3(gwei(30))) == polygon_fees(30)
 
 
 @pytest.mark.parametrize("send", SENDS)
@@ -318,20 +318,6 @@ def test_a_network_of_legacy_transactions_takes_its_gas_price_whatever_the_varia
     assert "get_block" not in w3.eth.calls
 
 
-def test_an_addimage_transaction_is_not_built_above_the_ceiling(monkeypatch, tmp_path):
-    """Polygon mainnet's registry takes an image by addImage, sent through
-    ImageRegistry._send: the simulation and the estimate pass, then the
-    refusal is raised with nothing built or signed."""
-    w3 = _Web3(gwei(426))
-    registry = _image_registry(monkeypatch, tmp_path, POLYGON, w3)
-    function = _Fn()
-    with pytest.raises(Exception) as refusal:
-        registry._send(function, "Registering demo v3 as QmImage")
-    assert str(refusal.value) == REFUSAL_AT_500
-    assert function.built == []
-    assert w3.eth.calls == ["get_transaction_count", "get_block"]
-
-
 def test_a_registry_send_raises_the_refusal_before_a_transaction_is_built(monkeypatch, tmp_path):
     """registerImage and setImageCert go through ImageRegistry._send: the
     simulation passes, then the refusal is raised with nothing built or signed."""
@@ -345,75 +331,21 @@ def test_a_registry_send_raises_the_refusal_before_a_transaction_is_built(monkey
     assert w3.eth.calls == ["get_transaction_count", "get_block"]
 
 
-def _addimage_registration(monkeypatch, tmp_path, network, w3):
-    """An ImageRegistry of `network` over `w3`, set for
-    register_securelock_image as the publish script calls it on a registry
-    that takes an image by addImage: .config.json names an image and its
-    compose, the registry holds no image under the name, and the 5 s wait
-    before each attempt is recorded, not slept. Returns the registry, the
-    addImage function and the waits."""
-    registry = _image_registry(monkeypatch, tmp_path, network, w3)
-    module = importlib.import_module("ethernity_cloud_sdk_py.commands.pynithy.run.image_registry")
-    module.config.write("IPFS_HASH", "QmImage")
-    module.config.write("IPFS_DOCKER_COMPOSE_HASH", "QmCompose")
-    function, waits = _Fn(), []
-    registry.image_registry_contract = types.SimpleNamespace(
-        functions=types.SimpleNamespace(addImage=lambda *arguments: function))
-    monkeypatch.setattr(registry, "_get_latest_image_version_public_key", lambda name, version: ("", "", ""))
-    monkeypatch.setattr(module, "time", types.SimpleNamespace(sleep=waits.append))
-    return registry, function, waits
-
-
-def test_a_refusal_at_the_addimage_registration_is_raised_at_once(monkeypatch, tmp_path):
-    """Polygon mainnet's registration: the refusal is raised after one wait
-    and one read of the block, with no transaction built or signed and no
-    second attempt."""
-    w3 = _Web3(gwei(426))
-    registry, function, waits = _addimage_registration(monkeypatch, tmp_path, POLYGON, w3)
-    with pytest.raises(Exception) as refusal:
-        registry.register_securelock_image("certificate")
-    assert str(refusal.value) == REFUSAL_AT_500
-    assert function.built == []
-    assert w3.eth.calls == ["get_block"]
-    assert waits == [5]
-
-
-def test_the_addimage_registration_checks_the_fee_before_each_transaction_it_builds(monkeypatch, tmp_path):
-    """The image is registered under two version keys, a transaction each:
-    for each the block is read for the check and again as the transaction is
-    built."""
-    w3 = _Web3(gwei(425))
-    registry, function, waits = _addimage_registration(monkeypatch, tmp_path, POLYGON, w3)
-    assert registry.register_securelock_image("certificate") is True
-    assert len(function.built) == 2
-    assert w3.eth.calls == 2 * ["get_block", "get_transaction_count", "get_block",
-                                "sign_transaction", "send_raw_transaction", "wait_for_transaction_receipt"]
-    assert waits == [5, 5]
-
-
-def test_the_addimage_registration_of_a_network_of_legacy_transactions_checks_no_fee(monkeypatch, tmp_path):
-    w3 = _Web3()
-    registry, function, waits = _addimage_registration(monkeypatch, tmp_path, BLOXBERG, w3)
-    assert registry.register_securelock_image("certificate") is True
-    assert len(function.built) == 2
-    assert w3.eth.calls == 2 * ["get_transaction_count", "sign_transaction", "send_raw_transaction",
-                                "wait_for_transaction_receipt"]
-    assert waits == [5, 5]
-
-
 def _ecld_publish(monkeypatch, tmp_path, capsys, network, w3):
     """ecld-publish's main (commands/publish.py) on `network` with KEY in
-    ECLD_PRIVATE_KEY, from the key to the publish script. The image registry
-    is _image_registry's over `w3`; what follows the gas balance step is
-    replaced by recorders: the ownership check, which passes, and the publish
-    script (pynithy/publish.py main, which posts the session, pins the image
-    and sends the registration), which ends the run with exit code 0. Every
-    request of `requests` is recorded. Returns the exit code, the output, the
-    recorded steps and the recorded requests."""
+    ECLD_PRIVATE_KEY, from the key to the publish script. The network's check
+    (pox_check.require, tests/test_pox_check.py) answers the member; the
+    image registry is _image_registry's over `w3`; what follows the gas
+    balance step is replaced by recorders: the ownership check, which passes,
+    and the publish script (pynithy/publish.py main, which posts the session,
+    pins the image and sends the registration), which ends the run with exit
+    code 0. Every request of `requests` is recorded. Returns the exit code,
+    the output, the recorded steps and the recorded requests."""
     registry = _image_registry(monkeypatch, tmp_path, network, w3)
     publish = importlib.import_module("ethernity_cloud_sdk_py.commands.publish")
     script = importlib.import_module("ethernity_cloud_sdk_py.commands.pynithy.publish")
     monkeypatch.setattr(publish, "config", _config(tmp_path, network))
+    monkeypatch.setattr(publish.pox_check, "require", lambda name, esr_enabled: BlockchainNetworks[name])
     monkeypatch.setattr(publish, "image_registry", registry)
     reached, sent = [], []
     monkeypatch.setattr(registry, "check_image_permissions", lambda: reached.append("ownership check") or True)
@@ -437,11 +369,11 @@ def test_the_publish_stops_at_the_gas_balance_step_above_the_ceiling(monkeypatch
     """With the refusal printed and exit code 1: no ownership check and no
     publish script, so no session posted and nothing pinned; no request made;
     the chain read for the balance and the block only, nothing signed or sent."""
-    w3 = _Web3(gwei(426))
+    w3 = _Web3(gwei(30))
     code, out, reached, sent = _ecld_publish(monkeypatch, tmp_path, capsys, POLYGON, w3)
     assert code == 1
     assert f"{Spinner.CHECK}Checking gas balance\n" in out
-    assert f"{Spinner.FAIL}{STEP}\nException: {REFUSAL_AT_500}\n" in out
+    assert f"{Spinner.FAIL}{STEP}\nException: {REFUSAL_AT_64}\n" in out
     assert reached == [] and sent == []
     assert w3.eth.calls == ["get_balance", "get_block"]
 
@@ -461,7 +393,7 @@ def test_the_publish_checks_the_fee_on_every_eip1559_network(monkeypatch, tmp_pa
 
 
 def test_the_publish_goes_on_at_a_base_fee_the_ceiling_admits(monkeypatch, tmp_path, capsys):
-    w3 = _Web3(gwei(425))
+    w3 = _Web3(gwei(29))
     code, out, reached, sent = _ecld_publish(monkeypatch, tmp_path, capsys, POLYGON, w3)
     assert code == 0
     assert f"{Spinner.CHECK}{STEP}\n" in out
@@ -471,7 +403,7 @@ def test_the_publish_goes_on_at_a_base_fee_the_ceiling_admits(monkeypatch, tmp_p
 
 def test_the_publish_goes_on_under_the_ceiling_the_variable_sets(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv(VARIABLE, "600")
-    w3 = _Web3(gwei(426))
+    w3 = _Web3(gwei(30))
     code, out, reached, _ = _ecld_publish(monkeypatch, tmp_path, capsys, POLYGON, w3)
     assert code == 0
     assert f"{Spinner.CHECK}{STEP}\n" in out

@@ -2,12 +2,12 @@
 session, against a JSON-RPC stand-in of one SessionRegistry and an IPFS add
 stand-in on the loopback, as ethernity-cloud-sdk-js test/sessionRegistry.test.js
 checks cas/session_registry.js. The registry answers its `rules` in one form:
-the flat form (one measurement list, and RULES_FORM() reverting, as the
-deployed registries answer, the bloxberg node with "Reverted 0x") or the
-per-service form (a list per service, RULES_FORM() 2, ethernity-cas
-contracts/SessionRegistry.sol). register takes the form the caller names
-(enums.SESSION_RULES_FORM, 1 for every registry listed there): it posts the
-body's measurements as the one list of the flat form, exactly as before, or
+the flat form (one measurement list, and RULES_FORM() reverting, the bloxberg
+node answering "Reverted 0x") or the per-service form (a list per service,
+RULES_FORM() 2, ethernity-cas contracts/SessionRegistry.sol). register takes
+the form the caller names (enums.SESSION_RULES_FORM, 2 for the registry
+listed there): it posts the body's measurements as the one list of the flat
+form, or
 each service of the body's `services:` with its own list in the per-service
 form; and it exits before it pins the body when the registry's RULES_FORM()
 states another form, or when the form named is neither."""
@@ -42,8 +42,7 @@ PARITY_REVERT = {"code": -32015, "message": "VM execution error.", "data": "Reve
 def securelock_body(name, mrs):
     """A securelock session body for `name` listing the measurements `mrs`,
     as publish.render_session_file renders the template."""
-    return (TEMPLATE.replace("__PREDECESSOR__", "").replace("__MRENCLAVE__", '", "'.join(mrs))
-            .replace("__ENCLAVE_NAME__", name).replace("__IGNORE_ADVISORIES__", '["*"]')
+    return (TEMPLATE.replace("__MRENCLAVE__", '", "'.join(mrs)).replace("__ENCLAVE_NAME__", name)
             .replace("__ESR_ENVIRONMENT__", "# ESR not enabled")).encode()
 
 
@@ -210,11 +209,13 @@ def test_a_form_that_is_neither_stops_before_the_body_is_pinned(url, rules_form)
     assert state["adds"] == 0
 
 
-def test_the_rules_form_of_every_session_registry_listed_is_1_and_no_other():
-    assert sorted(enums.SESSION_RULES_FORM) == sorted(enums.SESSION_REGISTRY_ADDRESSES)
+def test_the_rules_form_of_every_session_registry_listed_is_2_and_no_other():
+    """The SessionRegistry of the bloxberg testnet's PoX 2.0 states
+    RULES_FORM 2."""
+    assert sorted(enums.SESSION_RULES_FORM) == sorted(enums.SESSION_REGISTRY_ADDRESSES) == ["BLOXBERG_TESTNET"]
     for network, form in enums.SESSION_RULES_FORM.items():
-        assert form == 1, network
-        assert BlockchainNetworks.get_session_rules_form(network) == 1
+        assert form == 2, network
+        assert BlockchainNetworks.get_session_rules_form(network) == 2
     assert BlockchainNetworks.get_session_rules_form("IOTEX_TESTNET") is None
 
 

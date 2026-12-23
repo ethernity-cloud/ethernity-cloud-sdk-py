@@ -130,14 +130,23 @@ KEY_STORE_ABI = [
 
 class ImageRegistry:
     def __init__(self):
+        """The image registry of .config.json's network. A network this
+        release holds no row of gets nothing but an empty address, and one
+        whose row holds no image registry no provider and no contract:
+        ecld-build and ecld-publish refuse both before anything reads the
+        registry (commands/pox_check.py)."""
+        self.blockchain_config = BlockchainNetworks.member_of(config.read("BLOCKCHAIN_NETWORK"))
+        self.image_registry_contract = None
+        self.image_registry_address = ""
+        if self.blockchain_config is None:
+            return
         try:
 
             self.blockchain_network = config.read("BLOCKCHAIN_NETWORK")
             self.project_name = config.read("PROJECT_NAME")
             # The name the securelock is registered under: the project name,
             # <project>-unsafe on an -unsafe network (enums.securelock_name).
-            self.enclave_name_securelock = BlockchainNetworks.get_details_by_enum_name(
-                self.blockchain_network).securelock_name(self.project_name)
+            self.enclave_name_securelock = self.blockchain_config.securelock_name(self.project_name or "")
             self.securelock_session = config.read("SECURELOCK_SESSION")
             # This is the PROTOCOL version used as the Image Registry key (what
             # the runner queries with getLatestImageVersionPublicKey(name, "v3")),
@@ -147,7 +156,6 @@ class ImageRegistry:
             self.securelock_version = "v3"
             self.enclave_name_trustedzone = config.read("TRUSTED_ZONE_IMAGE")
             self.trustedzone_version = "v3"
-            self.blockchain_config = BlockchainNetworks.get_details_by_enum_name(self.blockchain_network)
             self.image_registry_address = self.blockchain_config.image_registry_contract_address
             self.network_rpc = self.blockchain_config.rpc_url
             self.chain_id = self.blockchain_config.chain_id
@@ -157,6 +165,8 @@ class ImageRegistry:
             self.max_priority_fee_per_gas = self.blockchain_config.max_priority_fee_per_gas
 
             self.image_registry_abi = self.read_contract_abi("image_registry.abi")
+            if not self.image_registry_address:
+                return
             self.provider = self.new_provider(self.network_rpc)
 
             
@@ -295,9 +305,8 @@ class ImageRegistry:
         """On an EIP-1559 network, whether a transaction would be built at the
         latest block's base fee: fees.eip1559_fee_fields raises FeeCeilingError
         when the fee per gas is above its ceiling, as it does at a send.
-        ecld-publish calls it on such a network beside the gas balance check,
-        and register_securelock_image before each addImage transaction it
-        builds."""
+        ecld-publish calls it on such a network beside the gas balance
+        check."""
         fees.eip1559_fee_fields(self.provider, self.blockchain_config)
         return True
 
@@ -432,95 +441,6 @@ class ImageRegistry:
         )[1]
         return public
 
-
-    def register_securelock_image(self, public_key):
-        config.load()
-        ipfs_hash = config.read("IPFS_HASH")
-        ipfs_docker_compose_hash = config.read("IPFS_DOCKER_COMPOSE_HASH")
-        self.securelock_session = config.read("SECURELOCK_SESSION")
-        # The publisher's fee, in percent of each task's base price, which PoX
-        # adds to what the dApp user pays and pays to the image's reward
-        # address; 0 unless .config.json sets DEVELOPER_FEE (the registry
-        # accepts up to 15).
-        fee = int(config.read("DEVELOPER_FEE") or 0)
-
-        # Register the SAME build under two registry version keys:
-        #   "v3"           -> the moving "latest" pointer. The runner resolves
-        #                     getLatestImageVersionPublicKey(name, "v3"), which
-        #                     returns the last hash pushed to this channel, so
-        #                     writing here makes this build the new default.
-        #   <VERSION>       -> an immutable per-version entry (e.g. "22"). It
-        #                     preserves this exact build forever so it can be
-        #                     pinned/rolled back to via
-        #                     getLatestImageVersionPublicKey(name, "22").
-        # The contract stores each (name, version) channel append-only and reverts
-        # if the SAME hash is re-added to the SAME channel. We pre-check each
-        # channel's current latest hash and skip the write if it already points at
-        # this build, so an idempotent re-publish is a no-op instead of a revert.
-        enclave_version = str(config.read("VERSION"))
-        version_keys = ["v3"]
-        if enclave_version and enclave_version != "v3":
-            version_keys.append(enclave_version)
-
-        last_result = None
-        for version_key in version_keys:
-            # Skip if this exact hash is already the latest under this channel
-            # (_get_latest_image_version_public_key returns (ipfsHash, cert,
-            # dockerComposeHash), or ("","","") when the channel has no image yet).
-            current = self._get_latest_image_version_public_key(
-                self.enclave_name_securelock, version_key
-            )
-            if current and current[0] == ipfs_hash:
-                print(f"\t✔  securelock already registered under version '{version_key}' (skipping)")
-                continue
-
-            max_retries = 3
-            for attempt in range(1, max_retries + 1):
-                try:
-                    time.sleep(5)
-                    # A fee per gas above its ceiling ends the registration
-                    # with the refusal as its error, before the transaction
-                    # is simulated or estimated.
-                    if self.blockchain_config.is_eip1559:
-                        self.check_fee_per_gas()
-                    last_result = self._send(
-                        self.image_registry_contract.functions.addImage(
-                            ipfs_hash,
-                            public_key,
-                            version_key,
-                            self.enclave_name_securelock,
-                            ipfs_docker_compose_hash,
-                            self.securelock_session,
-                            int(fee),
-                        ),
-                        f"Registering {self.enclave_name_securelock} {version_key} as {ipfs_hash}")
-                    break  # this channel registered successfully
-                except fees.FeeCeilingError:
-                    raise
-                except RegistryRefusal as e:
-                    # A refusal ends the registration with its reason: the
-                    # same call is refused again. The registry refuses a hash
-                    # it holds under the channel already with "Image hash is
-                    # already in registry".
-                    if "already in registry" in str(e).lower():
-                        print(f"\t✔  securelock already registered under version '{version_key}' (skipping)")
-                        break
-                    raise
-                except Exception as e:
-                    if "already in registry" in str(e).lower():
-                        print(f"\t✔  securelock already registered under version '{version_key}' (skipping)")
-                        break
-                    print(f"\tUnable to register securelock (version '{version_key}', attempt {attempt}/{max_retries}): {e}")
-                    if attempt >= max_retries:
-                        raise
-
-        # REWARD_ADDRESS: where the image's developer fee is paid, when not the
-        # publishing wallet.
-        reward_address = config.read("REWARD_ADDRESS")
-        if reward_address:
-            self.set_reward_address(ipfs_hash, reward_address)
-
-        return last_result
 
     def is_v2(self):
         """Whether the network's registry is an ECImageRegistryV2 or later,

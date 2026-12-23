@@ -33,9 +33,9 @@ KUBO_IMAGE = os.environ.get("ECLD_KUBO_IMAGE", "ipfs/kubo:release")
 BOOTNODE_MULTIADDR = "/dns4/ipfs.ethernity.cloud/tcp/4001/p2p/QmRBc1eBt4hpJQUqHqn6eA8ixQPD3LFcUDsn6coKBQtia5"
 SWARM_PORT = int(os.environ.get("ECLD_KUBO_SWARM_PORT", "4001"))
 API_READY_SECONDS = 90
-# The public IPFS API: an IPFS_ENDPOINT naming it is not an endpoint of the
-# application's own, so the publish runs its own Kubo instead. It takes a pin
-# with a token (publish.py `_pin_on_public_api`).
+# The public IPFS API, the bootnode's: an IPFS_ENDPOINT naming it is not an
+# endpoint of the application's own, so the publish runs its own Kubo
+# instead.
 PUBLIC_IPFS_HOST = "ipfs.ethernity.cloud"
 PUBLIC_IPFS_API = f"https://{PUBLIC_IPFS_HOST}"
 # What docker's refusal of a `docker run` says when a published port is held

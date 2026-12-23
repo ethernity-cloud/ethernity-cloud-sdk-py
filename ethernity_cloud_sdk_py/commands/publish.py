@@ -5,7 +5,7 @@ import getpass
 from dotenv import load_dotenv
 from pathlib import Path
 from ethernity_cloud_sdk_py.commands.config import Config, config
-from ethernity_cloud_sdk_py.commands import execution
+from ethernity_cloud_sdk_py.commands import execution, pox_check
 from ethernity_cloud_sdk_py.commands.cli_env import die
 from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
 from ethernity_cloud_sdk_py.commands.private_key import PrivateKeyManager
@@ -115,6 +115,10 @@ def main():
     global current_dir
     # Set current directory
     current_dir = os.getcwd()
+
+    # The network is checked before anything else (pox_check): a refused
+    # network ends the publish before a key is asked for or read.
+    pox_check.require(config.read("BLOCKCHAIN_NETWORK"), config.read_esr().get("enabled"))
 
     PROJECT_NAME = config.read("PROJECT_NAME")
     BLOCKCHAIN_NETWORK = config.read("BLOCKCHAIN_NETWORK")

@@ -30,7 +30,7 @@ def _ecld_init(tmp_path, network):
 
 def _notice(unsafe, sibling):
     return (
-        f"{unsafe} runs your dApp WITHOUT a CAS, on the chain and contracts of {sibling},\n"
+        f"{unsafe} runs your dApp WITHOUT a CAS, on the chain of {sibling},\n"
         "for SGX platforms the CAS cannot attest (EPID-only, SGX1). Its enclaves are debug-signed and\n"
         "sign their own certificates from their measurement: a result proves which image ran, not that\n"
         f"an enclave ran it. The securelock is registered as <project>-unsafe; choose {sibling} for\n"

@@ -6,18 +6,10 @@ import subprocess
 import re
 import json
 import shutil
-import requests
 import yaml
 from os.path import join, dirname
 from dotenv import load_dotenv
 import os
-from datetime import datetime, timedelta
-from cryptography import x509
-from cryptography.x509.oid import NameOID, ExtensionOID
-from cryptography.hazmat.primitives import serialization, hashes
-from cryptography.hazmat.primitives.asymmetric import rsa
-from requests.packages.urllib3.exceptions import InsecureRequestWarning
-from requests.packages.urllib3 import disable_warnings
 
 
 from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
@@ -26,7 +18,7 @@ import ethernity_cloud_sdk_py.commands.pynithy.run.public_key_service as public_
 from ethernity_cloud_sdk_py.commands.pynithy.run.image_registry import (EPC_SETTING, ImageRegistry,
                                                                        epc_units_of_setting, seeding_refusal)
 from ethernity_cloud_sdk_py.commands.pynithy.ipfs_client import IPFSClient
-from ethernity_cloud_sdk_py.commands.pynithy.local_kubo import LocalKubo, exit_on_interrupt, own_endpoint, PUBLIC_IPFS_API
+from ethernity_cloud_sdk_py.commands.pynithy.local_kubo import LocalKubo, exit_on_interrupt, own_endpoint
 from ethernity_cloud_sdk_py.commands.pynithy.local_registry import LocalRegistry
 from ethernity_cloud_sdk_py.commands.spinner import Spinner
 
@@ -192,8 +184,8 @@ def extract_scone_hash(service):
 
 def extract_signed_mrenclave(service):
     """Read the MRENCLAVE that was signed at build time (baked into the image as
-    /signed_mrenclave.txt by the securelock Dockerfile). Used by the mainnet
-    match-gate: if the runtime SCONE_HASH measurement differs from this value,
+    /signed_mrenclave.txt by its Dockerfile). Used by the match-gate of a
+    CAS-attested network: if the runtime SCONE_HASH measurement differs from this value,
     SCONE recomputed the enclave at load (params drift) and dynamically re-signed
     it as DEBUG -- CAS would reject it, so publishing must be refused."""
     command = f"docker-compose -f docker-compose.yml run --rm --no-deps --entrypoint cat {service} /signed_mrenclave.txt"
@@ -225,21 +217,6 @@ def render_session_file(template_file, output_file):
     MRENCLAVE_SECURELOCK and SECURELOCK_SESSION in the config."""
     MRENCLAVE_SECURELOCK = config.read("MRENCLAVE_SECURELOCK")
     SECURELOCK_SESSION = config.read("SECURELOCK_SESSION")
-    
-    PREDECESSOR_HASH_SECURELOCK = ""
-
-    PREDECESSOR_HASH_SECURELOCK = config.read("PREDECESSOR_HASH_SECURELOCK")
-
-    # Which Intel advisories the session accepts a platform to be behind on.
-    # MAINNET lists them explicitly: each entry is a decision that a known
-    # advisory does not disqualify a production platform, and a future one
-    # must be reviewed rather than inherited. A TESTNET takes the wildcard --
-    # an operator's box refused for its TCB level teaches nothing about the
-    # dApp under test, and the microcode/BIOS level of volunteer testnet
-    # hardware is not something a developer can drive.
-    network_type = BlockchainNetworks.get_details_by_enum_name(
-        config.read("BLOCKCHAIN_NETWORK")).network_type
-    ignore_advisories = '["INTEL-SA-00615"]' if network_type == "mainnet" else '["*"]'
 
     # A CAS-provisioned enclave takes its environment from the session, not
     # from the image's ENV, so the ESR registry address goes in here as well.
@@ -251,14 +228,8 @@ def render_session_file(template_file, output_file):
         esr_environment = "# ESR not enabled"
 
     replacements = {
-        "__PREDECESSOR__": (
-            f""
-            if PREDECESSOR_HASH_SECURELOCK == ""
-            else f"predecessor: {PREDECESSOR_HASH_SECURELOCK}"
-        ),
         "__MRENCLAVE__": MRENCLAVE_SECURELOCK,
         "__ENCLAVE_NAME__": SECURELOCK_SESSION,
-        "__IGNORE_ADVISORIES__": ignore_advisories,
         "__ESR_ENVIRONMENT__": esr_environment,
     }
 
@@ -333,28 +304,18 @@ def update_docker_compose_files(dest_dir: Path, local_registry_host: str) -> boo
                     f"the image registry records no trustedzone session for {config.read('TRUSTED_ZONE_IMAGE')}")
         memory = config.read("MEMORY_TO_ALLOCATE")
 
-        # The CAS each compose names. Mainnet: the Scontain CAS. A CAS-attested
-        # testnet: the local compose, which harvests the certificate, names a
-        # validator that answered (or ECLD_CAS_ADDR), and the shipped compose
-        # the first validator in registry order, so that a rerun of this
-        # publish renders the same compose. The node and the extraction
-        # service resolve a CAS again before they run it.
+        # The CAS each compose names on a CAS-attested network: the local
+        # compose, which harvests the certificate, names a validator that
+        # answered (or ECLD_CAS_ADDR), and the shipped compose the first
+        # validator in registry order, so that a rerun of this publish renders
+        # the same compose. The node and the extraction service resolve a CAS
+        # again before they run it.
         harvest_cas_addr = published_cas_addr = None
         if BLOCKCHAIN_CONFIG.cas_provisioned:
-            if BLOCKCHAIN_CONFIG.network_type == 'mainnet':
-                harvest_cas_addr = published_cas_addr = 'scone-cas.cf'
-            else:
-                validator_registry = BlockchainNetworks.get_validator_registry_address(BLOCKCHAIN_NETWORK)
-                harvest_cas_addr = cas_resolver.cas_address_for(BLOCKCHAIN_CONFIG.rpc_url, validator_registry)
-                published_cas_addr = cas_resolver.published_cas_address(BLOCKCHAIN_CONFIG.rpc_url, validator_registry)
-                print(f"\t✔  CAS for this network: {harvest_cas_addr} (the published compose names {published_cas_addr})")
-
-        # Assuming variables like memory, securelock, trustedzone, BLOCKCHAIN_CONFIG, dest_dir are defined elsewhere
-        # memory = config.read("MEMORY_TO_ALLOCATE")
-        # securelock = ... (e.g., config.read("SECURELOCK_SESSION"))
-        # trustedzone = ... (e.g., config.read("TRUSTEDZONE_SESSION"))
-        # BLOCKCHAIN_CONFIG.network_type = 'testnet' or 'mainnet'
-        # dest_dir = Path(...)
+            validator_registry = BlockchainNetworks.get_validator_registry_address(BLOCKCHAIN_NETWORK)
+            harvest_cas_addr = cas_resolver.cas_address_for(BLOCKCHAIN_CONFIG.rpc_url, validator_registry)
+            published_cas_addr = cas_resolver.published_cas_address(BLOCKCHAIN_CONFIG.rpc_url, validator_registry)
+            print(f"\t✔  CAS for this network: {harvest_cas_addr} (the published compose names {published_cas_addr})")
 
         def generate_compose_data(is_final: bool):
             registry_host = 'localhost:5000' if is_final else local_registry_host
@@ -539,8 +500,9 @@ def extract_public_key_local():
                 # missing, and that is only one of the ways this fails.
                 _print_extraction_output(output)
             # ESR (RFC §5.2): the enclave prints its wallet address on the same
-            # channel as the cert. Capture it here — on mainnet this is the only
-            # place it can come from, since the identity key never leaves.
+            # channel as the cert. Capture it here — on a CAS-attested network
+            # this is the only place it can come from, since the identity key
+            # never leaves.
             _capture_esr_wallet_address(output)
         except subprocess.CalledProcessError as e:
             # docker-compose exited non-zero. Its output names the actual
@@ -701,140 +663,6 @@ def check_public_key_certificate():
         # shutil.copy("certificate.securelock.crt", registry_path)
         # shutil.copy("certificate.trustedzone.crt", registry_path)
 
-def generate_certificates():
-    # Generate a key pair
-    private_key = rsa.generate_private_key(
-        public_exponent=65537,
-        key_size=4096,
-    )
-
-    # Get the public key
-    public_key = private_key.public_key()
-
-    # Get SECURELOCK_SESSION from environment variable or default value
-    organization_name = config.read(
-        "SECURELOCK_SESSION"
-    )
-
-    # Build subject and issuer names (self-signed certificate)
-    subject = issuer = x509.Name(
-        [
-            x509.NameAttribute(NameOID.COUNTRY_NAME, "AU"),
-            x509.NameAttribute(NameOID.STATE_OR_PROVINCE_NAME, "Some-State"),
-            x509.NameAttribute(NameOID.ORGANIZATION_NAME, organization_name),
-        ]
-    )
-
-    # Set validity period (not before one year ago, not after two years from now)
-    valid_from = datetime.utcnow() - timedelta(days=365)
-    valid_to = valid_from + timedelta(days=3 * 365)  # Valid for 3 years total
-
-    # Serial number (use 1 for consistency)
-    serial_number = 1
-
-    # Build the certificate
-    builder = x509.CertificateBuilder()
-    builder = builder.subject_name(subject)
-    builder = builder.issuer_name(issuer)
-    builder = builder.public_key(public_key)
-    builder = builder.serial_number(serial_number)
-    builder = builder.not_valid_before(valid_from)
-    builder = builder.not_valid_after(valid_to)
-
-    # Add extensions
-    # 1. Subject Key Identifier
-    builder = builder.add_extension(
-        x509.SubjectKeyIdentifier.from_public_key(public_key), critical=False
-    )
-
-    # 2. Authority Key Identifier
-    builder = builder.add_extension(
-        x509.AuthorityKeyIdentifier.from_issuer_public_key(public_key),
-        critical=False,
-    )
-
-    # 3. Basic Constraints (mark as CA)
-    builder = builder.add_extension(
-        x509.BasicConstraints(ca=True, path_length=None), critical=True
-    )
-
-    # Self-sign the certificate
-    certificate = builder.sign(
-        private_key=private_key,
-        algorithm=hashes.SHA256(),
-    )
-
-    # Serialize private key to PEM format (PKCS8)
-    private_key_pem = private_key.private_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PrivateFormat.PKCS8,
-        encryption_algorithm=serialization.NoEncryption(),
-    )
-
-    # Serialize certificate to PEM format
-    certificate_pem = certificate.public_bytes(
-        encoding=serialization.Encoding.PEM,
-    )
-
-    # Write private key and certificate to files
-    with open(certs_dir / "key.pem", "wb") as f:
-        f.write(private_key_pem)
-
-    with open(certs_dir / "cert.pem", "wb") as f:
-        f.write(certificate_pem)
-
-    return True
-
-def update_cas_session():
-    # Read certificates and data
-    with open("etny-securelock-test.yaml", "rb") as f:
-        yaml_data = f.read()
-
-    # Set up the request headers
-    headers = {"Content-Type": "application/octet-stream"}
-
-    # Perform the HTTPS POST request
-    try:
-
-
-        # Disable only the InsecureRequestWarning
-        disable_warnings(InsecureRequestWarning)
-
-        # Create a session to manage certificates and SSL settings
-        session = requests.Session()
-        session.verify = False  # Equivalent to rejectUnauthorized: false
-        session.cert = (certs_dir / "cert.pem", certs_dir / "key.pem")  # Provide the client cert and key
-
-        # Perform the POST request
-        response = session.post(
-            "https://scone-cas.cf:8081/session", data=yaml_data, headers=headers
-        )
-
-        with open("predecessor.json", "w", encoding="utf-8") as f:
-            json.dump(response.json(), f, indent=2)
-
-        response_data = response.json()
-        predecessor_hash_securelock = response_data.get("hash", None)
-
-        if predecessor_hash_securelock != None:
-            config.write("PREDECESSOR_HASH_SECURELOCK", predecessor_hash_securelock)
-        else:
-            config.write("PREDECESSOR_HASH_SECURELOCK", "")
-
-        if predecessor_hash_securelock == None:
-            print("\t\u2718  Error: Could not update session file for securelock")
-            print(
-                "\n\tSession predecessor is lost and cannot be recovered. Please run ecld-build to increment the version number"
-            )
-            exit(1)
-
-        return True
-
-    except requests.RequestException as error:
-
-        print("\t\u2714  Could not update session")
-        print("\n\tError:", error)
-        exit(1)
 def main(private_key):
     # A SIGTERM or SIGHUP ends the publish as Ctrl+C does, through the
     # finally below.
@@ -889,34 +717,11 @@ def main(private_key):
             ipfs_client = IPFSClient(local_kubo.api_url, None)
         else:
             ipfs_client = IPFSClient(ipfs_endpoint, ipfs_token or None)
-        # The public API, for the pins a V1 registry needs (below); it takes a
-        # pin only with a token.
-        public_ipfs = IPFSClient(PUBLIC_IPFS_API, ipfs_token) if ipfs_token else None
-        _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, recorded_build, public_ipfs)
+        _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, recorded_build)
     finally:
         local_registry.stop()
         if local_kubo is not None:
             local_kubo.release()
-
-
-def _pin_on_public_api(spinner, public_ipfs, cids):
-    """On a V1 registry nothing is recorded before the certificate, so the
-    bootnode's mirror pins nothing from the publish's Kubo, and the
-    certificate extraction service and the nodes, which fetch from the
-    bootnode, would wait on an image it never receives: the image and the
-    compose are pinned on the public API, which fetches them from the
-    publish's Kubo over the connection that Kubo holds to it. The pin takes a
-    token; without one the publish stops here, before anything is on chain."""
-    if public_ipfs is None:
-        print("\t✖  This network's image registry records an image only with its certificate, "
-              "so the image must be pinned on the public IPFS API before the certificate is extracted, "
-              "and the public API takes a pin only with a token.")
-        print("\t   Set ECLD_IPFS_TOKEN (or IPFS_TOKEN in .config.json) to a writer token of ipfs.ethernity.cloud and publish again.")
-        exit(1)
-    for cid in cids:
-        if not spinner.spin_till_done(f"Pinning {cid} on the public IPFS API", public_ipfs.pin, cid):
-            print(f"\t✖  The public IPFS API did not pin {cid}")
-            exit(1)
 
 
 def _record_epc_need(ipfs_hash):
@@ -975,7 +780,7 @@ def _check_key_set(road, ipfs_hash, network):
     print(f"\t✔  The image's suite-2 key set passes the readers' checks")
 
 
-def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, recorded_build, public_ipfs=None):
+def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, recorded_build):
 
     BLOCKCHAIN_NETWORK = config.read("BLOCKCHAIN_NETWORK")
     DAPP_TYPE = config.read("DAPP_TYPE")
@@ -1000,14 +805,12 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
     IPFS_DOCKER_COMPOSE_HASH = ""
     IPFS_HASH_PUBLISH = ""
 
-    global current_dir, build_dir, certs_dir, run_dir
+    global current_dir, build_dir, run_dir
     current_dir = os.getcwd()
     build_dir = Path.cwd()  / "build" / "securelock" / "run"
-    certs_dir = Path.cwd()  / "build" / "certs"
 
     # make sure it exists
     os.makedirs(build_dir, exist_ok=True)
-    os.makedirs(certs_dir, exist_ok=True)
     run_dir = Path(__file__).resolve().parent / "run"
     registry_path = local_registry.tree
     config.write("REGISTRY_PATH", registry_path)
@@ -1057,7 +860,7 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
         exit(1)
     print(f"\t✔  The measured securelock is this build's image ({served_digest})")
 
-    # ----- MRENCLAVE match-gate (mainnet) -----
+    # ----- MRENCLAVE match-gate -----
     # The runtime enclave (measured just above via SCONE_HASH, with the same env
     # the harvest uses) MUST match the MRENCLAVE signed --production at build
     # time. A mismatch means SCONE recomputed the measurement at load because the
@@ -1085,25 +888,11 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
             "etny-securelock-test.yaml",
         )
         
-        # Where the session goes depends on who provisions the securelock.
-        # mainnet: POSTed to the Scontain CAS. A testnet with a SessionRegistry:
-        # registered ON-CHAIN there, below, once the image is registered. A
-        # testnet without one: no session at all -- the enclave self-signs from
-        # MR_ENCLAVE, and a CAS-issued SERVER_CERT would not match the key it
-        # generates.
-        if BLOCKCHAIN_CONFIG.network_type == 'mainnet':
-            # Generate certificates if needed
-            key_pem_path = certs_dir / "key.pem"
-            cert_pem_path = certs_dir / "cert.pem"
-
-            if (
-                not os.path.exists(key_pem_path)
-                or not os.path.exists(cert_pem_path)
-            ):
-                spinner.spin_till_done("Generating certificate for session registration", generate_certificates)
-
-            spinner.spin_till_done("Registering session into CAS", update_cas_session)
-        elif not BLOCKCHAIN_CONFIG.cas_provisioned:
+        # A network with a SessionRegistry registers the session ON-CHAIN
+        # there, below, once the image is registered. A network without one
+        # has no session at all -- the enclave self-signs from MR_ENCLAVE,
+        # and a CAS-issued SERVER_CERT would not match the key it generates.
+        if not BLOCKCHAIN_CONFIG.cas_provisioned:
             print("\t✔  Testnet: skipping CAS session registration (enclave self-signs from MR_ENCLAVE)")
 
         config.write("MRENCLAVE_SECURELOCK", mrenclave_securelock)
@@ -1111,9 +900,10 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
     else:
         IPFS_HASH = config.read("IPFS_HASH")
         IPFS_DOCKER_COMPOSE_HASH = config.read("IPFS_DOCKER_COMPOSE_HASH")
-        # A CAS testnet registers the session on every publish, below, from
-        # this file; updating the compose files recreated the directory.
-        if BLOCKCHAIN_CONFIG.cas_provisioned and BLOCKCHAIN_CONFIG.network_type != 'mainnet':
+        # A CAS-attested network registers the session on every publish,
+        # below, from this file; updating the compose files recreated the
+        # directory.
+        if BLOCKCHAIN_CONFIG.cas_provisioned:
             render_session_file("etny-securelock-test.yaml.tpl", "etny-securelock-test.yaml")
 
     # The IPFS hashes point at THIS build's image + compose before the
@@ -1146,21 +936,20 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
         and stored_compose_hash
     )
 
-    # On a two-step registry (ECImageRegistryV2 and later) the image is
-    # recorded before its certificate exists, from the publishing wallet, with
-    # the IPFS node that holds it: the bootnode's mirror pins it and the
-    # extraction service queues it from that record, and the same wallet
-    # writes the certificate below. The record is made first, under the CIDs
-    # the upload gives, hashed before anything is stored: on
-    # ECImageRegistryV3 that binds the image name to this wallet before the
-    # upload, the session registration or anything else discloses it. A V1
-    # registry takes the record and the certificate in one addImage call.
+    # The image is recorded before its certificate exists (registerImage,
+    # then setImageCert), from the publishing wallet, with the IPFS node that
+    # holds it, and the same wallet writes the certificate below. The record
+    # is made first, under the CIDs the upload gives, hashed before anything
+    # is stored: that binds the image name to this wallet before the upload,
+    # the session registration or anything else discloses it. A registry
+    # that records an image only with its certificate holds no key sets and
+    # is refused.
     try:
         registry_v2 = image_registry.is_v2()
     except Exception as e:
         print(f"\t✖  Could not read the image registry: {e}")
         exit(1)
-    if key_set_road is not None and not registry_v2:
+    if not registry_v2:
         print("\t✖  This network's image registry records an image only with its certificate and holds no "
               "suite-2 key sets: an image with no key set takes no order. Nothing is registered.")
         exit(1)
@@ -1168,7 +957,7 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
         IPFS_HASH = stored_ipfs_hash
         IPFS_DOCKER_COMPOSE_HASH = stored_compose_hash
         print(f"\t\u2714  Build unchanged since last upload; reusing pinned CID {IPFS_HASH}")
-    elif registry_v2:
+    else:
         try:
             IPFS_DOCKER_COMPOSE_HASH = spinner.spin_till_done(
                 "Hashing docker compose file for IPFS",
@@ -1185,21 +974,20 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
             exit(1)
 
     ipfs_peer = ""
-    if registry_v2:
-        if local_kubo is not None:
-            ipfs_peer = local_kubo.peer_multiaddr()
-        try:
-            image_registry.register_image(IPFS_HASH, IPFS_DOCKER_COMPOSE_HASH, ipfs_peer)
-        except Exception as e:
-            print(f"\t\u2716  {e}")
-            exit(1)
-        # From here the registered image's source is this Kubo, until its
-        # certificate is on chain.
-        if local_kubo is not None:
-            local_kubo.serving = True
-        # The image's EPC need (ECLD_EPC_MIB), written once, after the
-        # registration and before the certificate.
-        _record_epc_need(IPFS_HASH)
+    if local_kubo is not None:
+        ipfs_peer = local_kubo.peer_multiaddr()
+    try:
+        image_registry.register_image(IPFS_HASH, IPFS_DOCKER_COMPOSE_HASH, ipfs_peer)
+    except Exception as e:
+        print(f"\t\u2716  {e}")
+        exit(1)
+    # From here the registered image's source is this Kubo, until its
+    # certificate is on chain.
+    if local_kubo is not None:
+        local_kubo.serving = True
+    # The image's EPC need (ECLD_EPC_MIB), written once, after the
+    # registration and before the certificate.
+    _record_epc_need(IPFS_HASH)
 
     if not reuse_upload:
         registered_cids = (IPFS_HASH, IPFS_DOCKER_COMPOSE_HASH)
@@ -1220,7 +1008,7 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
             print("\t\u2716  Error: Could not upload enclave to IPFS")
             exit(1)
         config.write("IPFS_HASH", IPFS_HASH)
-        if registry_v2 and (IPFS_HASH, IPFS_DOCKER_COMPOSE_HASH) != registered_cids:
+        if (IPFS_HASH, IPFS_DOCKER_COMPOSE_HASH) != registered_cids:
             print(f"\t\u2716  The upload gave {IPFS_HASH} (compose {IPFS_DOCKER_COMPOSE_HASH}), "
                   f"not the registered {registered_cids[0]} (compose {registered_cids[1]})")
             exit(1)
@@ -1228,13 +1016,11 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
         # reuse them while the on-disk build is byte-identical.
         config.write("IPFS_UPLOAD_FINGERPRINT", build_fingerprint)
 
-    if registry_v2 and local_kubo is not None:
+    if local_kubo is not None:
         local_kubo.provide(IPFS_HASH)
         local_kubo.provide(IPFS_DOCKER_COMPOSE_HASH)
-    elif not registry_v2 and local_kubo is not None:
-        _pin_on_public_api(spinner, public_ipfs, (IPFS_DOCKER_COMPOSE_HASH, IPFS_HASH))
 
-    # A testnet with a SessionRegistry: the session is registered ON-CHAIN
+    # A network with a SessionRegistry: the session is registered ON-CHAIN
     # there, which the validator set reads, on every publish (a body already
     # registered is reported and left as it is), now that the image name is
     # this wallet's: the SessionRegistry takes a securelock session only from
@@ -1242,7 +1028,7 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
     # IPFS API as the image, with the same Authorization header. The publish
     # then waits until the validators serve the session, because the
     # public-key harvest below provisions the enclave from them.
-    if BLOCKCHAIN_CONFIG.cas_provisioned and BLOCKCHAIN_CONFIG.network_type != 'mainnet':
+    if BLOCKCHAIN_CONFIG.cas_provisioned:
         registry_address = BlockchainNetworks.get_session_registry_address(BLOCKCHAIN_NETWORK)
         with open("etny-securelock-test.yaml", "rb") as f:
             session_body = f.read()
@@ -1315,7 +1101,7 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
             template_version=str(config.read("VERSION")),
             ipfs_hash=IPFS_HASH,
             docker_composer_hash=IPFS_DOCKER_COMPOSE_HASH,
-            chain_registered=registry_v2,
+            chain_registered=True,
         )
         # The service may return either the bare cert or a dict that also
         # carries the enclave's ESR wallet address (RFC §5.2).
@@ -1330,9 +1116,9 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
         if _esr_cfg.get("enabled") and not _esr_cfg.get("wallet_address"):
             print()
             print("\t⚠  ESR is enabled but the enclave's wallet address is unknown.")
-            print("\t   The address is derived from the enclave identity key, which on")
-            print("\t   mainnet exists only inside the enclave — the remote extraction")
-            print("\t   service cannot compute it. Run one publish on an SGX-capable host")
+            print("\t   The address is derived from the enclave identity key, which on a")
+            print("\t   CAS-attested network exists only inside the enclave — the remote")
+            print("\t   extraction service cannot compute it. Run one publish on an SGX-capable host")
             print("\t   (local extraction) to record ESR.wallet_address, then republish.")
             print()
 
@@ -1371,15 +1157,8 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
               "holds a suite-2 key set and this publish writes none: no certificate is written.")
         exit(1)
 
-    if not registry_v2:
-        # A V1 registry records no EPC need: _record_epc_need tells the
-        # developer when ECLD_EPC_MIB states one above a unit.
-        _record_epc_need(IPFS_HASH)
     try:
-        if registry_v2:
-            image_registry.set_image_cert(IPFS_HASH, ENCLAVE_PUBLIC_KEY)
-        else:
-            image_registry.register_securelock_image(ENCLAVE_PUBLIC_KEY)
+        image_registry.set_image_cert(IPFS_HASH, ENCLAVE_PUBLIC_KEY)
     except Exception as e:
         print(f"\t\u2716  {e}")
         exit(1)
@@ -1390,7 +1169,7 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
 
     # The on-chain session points at the image it admits, so a validator can
     # pin the image beside the body it serves.
-    if BLOCKCHAIN_CONFIG.cas_provisioned and BLOCKCHAIN_CONFIG.network_type != 'mainnet':
+    if BLOCKCHAIN_CONFIG.cas_provisioned:
         session_registry.link_image(
             BLOCKCHAIN_CONFIG,
             BlockchainNetworks.get_session_registry_address(BLOCKCHAIN_NETWORK),

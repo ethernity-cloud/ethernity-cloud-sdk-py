@@ -4,7 +4,7 @@ import sys
 import shutil
 import subprocess
 from pathlib import Path
-from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
+from ethernity_cloud_sdk_py.commands.enums import SDK_REGISTRY, BlockchainNetworks
 from ethernity_cloud_sdk_py.commands.config import Config, config
 from ethernity_cloud_sdk_py.commands.spinner import Spinner
 from ethernity_cloud_sdk_py.commands.pynithy import project_services
@@ -402,9 +402,15 @@ def main():
     DAPP_TYPE = config.read("DAPP_TYPE")
 
     BLOCKCHAIN_CONFIG = BlockchainNetworks.get_details_by_enum_name(BLOCKCHAIN_NETWORK)
+    # The trustedzone the tree bundles is pulled by the tag the trustedzones'
+    # pipelines push it under (BlockchainNetworks.trustedzone_tag).
+    if BLOCKCHAIN_CONFIG.trustedzone_tag is None:
+        print(f"ERROR: no trustedzone of {BLOCKCHAIN_CONFIG.display_name} is published in the SDK registry;")
+        print("       a securelock is built for a network once its trustedzone is.")
+        sys.exit(1)
 
     TEMPLATE_CONFIG = BLOCKCHAIN_CONFIG.template_image.get(DAPP_TYPE)
-    
+
     TRUSTED_ZONE_IMAGE = TEMPLATE_CONFIG.trusted_zone_image
     DOCKER_REPO_URL = TEMPLATE_CONFIG.docker_repo_url
     BASE_IMAGE_TAG = TEMPLATE_CONFIG.base_image_tag
@@ -575,7 +581,7 @@ def main():
     # python3.14; signing that leaves the executed binary as the base image's
     # DEBUG-signed one (Debug: yes, heap 64MB), so at runtime SCONE recomputes
     # MRENCLAVE and dynamically re-signs as debug -> CAS rejects the DCAP quote
-    # ("Debug mode is enabled -> enclave not trustworthy") on mainnet.
+    # ("Debug mode is enabled -> enclave not trustworthy").
     #
     # The enclave-creation params (--heap/--stack/--dlopen/--extensions) MUST be
     # passed explicitly and match the runtime env exactly (scone-signer embeds
@@ -585,8 +591,8 @@ def main():
         f"--key=/enclave-key.pem --env --heap={MEMORY_TO_ALLOCATE_FORMATED} "
         f"--stack=4M --tcs=64 --dlopen=1 --extensions=/lib/libbinary-fs.so"
     )
-    # A CAS-provisioned securelock (mainnet, or a testnet with a
-    # SessionRegistry) is signed --production: the CAS session admits
+    # A CAS-provisioned securelock (a network with a SessionRegistry) is
+    # signed --production: the CAS session admits
     # production enclaves only, and a debug-signed one is refused at
     # attestation. A self-signing testnet securelock is signed debug.
     if BLOCKCHAIN_CONFIG.cas_provisioned:
@@ -630,12 +636,9 @@ def main():
     print(f"\u276f\u276f Building trustedzone image")
     print()
 
-    # The tag etny-pynithy's CI refreshes when it registers the network's
-    # trustedzone (BlockchainNetworks.trustedzone_tag).
-    trustedzone_ref = (
-        "registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/"
-        f"{TRUSTED_ZONE_IMAGE}/trustedzone:{BLOCKCHAIN_CONFIG.trustedzone_tag}"
-    )
+    # The tag the trustedzones' pipelines push the network's trustedzone
+    # under once it is registered (BlockchainNetworks.trustedzone_tag).
+    trustedzone_ref = f"{SDK_REGISTRY}/{TRUSTED_ZONE_IMAGE}/trustedzone:{BLOCKCHAIN_CONFIG.trustedzone_tag}"
     run_command(f"docker pull {trustedzone_ref}")
     run_command(f"docker tag {trustedzone_ref} localhost:5000/etny-trustedzone")
 

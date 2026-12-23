@@ -1,65 +1,89 @@
-"""The -unsafe variants of the bloxberg testnet and LitVM: what the SDK
-derives from the network member, checked without a chain."""
+"""The networks of the table and their -unsafe variants: what the SDK
+derives from the network member, checked without a chain. The bloxberg
+testnet's row is held to the contracts of its PoX 2.0 as deployed on
+2026-12-22; every other row holds no contract."""
 import pytest
 
 from ethernity_cloud_sdk_py.commands import run
-from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
+from ethernity_cloud_sdk_py.commands.enums import ONE_X_PACKAGE, BlockchainNetworks, RUNNER_NETWORKS
 
-V3_IMAGE_REGISTRY = "0xa372a6e1Eb7Fcf343AF6b91E809b900C55001CD1"
-POX_2_0_IMPLEMENTATION = "0x830c781F0352050343211B6BFA83600B3e77647C"
-VALIDATOR_REGISTRY_R3 = "0xc346BfFC83f318FbbC34987cEF85716a3f7dCcB0"
-SESSION_REGISTRY = "0x78f0c5E92E7A9Ec2f2A36A4509ED4a75D0f9463B"
-ESR = "0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4"
+POX_2_0 = "0x692De5b4AB4f782a97CCBf795903824710D4DB71"
+IMAGE_REGISTRY_V4 = "0xB7542D799ACcC15b9d30254213C5FCB785402EBD"
+SESSION_REGISTRY = "0xD072e75294549d4b0b418B72fFe08Edc659896c4"
+VALIDATOR_REGISTRY = "0xb45C727484870C93Df477f1C6e93F6449f3ad76A"
+STATE_REGISTRY = "0x375C4812Da3E13eE62F09bf3B12AB6067DbD238e"
+# The trustedzone of each network: the names of the agent's table of PoX 2.0
+# networks, a twin's the name beside it with -unsafe after it.
+TRUSTEDZONES = {
+    "BLOXBERG_TESTNET": "etny-pynithy-testnet-pox20",
+    "BLOXBERG_TESTNET_UNSAFE": "etny-pynithy-testnet-pox20-unsafe",
+    "POLYGON_AMOY": "ecld-pynithy-amoy-pox20",
+    "POLYGON_AMOY_UNSAFE": "ecld-pynithy-amoy-pox20-unsafe",
+    "IOTEX_TESTNET": "ecld-pynithy-iotex-testnet-pox20",
+    "ETHEREUM_SEPOLIA": "ecld-pynithy-ethereum-sepolia-pox20",
+    "ETHEREUM_SEPOLIA_UNSAFE": "ecld-pynithy-ethereum-sepolia-pox20-unsafe",
+    "LITVM_LITEFORGE": "ecld-pynithy-litvm-testnet-pox20",
+    "LITVM_LITEFORGE_UNSAFE": "ecld-pynithy-litvm-testnet-pox20-unsafe",
+}
 
 
-def test_the_unsafe_testnet_shares_the_testnet_chain_and_contracts():
+def test_the_table_holds_the_pox_2_0_testnets_and_their_twins_and_no_mainnet():
+    assert [member.name for member in BlockchainNetworks] == list(TRUSTEDZONES)
+    assert all(member.network_type == "testnet" for member in BlockchainNetworks)
+    assert sorted(RUNNER_NETWORKS) == sorted(TRUSTEDZONES)
+    assert ONE_X_PACKAGE == 'pip install "ethernity-cloud-sdk-py<2"'
+
+
+def test_the_bloxberg_testnet_holds_the_contracts_of_its_pox_2_0():
+    member = BlockchainNetworks.BLOXBERG_TESTNET
+    assert (member.chain_id, member.rpc_url) == (8995, "https://bloxberg.ethernity.cloud")
+    assert member.protocol_contract_address == POX_2_0
+    assert member.image_registry_contract_address == IMAGE_REGISTRY_V4
+    assert BlockchainNetworks.get_session_registry_address("BLOXBERG_TESTNET") == SESSION_REGISTRY
+    assert BlockchainNetworks.get_session_rules_form("BLOXBERG_TESTNET") == 2
+    assert BlockchainNetworks.get_validator_registry_address("BLOXBERG_TESTNET") == VALIDATOR_REGISTRY
+    assert BlockchainNetworks.get_esr_contract_address("BLOXBERG_TESTNET") == STATE_REGISTRY
+    assert member.template_image["Pynithy"].trusted_zone_image == "etny-pynithy-testnet-pox20"
+    assert member.trustedzone_tag == "bloxberg_testnet_pox20"
+    assert (member.is_eip1559, member.gas_price) == (False, 0.002)
+
+
+def test_every_other_network_holds_no_contract():
+    for member in BlockchainNetworks:
+        if member is BlockchainNetworks.BLOXBERG_TESTNET:
+            continue
+        name = member.name
+        assert (member.protocol_contract_address, member.image_registry_contract_address) == ("", ""), name
+        assert BlockchainNetworks.get_session_registry_address(name) == "", name
+        assert BlockchainNetworks.get_validator_registry_address(name) == "", name
+        assert BlockchainNetworks.get_esr_contract_address(name) == "", name
+        assert BlockchainNetworks.get_session_rules_form(name) is None, name
+
+
+def test_every_network_bundles_its_trustedzone():
+    assert {member.name: member.template_image["Pynithy"].trusted_zone_image
+            for member in BlockchainNetworks} == TRUSTEDZONES
+
+
+def test_the_unsafe_testnet_shares_the_testnet_chain():
     safe = BlockchainNetworks.BLOXBERG_TESTNET
     unsafe = BlockchainNetworks.BLOXBERG_TESTNET_UNSAFE
     assert unsafe is not safe, "a member with the same values would be an alias"
-    for field in ("network", "network_type", "protocol_contract_address",
-                  "image_registry_contract_address", "rpc_url", "chain_id"):
+    for field in ("network", "network_type", "rpc_url", "chain_id"):
         assert getattr(unsafe, field) == getattr(safe, field), field
-    assert safe.image_registry_contract_address == V3_IMAGE_REGISTRY
-    assert (BlockchainNetworks.get_esr_contract_address("BLOXBERG_TESTNET_UNSAFE")
-            == BlockchainNetworks.get_esr_contract_address("BLOXBERG_TESTNET"))
 
 
 def test_the_unsafe_testnet_has_no_cas():
     unsafe = BlockchainNetworks.BLOXBERG_TESTNET_UNSAFE
     assert unsafe.is_unsafe
     assert not unsafe.cas_provisioned
-    assert BlockchainNetworks.get_session_registry_address("BLOXBERG_TESTNET_UNSAFE") == ""
-    assert BlockchainNetworks.get_validator_registry_address("BLOXBERG_TESTNET_UNSAFE") == ""
-    assert unsafe.template_image["Pynithy"].trusted_zone_image == "etny-pynithy-testnet-unsafe"
-
-
-def test_the_bloxberg_testnet_posts_to_the_pox_2_0_under_registry_r3():
-    """Both testnet variants post to the PoX 2.0 implementation deployed
-    2026-11-18, not to the legacy proxy, which stays the token; the set that
-    judges them is the registry R3 of the cut of 2026-11-14. The session
-    registry, the image registry and the ESR are the ones from before the
-    cut."""
-    for name in ("BLOXBERG_TESTNET", "BLOXBERG_TESTNET_UNSAFE"):
-        member = BlockchainNetworks[name]
-        assert member.protocol_contract_address == POX_2_0_IMPLEMENTATION, name
-        assert member.image_registry_contract_address == V3_IMAGE_REGISTRY, name
-        assert BlockchainNetworks.get_esr_contract_address(name) == ESR, name
-    assert BlockchainNetworks.get_validator_registry_address("BLOXBERG_TESTNET") == VALIDATOR_REGISTRY_R3
-    assert BlockchainNetworks.get_session_registry_address("BLOXBERG_TESTNET") == SESSION_REGISTRY
-
-
-def test_the_bloxberg_mainnet_keeps_its_own_pox():
-    """Mainnet is the same chain as the testnet (8995), served by its own PoX
-    0x549A6E06..., which the testnet's move to PoX 2.0 leaves as it is."""
-    mainnet = BlockchainNetworks.BLOXBERG_MAINNET
-    assert mainnet.chain_id == BlockchainNetworks.BLOXBERG_TESTNET.chain_id == 8995
-    assert mainnet.protocol_contract_address == "0x549A6E06BB2084100148D50F51CF77a3436C3Ae7"
-    assert mainnet.image_registry_contract_address == "0x15D73a742529C3fb11f3FA32EF7f0CC3870ACA31"
+    assert unsafe.template_image["Pynithy"].trusted_zone_image == "etny-pynithy-testnet-pox20-unsafe"
 
 
 def test_only_the_unsafe_members_are_unsafe():
     for member in BlockchainNetworks:
         assert member.is_unsafe == member.name.endswith("_UNSAFE"), member.name
+        assert member.template_image["Pynithy"].trusted_zone_image.endswith("-unsafe") == member.is_unsafe
     assert {m.name for m in BlockchainNetworks if m.is_unsafe} == {
         "BLOXBERG_TESTNET_UNSAFE", "LITVM_LITEFORGE_UNSAFE", "ETHEREUM_SEPOLIA_UNSAFE",
         "POLYGON_AMOY_UNSAFE"}
@@ -69,60 +93,13 @@ def test_an_unsafe_network_names_the_cas_attested_one_beside_it():
     assert BlockchainNetworks.BLOXBERG_TESTNET_UNSAFE.cas_variant is BlockchainNetworks.BLOXBERG_TESTNET
     assert BlockchainNetworks.LITVM_LITEFORGE_UNSAFE.cas_variant is BlockchainNetworks.LITVM_LITEFORGE
     assert BlockchainNetworks.ETHEREUM_SEPOLIA_UNSAFE.cas_variant is BlockchainNetworks.ETHEREUM_SEPOLIA
+    assert BlockchainNetworks.POLYGON_AMOY_UNSAFE.cas_variant is BlockchainNetworks.POLYGON_AMOY
     for member in BlockchainNetworks:
         if not member.is_unsafe:
             assert member.cas_variant is None, member.name
-
-
-def test_the_unsafe_litvm_shares_the_litvm_chain_and_contracts():
-    safe = BlockchainNetworks.LITVM_LITEFORGE
-    unsafe = BlockchainNetworks.LITVM_LITEFORGE_UNSAFE
-    for field in ("network", "network_type", "protocol_contract_address",
-                  "image_registry_contract_address", "rpc_url", "chain_id"):
-        assert getattr(unsafe, field) == getattr(safe, field), field
-    assert (BlockchainNetworks.get_esr_contract_address("LITVM_LITEFORGE_UNSAFE")
-            == BlockchainNetworks.get_esr_contract_address("LITVM_LITEFORGE"))
-    assert unsafe.template_image["Pynithy"].trusted_zone_image == "ecld-pynithy-litvm-testnet-unsafe"
-
-
-def test_litvm_is_cas_attested_by_its_own_set_and_its_unsafe_variant_is_not():
-    safe = BlockchainNetworks.LITVM_LITEFORGE
-    unsafe = BlockchainNetworks.LITVM_LITEFORGE_UNSAFE
-    assert safe.cas_provisioned
-    assert (BlockchainNetworks.get_validator_registry_address("LITVM_LITEFORGE")
-            == "0xbE3759f327e8643fC5A1717fb2072A0dAcBAD29E")
-    assert (BlockchainNetworks.get_session_registry_address("LITVM_LITEFORGE")
-            == "0xfA70B5Df7C773A21164cAc5413704117e4dEaB76")
-    assert not unsafe.cas_provisioned
-    assert BlockchainNetworks.get_session_registry_address("LITVM_LITEFORGE_UNSAFE") == ""
-    assert BlockchainNetworks.get_validator_registry_address("LITVM_LITEFORGE_UNSAFE") == ""
-
-
-def test_the_unsafe_sepolia_shares_the_sepolia_chain_and_contracts():
-    safe = BlockchainNetworks.ETHEREUM_SEPOLIA
-    unsafe = BlockchainNetworks.ETHEREUM_SEPOLIA_UNSAFE
-    for field in ("network", "network_type", "protocol_contract_address",
-                  "image_registry_contract_address", "rpc_url", "chain_id"):
-        assert getattr(unsafe, field) == getattr(safe, field), field
-    assert safe.protocol_contract_address == "0x798975F9FdD90A21Cb11Ac26F1377e1542c58f9c"
-    assert safe.image_registry_contract_address == "0xa7E43a269E3307cf9d246b07df2B89CAA1b4C42F"
-    assert (BlockchainNetworks.get_esr_contract_address("ETHEREUM_SEPOLIA_UNSAFE")
-            == BlockchainNetworks.get_esr_contract_address("ETHEREUM_SEPOLIA")
-            == "0x9927809B61122B2af3f3b3A3303875e0687b8eE3")
-    assert unsafe.template_image["Pynithy"].trusted_zone_image == "ecld-pynithy-ethereum-sepolia-unsafe"
-
-
-def test_sepolia_is_cas_attested_by_its_own_set_and_its_unsafe_variant_is_not():
-    safe = BlockchainNetworks.ETHEREUM_SEPOLIA
-    unsafe = BlockchainNetworks.ETHEREUM_SEPOLIA_UNSAFE
-    assert safe.cas_provisioned
-    assert (BlockchainNetworks.get_validator_registry_address("ETHEREUM_SEPOLIA")
-            == "0x8ad24b3F406A41a0F8D3440021792EB203957F43")
-    assert (BlockchainNetworks.get_session_registry_address("ETHEREUM_SEPOLIA")
-            == "0xDbB249E108d19fC1691483Bf897bA8BA0dA99c06")
-    assert not unsafe.cas_provisioned
-    assert BlockchainNetworks.get_session_registry_address("ETHEREUM_SEPOLIA_UNSAFE") == ""
-    assert BlockchainNetworks.get_validator_registry_address("ETHEREUM_SEPOLIA_UNSAFE") == ""
+        else:
+            assert member.cas_variant.chain_id == member.chain_id, member.name
+            assert member.cas_variant.rpc_url == member.rpc_url, member.name
 
 
 def test_the_securelock_is_registered_as_project_unsafe():
@@ -136,7 +113,6 @@ def test_the_securelock_is_registered_as_project_unsafe():
 def test_the_two_variants_never_share_a_session_name():
     assert BlockchainNetworks.BLOXBERG_TESTNET.session_tag == "testnet"
     assert BlockchainNetworks.BLOXBERG_TESTNET_UNSAFE.session_tag == "testnet_unsafe"
-    assert BlockchainNetworks.BLOXBERG_MAINNET.session_tag == "mainnet"
 
 
 def test_run_resolves_each_network_to_the_runners():
@@ -149,15 +125,24 @@ def test_run_resolves_each_network_to_the_runners():
     assert run._resolve_network("LITVM_LITEFORGE_UNSAFE", None) == ("LITVM", "LITEFORGE_UNSAFE")
 
 
-def test_every_network_is_one_the_runner_knows():
+def test_every_network_is_one_the_runner_of_this_release_knows():
+    """The runner's ECNetwork of this release holds each member's (name,
+    type) on the member's chain, its PoX the member's (None where the member
+    holds none) and its default trustedzone the member's. Skips where the
+    installed runner is of another release: its bloxberg testnet names
+    another PoX."""
     from ethernity_cloud_runner_py.enums import ECNetwork
+    installed = getattr(getattr(ECNetwork, "BLOXBERG", None), "TESTNET", None)
+    if installed is None or str(installed.PROTOCOL_ADDRESS).lower() != POX_2_0.lower():
+        pytest.skip("the installed ethernity-cloud-runner-py is not of this release (its bloxberg testnet "
+                    f"names the PoX {getattr(installed, 'PROTOCOL_ADDRESS', None)})")
     for member in BlockchainNetworks:
         name, kind = member.runner_network
         config = getattr(getattr(ECNetwork, name), kind, None)
         assert config is not None, f"{member.name} -> {name} {kind}"
         assert config.CHAIN_ID == member.chain_id, member.name
-        assert config.PROTOCOL_ADDRESS.lower() == member.protocol_contract_address.lower(), member.name
-        assert config.TRUSTEDZONE_IMAGE.endswith("-unsafe") == member.is_unsafe, member.name
+        assert (config.PROTOCOL_ADDRESS or "").lower() == member.protocol_contract_address.lower(), member.name
+        assert config.TRUSTEDZONE_IMAGE == member.template_image["Pynithy"].trusted_zone_image, member.name
 
 
 def test_the_unsafe_flag_selects_the_networks_unsafe_variant():
@@ -174,5 +159,5 @@ def test_the_unsafe_flag_selects_the_networks_unsafe_variant():
 
 def test_the_unsafe_run_takes_the_unsafe_trustedzone():
     member = BlockchainNetworks.BLOXBERG_TESTNET_UNSAFE
-    assert run._trustedzone_for(member, None) == "etny-pynithy-testnet-unsafe"
+    assert run._trustedzone_for(member, None) == "etny-pynithy-testnet-pox20-unsafe"
     assert run._trustedzone_for(None, None) is None

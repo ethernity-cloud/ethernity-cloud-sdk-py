@@ -3,6 +3,7 @@ import sys
 import subprocess
 
 from pathlib import Path
+from ethernity_cloud_sdk_py.commands import pox_check
 from ethernity_cloud_sdk_py.commands.config import Config, config
 
 config = Config(Path(".config.json").resolve())
@@ -13,14 +14,15 @@ config.load()
 
 
 def main():
-    # Load environment variables from .env file
+    # The network is checked before anything else (pox_check): a refused
+    # network ends the build with the project as it stands.
+    pox_check.require(config.read("BLOCKCHAIN_NETWORK"), config.read_esr().get("enabled"))
     version = config.read("VERSION")
     project_name = config.read("PROJECT_NAME")
     version += 1
     #print("Incrementing version to", version)
 
     config.write("VERSION", version)
-    config.write("PREDECESSOR_HASH_SECURELOCK", "")
     config.write("IPFS_HASH", "")
     dapp_type = config.read("DAPP_TYPE")
     print(f"""\u276f\u276f Initializing build process

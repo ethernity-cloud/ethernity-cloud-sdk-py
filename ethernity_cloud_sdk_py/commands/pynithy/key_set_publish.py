@@ -12,8 +12,8 @@ The road of a network:
   SHA-256 is the record's key.
 - unsafe: its -unsafe entry. The value is built at keyVersion 1 and no
   record is read.
-- none: every other network (the mainnets of Scontain's CAS, a testnet that
-  signs its own certificate under a name without the suffix). The publish
+- none: every other network (a testnet that signs its own certificate
+  under a name without the suffix). The publish
   passes over the harvest's line and writes no key set, and it writes no
   certificate under a name whose newest certified entry holds one.
 On the first two roads the network type and the trustedzone's name agree
@@ -58,8 +58,7 @@ def road(blockchain_config, trustedzone_name):
     """ROAD_ATTESTED, ROAD_UNSAFE or None for `blockchain_config`'s network
     and the trustedzone image `trustedzone_name` it bundles. Raises
     KeySetRefusal where the network type and the name disagree."""
-    if not (blockchain_config.is_unsafe
-            or (blockchain_config.cas_provisioned and blockchain_config.network_type != "mainnet")):
+    if not (blockchain_config.is_unsafe or blockchain_config.cas_provisioned):
         return None
     try:
         return KEY_SET.road_of(blockchain_config.runner_network[1], trustedzone_name)

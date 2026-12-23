@@ -108,11 +108,11 @@ def test_ecld_publish_of_a_project_with_src_serverless_svc_prints_the_notice_onc
 # ------------------------------------------------------------- ecld-build
 
 def _build(monkeypatch, root):
-    """build.main in project `root` for IOTEX_TESTNET, the commands it gives
-    the command runner recorded and none run, the docker steps replaced.
-    Answers the commands."""
+    """build.main in project `root` for BLOXBERG_TESTNET, the commands it
+    gives the command runner recorded and none run, the docker steps
+    replaced. Answers the commands."""
     (root / ".config.json").write_text(json.dumps({
-        "PROJECT_NAME": "demo", "BLOCKCHAIN_NETWORK": "IOTEX_TESTNET", "DAPP_TYPE": "Pynithy", "VERSION": 1,
+        "PROJECT_NAME": "demo", "BLOCKCHAIN_NETWORK": "BLOXBERG_TESTNET", "DAPP_TYPE": "Pynithy", "VERSION": 1,
         "MEMORY_TO_ALLOCATE": "1G"}), encoding="utf-8")
     monkeypatch.chdir(root)
     cfg = Config(root / ".config.json")

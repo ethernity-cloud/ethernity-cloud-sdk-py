@@ -1,14 +1,13 @@
 name: __ENCLAVE_NAME__
 version: "0.3"
-__PREDECESSOR__
 
 security:
   attestation:
     tolerate: [hyperthreading, outdated-tcb, software-hardening-needed]
-    # Substituted per network by publish.py: mainnet lists the advisories it
-    # accepts, a testnet takes the wildcard ["*"] so an operator's platform is
-    # not refused for a TCB level that has no bearing on a test network.
-    ignore_advisories: __IGNORE_ADVISORIES__
+    # Every network of this release is a testnet: the wildcard, so that an
+    # operator's platform is not refused for a TCB level that has no bearing
+    # on a test network.
+    ignore_advisories: ["*"]
 
 services:
    - name: application

@@ -9,273 +9,165 @@ class TemplateConfig:
     docker_login: Optional[str] = None
     docker_password: Optional[str] = None
     base_image_tag: Optional[str] = None
-    
+
 
 class dAppTypes(Enum):
     PYNITHY = "Pynithy"
     CUSTOM = "Custom"
 
+
+# The SDK registry the base images and the trustedzones are pulled from.
+SDK_REGISTRY = "registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry"
+BASE_IMAGES = f"{SDK_REGISTRY}/sconecuratedimages/apps"
+BASE_IMAGE_TAG = "python-3.14.6-alpine3.24-scone6.0.7"
+# What a project of a network this release holds no row of runs with: the
+# 1.x package, which serves the networks whose PoX is not 2.0.
+ONE_X_PACKAGE = 'pip install "ethernity-cloud-sdk-py<2"'
+
+
+def _pynithy(trusted_zone_image):
+    """The template images of a network whose Pynithy trustedzone is
+    `trusted_zone_image`."""
+    return {dAppTypes.PYNITHY.value: TemplateConfig(
+        trusted_zone_image=trusted_zone_image, docker_repo_url=BASE_IMAGES, docker_login="", docker_password="",
+        base_image_tag=BASE_IMAGE_TAG)}
+
+
 class BlockchainNetworks(Enum):
-    BLOXBERG_MAINNET = (
-        "Bloxberg Mainnet", # Network display name
-        "bloxberg", # Network short name
-        "mainnet", # Network type
-        "0x549A6E06BB2084100148D50F51CF77a3436C3Ae7", # protocol contract address
-        "0x15D73a742529C3fb11f3FA32EF7f0CC3870ACA31", # Image Registry Contract Address
-        "https://core.bloxberg.org",
-        8995,  # Example Chain ID
-        False, # EIP-1559 SUPPORT
-        0.002,  # Gas Price in Gwei for Legacy Mode
-        0.002,  # maxFeePerGas in Gwei for EIP-1559
-        0.0001,    # maxPriorityFeePerGas in Gwei for EIP-1559
-        {  # template_images
-            dAppTypes.PYNITHY.value: TemplateConfig(
-                trusted_zone_image="etny-pynithy",
-                docker_repo_url="registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/apps",
-                docker_login="",
-                docker_password="",
-                base_image_tag="python-3.14.6-alpine3.24-scone6.0.7"
-            ),
-        }        
-    )
+    """The PoX 2.0 networks of this release. A network's PoX and image
+    registry address are empty until its PoX 2.0 contracts are deployed, as
+    are its SessionRegistry, ValidatorRegistry and state registry in the maps
+    below; ecld-build and ecld-publish refuse a network without them
+    (commands/pox_check.py). The trustedzone of a network is its name in the
+    agent's table of PoX 2.0 networks; an -unsafe network's is the name of
+    the network beside it with -unsafe after it."""
     BLOXBERG_TESTNET = (
         "Bloxberg Testnet", # Network display name
         "bloxberg", # Network short name
         # CAS-attested: SESSION_REGISTRY_ADDRESSES names a SessionRegistry for
         # this network, so the securelock is provisioned by the ethernity-cas
-        # validator set exactly as on mainnet (see `cas_provisioned`).
+        # validator set (see `cas_provisioned`).
         "testnet", # Network type
-        # The PoX 2.0 implementation of pox-smart-contract-litvm,
-        # deployed 2026-11-18 on the EthernityCloudStorage 0xEE3aAa1A... of
-        # 2026-11-14 (PRICING-PLAN.md section 9); its compute figures are
-        # whole GFLOPS. The token stays the legacy proxy 0x02882F03..., which
-        # is also the old PoX: the orders placed through it stay on the legacy
-        # path and are not served by PoX 2.0.
-        "0x830c781F0352050343211B6BFA83600B3e77647C", # protocol contract address
-        "0xa372a6e1Eb7Fcf343AF6b91E809b900C55001CD1", # Image Registry Contract Address (ECImageRegistryV3, deployed 2026-10-06)
-        # The endpoint the runner, the node and the CAS validators use. The
-        # public core.bloxberg.org lagged thousands of blocks and stalled
-        # requests indefinitely on 2026-09-27, hanging a publish mid-way.
+        # PoX 2.0 (VERSION() answers "2.0"), deployed 2026-12-22.
+        "0x692De5b4AB4f782a97CCBf795903824710D4DB71", # protocol contract address
+        "0xB7542D799ACcC15b9d30254213C5FCB785402EBD", # Image Registry Contract Address (ECImageRegistryV4)
+        # The endpoint the runner, the node and the CAS validators use.
         "https://bloxberg.ethernity.cloud",
-        8995,  # Example Chain ID
+        8995,  # Chain ID
         False, # EIP 1559 SUPPORT
-        0.002,  # Example Gas Price in Gwei
+        0.002,  # Gas Price in Gwei (2,000,000 wei)
         0.002,  # maxFeePerGas in Gwei
         0.0001,    # maxPriorityFeePerGas in Gwei
-        {  # template_images
-            dAppTypes.PYNITHY.value: TemplateConfig(
-                trusted_zone_image="etny-pynithy-testnet",
-                docker_repo_url="registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/apps",
-                docker_login="",
-                docker_password="",
-                base_image_tag="python-3.14.6-alpine3.24-scone6.0.7"
-            ),
-        }
+        _pynithy("etny-pynithy-testnet-pox20"),
     )
     BLOXBERG_TESTNET_UNSAFE = (
         "Bloxberg Testnet unsafe (no CAS)", # Network display name
         "bloxberg", # Network short name
-        # The same chain and contracts as BLOXBERG_TESTNET, for hardware SGX
-        # platforms the CAS cannot attest (EPID-only, SGX1 with or without
-        # FLC). No CAS: the securelock and the -unsafe trustedzone are
-        # debug-signed and self-sign from MR_ENCLAVE, so a result proves which
-        # image ran, not that an enclave ran it. The securelock is registered
-        # as <project>-unsafe (UNSAFE_NETWORKS).
+        # The chain of BLOXBERG_TESTNET, for hardware SGX platforms the CAS
+        # cannot attest (EPID-only, SGX1 with or without FLC). No CAS: the
+        # securelock and the -unsafe trustedzone are debug-signed and
+        # self-sign from MR_ENCLAVE, so a result proves which image ran, not
+        # that an enclave ran it. The securelock is registered as
+        # <project>-unsafe (UNSAFE_NETWORKS).
         "testnet", # Network type
-        "0x830c781F0352050343211B6BFA83600B3e77647C", # protocol contract address
-        "0xa372a6e1Eb7Fcf343AF6b91E809b900C55001CD1", # Image Registry Contract Address (ECImageRegistryV3, deployed 2026-10-06)
+        "", # protocol contract address
+        "", # Image Registry Contract Address
         "https://bloxberg.ethernity.cloud",
-        8995,  # Example Chain ID
+        8995,  # Chain ID
         False, # EIP 1559 SUPPORT
-        0.002,  # Example Gas Price in Gwei
+        0.002,  # Gas Price in Gwei
         0.002,  # maxFeePerGas in Gwei
         0.0001,    # maxPriorityFeePerGas in Gwei
-        {  # template_images
-            dAppTypes.PYNITHY.value: TemplateConfig(
-                trusted_zone_image="etny-pynithy-testnet-unsafe",
-                docker_repo_url="registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/apps",
-                docker_login="",
-                docker_password="",
-                base_image_tag="python-3.14.6-alpine3.24-scone6.0.7"
-            ),
-        }
-    )
-    POLYGON_MAINNET = (
-        "Polygon Mainnet", # Network display name
-        "polygon", # Network short name
-        "mainnet", # Network type
-        "0x439945BE73fD86fcC172179021991E96Beff3Cc4", # protocol contract address
-        "0x689f3806874d3c8A973f419a4eB24e6fBA7E830F", # Image Registry Contract Address
-        "https://polygon-bor-rpc.publicnode.com",
-        137,  # Chain ID for Polygon Mainnet
-        True, # EIP 1559 SUPPORT
-        200,  # Gas Price in Gwei
-        500,  # maxFeePerGas in Gwei -- the default ceiling of the fee per gas
-              # (commands/fees.py; ECLD_MAX_FEE_PER_GAS sets another). The fee
-              # is the latest block's base fee * 1.1 + the priority fee, so
-              # this admits a base fee up to 425.4 gwei.
-        32,  # maxPriorityFeePerGas in Gwei
-        {  # template_images
-            dAppTypes.PYNITHY.value: TemplateConfig(
-                trusted_zone_image="ecld-pynithy",
-                docker_repo_url="registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/apps",
-                docker_login="",
-                docker_password="",
-                base_image_tag="python-3.14.6-alpine3.24-scone6.0.7"
-            ),
-        }  
+        _pynithy("etny-pynithy-testnet-pox20-unsafe"),
     )
     POLYGON_AMOY = (
         "Polygon Amoy", # Network display name
         "polygon", # Network short name
         "testnet", # Network type
-        # The PoX 2.0 implementation deployed 2026-11-18, whose compute
-        # figures are whole GFLOPS, on the storage and token of the
-        # implementations 1.1 0xB8f46D2B... and 0x1579b37C.... A DO request
-        # is escrowed by the implementation it was posted through, so only
-        # this one is served.
-        "0xd1182deA61CDa785C320cdBE5888EaC4178cAAF2", # protocol contract address
-        "0x0C0f52ebd72cd2d2cBe94F385c9e23cec528b706", # Image Registry Contract Address (ECImageRegistryV3, deployed 2026-10-28)
+        "", # protocol contract address
+        "", # Image Registry Contract Address
         "https://polygon-amoy-bor-rpc.publicnode.com",
         80002,  # Chain ID for Polygon Amoy Testnet
         True, # EIP 1559 SUPPORT
         100,  # Gas Price in Gwei
         64,  # maxFeePerGas in Gwei
         32,  # maxPriorityFeePerGas in Gwei
-        {  # template_images
-            dAppTypes.PYNITHY.value: TemplateConfig(
-                trusted_zone_image="ecld-pynithy-amoy",
-                docker_repo_url="registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/apps",
-                docker_login="",
-                docker_password="",
-                base_image_tag="python-3.14.6-alpine3.24-scone6.0.7"
-            ),
-        }
+        _pynithy("ecld-pynithy-amoy-pox20"),
     )
     POLYGON_AMOY_UNSAFE = (
         "Polygon Amoy unsafe (no CAS)", # Network display name
         "polygon", # Network short name
-        # The same chain and contracts as POLYGON_AMOY, for hardware SGX
-        # platforms the CAS cannot attest; no CAS, debug-signed enclaves that
-        # self-sign from MR_ENCLAVE, the securelock registered as
-        # <project>-unsafe (UNSAFE_NETWORKS), as BLOXBERG_TESTNET_UNSAFE.
+        # The chain of POLYGON_AMOY, for hardware SGX platforms the CAS cannot
+        # attest; no CAS, debug-signed enclaves that self-sign from
+        # MR_ENCLAVE, the securelock registered as <project>-unsafe
+        # (UNSAFE_NETWORKS), as BLOXBERG_TESTNET_UNSAFE.
         "testnet", # Network type
-        "0xd1182deA61CDa785C320cdBE5888EaC4178cAAF2", # protocol contract address
-        "0x0C0f52ebd72cd2d2cBe94F385c9e23cec528b706", # Image Registry Contract Address (ECImageRegistryV3, deployed 2026-10-28)
+        "", # protocol contract address
+        "", # Image Registry Contract Address
         "https://polygon-amoy-bor-rpc.publicnode.com",
         80002,  # Chain ID for Polygon Amoy Testnet
         True, # EIP 1559 SUPPORT
         100,  # Gas Price in Gwei
         64,  # maxFeePerGas in Gwei
         32,  # maxPriorityFeePerGas in Gwei
-        {  # template_images
-            dAppTypes.PYNITHY.value: TemplateConfig(
-                trusted_zone_image="ecld-pynithy-amoy-unsafe",
-                docker_repo_url="registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/apps",
-                docker_login="",
-                docker_password="",
-                base_image_tag="python-3.14.6-alpine3.24-scone6.0.7"
-            ),
-        }
+        _pynithy("ecld-pynithy-amoy-pox20-unsafe"),
     )
     IOTEX_TESTNET = (
         "IoTeX Testnet", # Network display name
         "iotex", # Network short name
         "testnet", # Network type
-        "0xD56385A97413Ed80E28B1b54A193b98F2C49c975", # protocol contract address
-        "0xa7467A6391816be9367a1cC52E0ef0c15FfE3cCC", # Image Registry Contract Address
+        "", # protocol contract address
+        "", # Image Registry Contract Address
         "https://babel-api.testnet.iotex.io",
         4690,  # Chain ID for IoTeX Testnet
         True, # EIP 1559 SUPPORT
         5,   # Gas Price in Gwei
         1500,  # maxFeePerGas in Gwei
         1,    # maxPriorityFeePerGas in Gwei
-        {  # template_images
-            dAppTypes.PYNITHY.value: TemplateConfig(
-                trusted_zone_image="ecld-pynithy-iotex-testnet",
-                docker_repo_url="registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/apps",
-                docker_login="",
-                docker_password="",
-                base_image_tag="python-3.14.6-alpine3.24-scone6.0.7"
-            ),
-        }
+        _pynithy("ecld-pynithy-iotex-testnet-pox20"),
     )
 
     ETHEREUM_SEPOLIA = (
         "Ethereum Sepolia", # Network display name
         "ethereum", # Network short name
         "testnet", # Network type
-        # Ethereum Sepolia. The PoX is the EthernityImplementationV2 1.1 of
-        # 2026-10-14 (pox-smart-contract feature/fee-splitters), the one
-        # Sepolia's CAS set validates orders on; the image registry is the
-        # ECImageRegistryV3 of the same day, which records an image before its
-        # certificate and owns securelock names per wallet. Both are owned by
-        # 0xA247...; the previous family (PoX 0x29D3eC87..., V1 registry
-        # 0x55e0ad45...) is abandoned. CAS-attested by Sepolia's own
-        # ethernity-cas set: SESSION_REGISTRY_ADDRESSES names its SessionRegistry
-        # (`cas_provisioned`).
-        "0x798975F9FdD90A21Cb11Ac26F1377e1542c58f9c", # protocol contract address
-        "0xa7E43a269E3307cf9d246b07df2B89CAA1b4C42F", # Image Registry Contract Address (ECImageRegistryV3, deployed 2026-10-14)
+        "", # protocol contract address
+        "", # Image Registry Contract Address
         "https://ethereum-sepolia-rpc.publicnode.com",
         11155111,  # Chain ID for Ethreum Sepolia
         True, # EIP 1559 SUPPORT
         5,   # Gas Price in Gwei
         15,  # maxFeePerGas in Gwei
         1,    # maxPriorityFeePerGas in Gwei
-        {  # template_images
-            dAppTypes.PYNITHY.value: TemplateConfig(
-                trusted_zone_image="ecld-pynithy-ethereum-sepolia",
-                docker_repo_url="registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/apps",
-                docker_login="",
-                docker_password="",
-                base_image_tag="python-3.14.6-alpine3.24-scone6.0.7"
-            ),
-        }
+        _pynithy("ecld-pynithy-ethereum-sepolia-pox20"),
     )
 
     ETHEREUM_SEPOLIA_UNSAFE = (
         "Ethereum Sepolia unsafe (no CAS)", # Network display name
         "ethereum", # Network short name
-        # The same chain and contracts as ETHEREUM_SEPOLIA, for hardware SGX
-        # platforms the CAS cannot attest. No CAS: the securelock and the
-        # -unsafe trustedzone are debug-signed and self-sign from MR_ENCLAVE.
-        # The securelock is registered as <project>-unsafe (UNSAFE_NETWORKS).
+        # The chain of ETHEREUM_SEPOLIA, for hardware SGX platforms the CAS
+        # cannot attest. No CAS: the securelock and the -unsafe trustedzone
+        # are debug-signed and self-sign from MR_ENCLAVE. The securelock is
+        # registered as <project>-unsafe (UNSAFE_NETWORKS).
         "testnet", # Network type
-        "0x798975F9FdD90A21Cb11Ac26F1377e1542c58f9c", # protocol contract address
-        "0xa7E43a269E3307cf9d246b07df2B89CAA1b4C42F", # Image Registry Contract Address (ECImageRegistryV3, deployed 2026-10-14)
+        "", # protocol contract address
+        "", # Image Registry Contract Address
         "https://ethereum-sepolia-rpc.publicnode.com",
         11155111,  # Chain ID for Ethreum Sepolia
         True, # EIP 1559 SUPPORT
         5,   # Gas Price in Gwei
         15,  # maxFeePerGas in Gwei
         1,    # maxPriorityFeePerGas in Gwei
-        {  # template_images
-            dAppTypes.PYNITHY.value: TemplateConfig(
-                trusted_zone_image="ecld-pynithy-ethereum-sepolia-unsafe",
-                docker_repo_url="registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/apps",
-                docker_login="",
-                docker_password="",
-                base_image_tag="python-3.14.6-alpine3.24-scone6.0.7"
-            ),
-        }
+        _pynithy("ecld-pynithy-ethereum-sepolia-pox20-unsafe"),
     )
 
     LITVM_LITEFORGE = (
         "LitVM LiteForge", # Network display name
         "litvm", # Network short name
         "testnet", # Network type
-        # LitVM (LiteForge) testnet -- Litecoin EVM ZK-rollup (Arbitrum Orbit),
-        # gas token zkLTC. The PoX is the EthernityImplementationV2 1.1 of
-        # 2026-10-11 (pox-smart-contract feature/fee-splitters), the one LitVM's
-        # CAS set validates orders on. The image registry is the ECImageRegistryV3
-        # of 2026-10-12, which records an image before its certificate and owns
-        # securelock names per wallet (the V1 before it, 0x55e0ad45..., holds
-        # the images published up to that day). CAS-attested by LitVM's own
-        # ethernity-cas set: SESSION_REGISTRY_ADDRESSES names its SessionRegistry
-        # (`cas_provisioned`).
-        "0xE35991de1f2A435e29E70406FA2781b1AffCb168", # protocol contract address
-        "0xAf8Ce29103E1f59feDD49688ff070Ffc2346AF1D", # Image Registry Contract Address (ECImageRegistryV3, deployed 2026-10-12)
-        # The LiteForge HTTP RPC, hosted by Zeeve since 2026-11-12 (docs.litvm.com
+        "", # protocol contract address
+        "", # Image Registry Contract Address
+        # The LiteForge HTTP RPC, hosted by Zeeve (docs.litvm.com
         # get-started-on-testnet/add-to-wallet); it refuses an eth_getLogs range
         # wider than 3000 blocks.
         "https://rpc.testnet.liteforge.zeeve.net/",
@@ -287,43 +179,27 @@ class BlockchainNetworks(Enum):
             # the latest block's base fee * 1.1 + the priority fee, 0.011 gwei
             # at the chain's 0.01 gwei base fee.
         0,    # maxPriorityFeePerGas in Gwei -- LitVM suggests 0 (no tip needed)
-        {  # template_images
-            dAppTypes.PYNITHY.value: TemplateConfig(
-                trusted_zone_image="ecld-pynithy-litvm-testnet",
-                docker_repo_url="registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/apps",
-                docker_login="",
-                docker_password="",
-                base_image_tag="python-3.14.6-alpine3.24-scone6.0.7"
-            ),
-        }
+        _pynithy("ecld-pynithy-litvm-testnet-pox20"),
     )
 
     LITVM_LITEFORGE_UNSAFE = (
         "LitVM LiteForge unsafe (no CAS)", # Network display name
         "litvm", # Network short name
-        # The same chain and contracts as LITVM_LITEFORGE, for hardware SGX
-        # platforms the CAS cannot attest. No CAS: the securelock and the
-        # -unsafe trustedzone are debug-signed and self-sign from MR_ENCLAVE.
-        # The securelock is registered as <project>-unsafe (UNSAFE_NETWORKS).
+        # The chain of LITVM_LITEFORGE, for hardware SGX platforms the CAS
+        # cannot attest. No CAS: the securelock and the -unsafe trustedzone
+        # are debug-signed and self-sign from MR_ENCLAVE. The securelock is
+        # registered as <project>-unsafe (UNSAFE_NETWORKS).
         "testnet", # Network type
-        "0xE35991de1f2A435e29E70406FA2781b1AffCb168", # protocol contract address
-        "0xAf8Ce29103E1f59feDD49688ff070Ffc2346AF1D", # Image Registry Contract Address (ECImageRegistryV3, deployed 2026-10-12)
-        # The LiteForge HTTP RPC of LITVM_LITEFORGE, hosted by Zeeve since 2026-11-12.
+        "", # protocol contract address
+        "", # Image Registry Contract Address
+        # The LiteForge HTTP RPC of LITVM_LITEFORGE.
         "https://rpc.testnet.liteforge.zeeve.net/",
         4441,  # Chain ID for LitVM LiteForge
         True, # EIP 1559 SUPPORT
         2,   # Gas Price in Gwei
         2,  # maxFeePerGas in Gwei
         0,    # maxPriorityFeePerGas in Gwei
-        {  # template_images
-            dAppTypes.PYNITHY.value: TemplateConfig(
-                trusted_zone_image="ecld-pynithy-litvm-testnet-unsafe",
-                docker_repo_url="registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/apps",
-                docker_login="",
-                docker_password="",
-                base_image_tag="python-3.14.6-alpine3.24-scone6.0.7"
-            ),
-        }
+        _pynithy("ecld-pynithy-litvm-testnet-pox20-unsafe"),
     )
 
     def __init__(
@@ -365,7 +241,7 @@ class BlockchainNetworks(Enum):
     def get_network_details(cls, display_name):
         """
         Retrieves all internal values associated with a given display name.
-        
+
         :param display_name: The display name of the blockchain network.
         :return: An instance of BlockchainNetwork or None if not found.
         """
@@ -390,7 +266,7 @@ class BlockchainNetworks(Enum):
         """
         Retrieves all internal values associated with a given Enum member name.
 
-        :param enum_name: The name of the Enum member (e.g., "BLOXBERG_MAINNET").
+        :param enum_name: The name of the Enum member (e.g., "BLOXBERG_TESTNET").
         :return: An instance of BlockchainNetwork or None if not found.
         """
         try:
@@ -401,40 +277,28 @@ class BlockchainNetworks(Enum):
             return None
 
     @classmethod
+    def member_of(cls, enum_name):
+        """The member named `enum_name`, or None where this release holds
+        none of that name."""
+        return cls.__members__.get(enum_name) if isinstance(enum_name, str) else None
+
+    @classmethod
     def get_esr_contract_address(cls, enum_name):
-        """Canonical Enclave State Registry address for a network, or "".
-
-        Kept as a side map rather than another positional field in the tuples
-        above: those entries are unlabelled, so inserting a value would mean
-        editing every one and risking a silent shift that assigns, say, an RPC
-        URL to a contract address.
-
-        Empty string = ESR is not deployed on that network yet. Callers must
-        treat that as "ESR unavailable here" and fail loudly rather than baking
-        an empty address into a sealed enclave (which is exactly the
-        empty-result class of bug ESR is meant to close).
-        """
+        """The state registry (EnclaveStateRegistry) of a network's PoX 2.0,
+        which its PoX names as stateRegistryAddress(), or "" where none is
+        deployed: an ESR-enabled enclave is not built for such a network."""
         return ESR_CONTRACT_ADDRESSES.get(enum_name, "")
 
     @classmethod
     def get_validator_registry_address(cls, enum_name):
-        """ethernity-cas ValidatorRegistry address for a network, or "".
-
-        Same side-map pattern as the ESR address above. "" = no registry on
-        that network; the built enclave then SKIPS CAS self-attestation
-        (log-only absence, never a refusal), so networks without a validator
-        fleet keep working unchanged.
-        """
+        """The ethernity-cas ValidatorRegistry of a network, or "" (an -unsafe
+        network has none, and a network has none before its cut)."""
         return VALIDATOR_REGISTRY_ADDRESSES.get(enum_name, "")
 
     @classmethod
     def get_session_registry_address(cls, enum_name):
-        """ethernity-cas SessionRegistry address for a network, or "".
-
-        Set for a CAS-attested testnet: the securelock session is registered
-        there by `ecld-publish`. "" on the other networks, whose sessions go
-        to the Scontain CAS (mainnet) or nowhere (a testnet with no CAS).
-        """
+        """The ethernity-cas SessionRegistry of a network, or "": the
+        securelock session is registered there by `ecld-publish`."""
         return SESSION_REGISTRY_ADDRESSES.get(enum_name, "")
 
     @classmethod
@@ -445,10 +309,9 @@ class BlockchainNetworks(Enum):
 
     @property
     def cas_provisioned(self):
-        """Whether the securelock takes its certificate from a CAS session:
-        mainnet (Scontain CAS), and any testnet with a SessionRegistry
-        (ethernity-cas). A testnet without one self-signs from MR_ENCLAVE."""
-        return self.network_type == "mainnet" or bool(SESSION_REGISTRY_ADDRESSES.get(self.name, ""))
+        """Whether the securelock takes its certificate from a CAS session: a
+        network with a SessionRegistry (ethernity-cas)."""
+        return bool(SESSION_REGISTRY_ADDRESSES.get(self.name, ""))
 
     @property
     def is_unsafe(self):
@@ -458,8 +321,8 @@ class BlockchainNetworks(Enum):
 
     @property
     def cas_variant(self):
-        """The CAS-attested network an -unsafe variant has the chain and
-        contracts of (UNSAFE_NETWORKS); None for every other member."""
+        """The CAS-attested network an -unsafe variant has the chain of
+        (UNSAFE_NETWORKS); None for every other member."""
         sibling = UNSAFE_NETWORKS.get(self.name)
         return type(self)[sibling] if sibling else None
 
@@ -483,12 +346,11 @@ class BlockchainNetworks(Enum):
     @property
     def trustedzone_tag(self):
         """The tag the network's trustedzone is published under in the SDK
-        registry (registry.ethernity.cloud:443/debuggingdelight/
-        ethernity-cloud-sdk-registry/<trusted_zone_image>/trustedzone:<tag>):
-        the network's key in etny-pynithy's v3/networks.yaml, which its CI
-        pushes (.gitlab/build.sh ETH_TZ_TAG). The key is the member name in
-        lower case, except the mainnets' and Polygon Amoy's (TRUSTEDZONE_TAGS)."""
-        return TRUSTEDZONE_TAGS.get(self.name, self.name.lower())
+        registry (<SDK_REGISTRY>/<trusted_zone_image>/trustedzone:<tag>): the
+        key the trustedzones' pipelines push the image under
+        (TRUSTEDZONE_TAGS), or None for a network whose trustedzone no
+        pipeline pushes."""
+        return TRUSTEDZONE_TAGS.get(self.name)
 
     @property
     def runner_network(self):
@@ -497,97 +359,41 @@ class BlockchainNetworks(Enum):
         return RUNNER_NETWORKS[self.name]
 
 
-# Canonical ESR (Enclave State Registry) deployments, keyed by BlockchainNetworks
-# member name. See contracts/esr/ for the contract, its ABI and the design
-# decisions; the address is baked into the enclave at build time so developers
-# never hand-wire it.
-#
-# "" means not deployed on that network yet -- ecld-build refuses to build an
-# ESR-enabled enclave for such a network instead of sealing in an empty value.
+# The state registries (EnclaveStateRegistry) of the networks' PoX 2.0,
+# keyed by BlockchainNetworks member name: the address the PoX answers as
+# stateRegistryAddress(), baked into an ESR-enabled enclave at build time and
+# written into its session. A network not listed has none.
 ESR_CONTRACT_ADDRESSES = {
-    # EXTENDED registry (adds commitFor: node-relayed, signature-verified state
-    # commits so enclaves need no gas -- see contracts/esr/RELAY-DESIGN.md).
-    # Replaces the original bloxberg 0x4f6c... / litvm 0xb0D2... which had only
-    # the direct commit() path.
-    #
-    # Bloxberg "mainnet" and "testnet" are the SAME CHAIN (both chainId 8995),
-    # separated by different PROTOCOL contracts, so each keeps its own ESR.
-    #
-    # Nonce-aware enumerable registries (2026-08-15): the PUBLIC per-
-    # (enclave, key) nonce (getNonce view) advances by exactly 1 on every
-    # commit -- omitted (wire 0) is auto-assigned by the registry itself,
-    # a pinned value must be exactly stored + 1 (no gaps, no reuse).
-    "BLOXBERG_MAINNET": "0x4Bf5cDE3BFD73dd10B707f8B123Ba631D2EBEAD2",
-    "BLOXBERG_TESTNET": "0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4",
-    "BLOXBERG_TESTNET_UNSAFE": "0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4",
-    "LITVM_LITEFORGE": "0x709052Fe77Af543d3d9FE2Ac06a15c635c8D4Be5",
-    "LITVM_LITEFORGE_UNSAFE": "0x709052Fe77Af543d3d9FE2Ac06a15c635c8D4Be5",
-    # Deployed 2026-10-14 with Sepolia's PoX family (pox-smart-contract
-    # deploy/08-deploy-esr.js, the same source as contracts/esr).
-    "ETHEREUM_SEPOLIA": "0x9927809B61122B2af3f3b3A3303875e0687b8eE3",
-    "ETHEREUM_SEPOLIA_UNSAFE": "0x9927809B61122B2af3f3b3A3303875e0687b8eE3",
-    # Deployed 2026-10-28 with Amoy's PoX implementation 1.1 (pox-smart-contract
-    # deploy/08-deploy-esr.js).
-    "POLYGON_AMOY": "0x1DC58496ed1cA66FD1E0b51fA28A9E7451970843",
-    "POLYGON_AMOY_UNSAFE": "0x1DC58496ed1cA66FD1E0b51fA28A9E7451970843",
-    # Not deployed yet on these chains. ecld-build must refuse to build an
-    # ESR-enabled enclave here rather than sealing in an empty address.
-    "POLYGON_MAINNET": "",
-    "IOTEX_TESTNET": "",
+    "BLOXBERG_TESTNET": "0x375C4812Da3E13eE62F09bf3B12AB6067DbD238e",
 }
 
-# ethernity-cas ValidatorRegistry deployments, keyed like the ESR map above
-# (same side-map rationale). Baked into the enclave at build time so it can
-# verify the CAS that provisions it (ECAS_CAS_QUOTE self-attestation) --
-# build-side on purpose: a rogue CAS must not choose the registry that judges
-# it. "" means no registry on that network; the enclave skips the check.
+# The ethernity-cas ValidatorRegistry of each network, keyed like the map
+# above. Baked into the enclave at build time so it can verify the CAS that
+# provisions it (ECAS_CAS_QUOTE self-attestation); its keyStore() holds the
+# members' records of the key sets. A network not listed has none.
 VALIDATOR_REGISTRY_ADDRESSES = {
-    # The registry R3 of 2026-11-14 (ethernity-cas CAS-SETUP.md "The cut of
-    # 2026-11-14 on bloxberg testnet"), seeded from the sealed Phase 2
-    # registry 0x8CC8B1dc... of 2026-10-21; its set judges the PoX 2.0 above.
-    "BLOXBERG_TESTNET": "0xc346BfFC83f318FbbC34987cEF85716a3f7dCcB0",
-    "LITVM_LITEFORGE": "0xbE3759f327e8643fC5A1717fb2072A0dAcBAD29E",
-    "ETHEREUM_SEPOLIA": "0x8ad24b3F406A41a0F8D3440021792EB203957F43",
-    # Amoy's ValidatorRegistry R2 of 2026-11-12 (ethernity-cas CAS-SETUP.md
-    # "The cut of 2026-11-12"); R1 0x70bfdf41... holds no serving member.
-    "POLYGON_AMOY": "0x48079D66B39cD3213587d3b5300BCEc401df6676",
+    "BLOXBERG_TESTNET": "0xb45C727484870C93Df477f1C6e93F6449f3ad76A",
 }
 
-# ethernity-cas SessionRegistry deployments, keyed like the maps above. A
-# testnet listed here is CAS-attested: `ecld-publish` registers the securelock
-# session in it (body pinned to IPFS as CIDv1/raw/sha2-256) instead of posting
-# it to a CAS -- the validator set reads its sessions from the chain and
-# accepts no POST -- and the securelock takes its certificate from the CAS
-# session. A testnet NOT listed here has no CAS: its securelock self-signs
-# from MR_ENCLAVE.
+# The ethernity-cas SessionRegistry of each network, keyed like the maps
+# above. A network listed here is CAS-attested: `ecld-publish` registers the
+# securelock session in it (body pinned to IPFS as CIDv1/raw/sha2-256) -- the
+# validator set reads its sessions from the chain and accepts no POST -- and
+# the securelock takes its certificate from the CAS session.
 SESSION_REGISTRY_ADDRESSES = {
-    # The SessionRegistry with image binding of 2026-10-22; it links an image
-    # only once the Image Registry records it under the session's name.
-    "BLOXBERG_TESTNET": "0x78f0c5E92E7A9Ec2f2A36A4509ED4a75D0f9463B",
-    # Bound to the ECImageRegistryV3 of 2026-10-12: securelock session names
-    # only from the wallet that owns the image name.
-    "LITVM_LITEFORGE": "0xfA70B5Df7C773A21164cAc5413704117e4dEaB76",
-    # Bound to Sepolia's ECImageRegistryV3 of 2026-10-14, the same way.
-    "ETHEREUM_SEPOLIA": "0xDbB249E108d19fC1691483Bf897bA8BA0dA99c06",
-    # Bound to Amoy's ECImageRegistryV3 of 2026-10-28, the same way.
-    "POLYGON_AMOY": "0x059662030fEeB4Ea8Fc7b05951A578d527a827e5",
+    "BLOXBERG_TESTNET": "0xD072e75294549d4b0b418B72fFe08Edc659896c4",
 }
 
 # The form of each SessionRegistry's rules above, as its RULES_FORM() numbers
-# it: 1, a flat measurement list (the registries that answer no
-# RULES_FORM()), or 2, a list per service (session_registry.py). Kept in sync
-# with etny-pynithy's v3/networks.yaml (session_rules_form) and with
-# ethernity-cloud-sdk-js cas/config.js SESSION_RULES_FORM.
+# it: 1, a flat measurement list, or 2, a list per service
+# (session_registry.py).
 SESSION_RULES_FORM = {
-    "BLOXBERG_TESTNET": 1,
-    "LITVM_LITEFORGE": 1,
-    "ETHEREUM_SEPOLIA": 1,
-    "POLYGON_AMOY": 1,
+    "BLOXBERG_TESTNET": 2,
 }
 
 # The -unsafe variants: networks whose enclaves run without a CAS on platforms
 # the CAS cannot attest, each with the CAS-attested network it has the chain
-# and contracts of. Keyed by member name; see BLOXBERG_TESTNET_UNSAFE.
+# of. Keyed by member name; see BLOXBERG_TESTNET_UNSAFE.
 UNSAFE_NETWORKS = {
     "BLOXBERG_TESTNET_UNSAFE": "BLOXBERG_TESTNET",
     "LITVM_LITEFORGE_UNSAFE": "LITVM_LITEFORGE",
@@ -595,25 +401,19 @@ UNSAFE_NETWORKS = {
     "POLYGON_AMOY_UNSAFE": "POLYGON_AMOY",
 }
 
-# The members whose etny-pynithy networks.yaml key is not the member name in
-# lower case (see `trustedzone_tag`): the two mainnets and Polygon Amoy. The
-# SDK registry's polygon_amoy tag holds a trustedzone of 2024 that no network
-# registers.
+# The tag each network's trustedzone is pushed under in the SDK registry
+# (`trustedzone_tag`): the trustedzones' pipelines push the image under the
+# key of the network's entry in their v3/networks.yaml.
 TRUSTEDZONE_TAGS = {
-    "BLOXBERG_MAINNET": "bloxberg",
-    "POLYGON_MAINNET": "polygon",
-    "POLYGON_AMOY": "amoy",
-    "POLYGON_AMOY_UNSAFE": "amoy_unsafe",
+    "BLOXBERG_TESTNET": "bloxberg_testnet_pox20",
 }
 
 # The (network name, network type) each member is in the runner's network
 # tables (ethernity_cloud_runner_py ECNetwork). An -unsafe member is the
 # runner's -unsafe type, which runs only -unsafe trustedzones.
 RUNNER_NETWORKS = {
-    "BLOXBERG_MAINNET": ("BLOXBERG", "MAINNET"),
     "BLOXBERG_TESTNET": ("BLOXBERG", "TESTNET"),
     "BLOXBERG_TESTNET_UNSAFE": ("BLOXBERG", "TESTNET_UNSAFE"),
-    "POLYGON_MAINNET": ("POLYGON", "MAINNET"),
     "POLYGON_AMOY": ("POLYGON", "AMOY"),
     "POLYGON_AMOY_UNSAFE": ("POLYGON", "AMOY_UNSAFE"),
     "IOTEX_TESTNET": ("IOTEX", "TESTNET"),

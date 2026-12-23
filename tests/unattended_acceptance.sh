@@ -121,7 +121,18 @@ echo "$out" | grep -q "task code: 32" || { echo "$out"; fail "expected CONFIG_ER
 echo "ecld-test matrix OK"
 
 step "4. unattended publish errors actionably without a key"
-out=$(ECLD_NON_INTERACTIVE=1 py_cli ecld-publish 2>&1 || true)
+# The chain is stood in: the read of the network's PoX (pox_check.read_pox)
+# answers the row's PoX 2.0, so the publish passes its network check offline.
+out=$(ECLD_NON_INTERACTIVE=1 "$PY" - 2>&1 <<'PY' || true
+from ethernity_cloud_sdk_py.commands import pox_check
+from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
+row = BlockchainNetworks.BLOXBERG_TESTNET
+pox_check.read_pox = lambda rpc_url, address, state: (
+    "2.0", row.image_registry_contract_address, BlockchainNetworks.get_esr_contract_address(row.name))
+from ethernity_cloud_sdk_py.cli import main_publish
+main_publish()
+PY
+)
 echo "$out" | grep -q "ECLD_PRIVATE_KEY" || { echo "$out"; fail "expected actionable key error"; }
 echo "publish guard OK"
 

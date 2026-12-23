@@ -5,7 +5,6 @@
   "VERSION": 0,
   "IPFS_ENDPOINT": "",
   "IPFS_TOKEN": "",
-  "PREDECESSOR_HASH_SECURELOCK": "",
   "ESR": {
     "enabled": true,
     "contract_address": "",

@@ -34,36 +34,29 @@ services:
 def test_a_testnet_with_a_session_registry_is_cas_provisioned():
     """The plain "testnet" type; CAS provisioning follows the SessionRegistry
     being configured, not a special type name."""
-    for name in ("BLOXBERG_TESTNET", "LITVM_LITEFORGE", "ETHEREUM_SEPOLIA", "POLYGON_AMOY"):
-        net = BlockchainNetworks[name]
-        assert net.network_type == "testnet"
-        assert net.cas_provisioned
-        assert BlockchainNetworks.get_session_registry_address(name).startswith("0x")
-        assert BlockchainNetworks.get_validator_registry_address(name).startswith("0x")
-
-
-def test_a_testnet_without_a_session_registry_self_signs():
-    net = BlockchainNetworks.IOTEX_TESTNET
+    net = BlockchainNetworks.BLOXBERG_TESTNET
     assert net.network_type == "testnet"
-    assert not net.cas_provisioned
-    assert BlockchainNetworks.get_session_registry_address("IOTEX_TESTNET") == ""
+    assert net.cas_provisioned
+    assert BlockchainNetworks.get_session_registry_address("BLOXBERG_TESTNET").startswith("0x")
+    assert BlockchainNetworks.get_validator_registry_address("BLOXBERG_TESTNET").startswith("0x")
 
 
-def test_the_trustedzone_tag_is_the_networks_yaml_key():
-    """The SDK registry tag the build bundles is the key etny-pynithy's CI
-    pushes under: the member name in lower case, the mainnets' being bloxberg
-    and polygon, Amoy's amoy."""
-    assert BlockchainNetworks.BLOXBERG_MAINNET.trustedzone_tag == "bloxberg"
-    assert BlockchainNetworks.POLYGON_MAINNET.trustedzone_tag == "polygon"
-    assert BlockchainNetworks.BLOXBERG_TESTNET.trustedzone_tag == "bloxberg_testnet"
-    assert BlockchainNetworks.ETHEREUM_SEPOLIA_UNSAFE.trustedzone_tag == "ethereum_sepolia_unsafe"
-    assert BlockchainNetworks.POLYGON_AMOY.trustedzone_tag == "amoy"
-    assert BlockchainNetworks.POLYGON_AMOY_UNSAFE.trustedzone_tag == "amoy_unsafe"
+def test_a_network_without_a_session_registry_is_not_cas_provisioned():
+    for member in BlockchainNetworks:
+        if member is not BlockchainNetworks.BLOXBERG_TESTNET:
+            assert member.network_type == "testnet", member.name
+            assert not member.cas_provisioned, member.name
+            assert BlockchainNetworks.get_session_registry_address(member.name) == "", member.name
 
 
-def test_mainnets_are_cas_provisioned():
-    assert BlockchainNetworks.BLOXBERG_MAINNET.cas_provisioned
-    assert BlockchainNetworks.POLYGON_MAINNET.cas_provisioned
+def test_the_trustedzone_tag_is_the_key_the_pipelines_push_under():
+    """The SDK registry tag the build bundles is the key of the trustedzones'
+    entry bloxberg_testnet_pox20; no pipeline pushes a tag of another network
+    of the table."""
+    assert BlockchainNetworks.BLOXBERG_TESTNET.trustedzone_tag == "bloxberg_testnet_pox20"
+    for member in BlockchainNetworks:
+        if member is not BlockchainNetworks.BLOXBERG_TESTNET:
+            assert member.trustedzone_tag is None, member.name
 
 
 def test_session_rules_follow_the_body():
@@ -117,7 +110,6 @@ def _render_session(tmp_path, network, esr=None, subdir=None):
     stored = {
         "PROJECT_NAME": "demo", "BLOCKCHAIN_NETWORK": network, "VERSION": 1,
         "MRENCLAVE_SECURELOCK": "aa", "SECURELOCK_SESSION": "demo_SECURELOCK_V3_1",
-        "PREDECESSOR_HASH_SECURELOCK": "",
     }
     if esr is not None:
         stored["ESR"] = esr
@@ -148,24 +140,16 @@ def test_a_testnet_session_ignores_every_advisory(tmp_path):
     assert "__IGNORE_ADVISORIES__" not in out
 
 
-def test_a_mainnet_session_lists_its_advisories(tmp_path):
-    """Each entry is a decision that a KNOWN advisory does not disqualify a
-    production platform; a future one must be reviewed, not inherited."""
-    out = _render_session(tmp_path, "BLOXBERG_MAINNET")
-    assert _directive(out, "ignore_advisories") == 'ignore_advisories: ["INTEL-SA-00615"]'
-    assert "__IGNORE_ADVISORIES__" not in out
-
-
 def test_no_session_tolerates_a_debug_enclave(tmp_path):
-    """SGX debug mode makes enclave memory inspectable. Neither network may
-    admit it -- on a testnet the enclaves are production-signed too."""
-    for network in ("BLOXBERG_TESTNET", "BLOXBERG_MAINNET"):
-        out = _render_session(tmp_path, network)
-        tolerate = _directive(out, "tolerate")
-        assert "debug-mode" not in tolerate, f"{network}: {tolerate}"
+    """SGX debug mode makes enclave memory inspectable. No session may admit
+    it -- on a CAS-attested testnet the enclaves are production-signed."""
+    out = _render_session(tmp_path, "BLOXBERG_TESTNET")
+    tolerate = _directive(out, "tolerate")
+    assert "debug-mode" not in tolerate, tolerate
+    assert "predecessor" not in out
 
 
-ESR_ADDRESS = "0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4"
+ESR_ADDRESS = "0x375C4812Da3E13eE62F09bf3B12AB6067DbD238e"
 
 
 def test_an_esr_session_carries_the_registry_address(tmp_path):
