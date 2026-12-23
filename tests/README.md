@@ -299,10 +299,28 @@ digest, the Kubo by digest unless `ECLD_KUBO_IMAGE` names another (read by
 an interpreter of its own), and `requirements.txt` the one list, copied into
 the build directory alone: 46 packages, one hash each, web3 at this
 interpreter's version, web3, websockets and types-requests by the hashes of
-their wheels, and what those three need on Linux among the 46 at a version
-it admits; the digests and the other hashed lines are held to
+their wheels; the digests and the other hashed lines are held to
 etny-pynithy's and the registry to mvp-pox-node's where a checkout of either
-stands beside this repository, and skip without one.
+stands beside this repository, and skip without one. It walks the list
+over `securelock_requires_dist.json`: each requirement a package of the
+list states on the freeze stage (CPython 3.14 on x86-64 Linux), and each it
+states under an extra a requirement walked asks of it (web3's
+`eth-hash[pycryptodome]`), names a package of the list, by its canonical
+name, at a version the requirement admits; a list without py-ecc leaves
+eth-keyfile's requirement of it unmet, and a pin outside what a requirement
+admits leaves that requirement unmet. The file holds the list's names at
+its versions, none more and none fewer, so a pin changed, added or taken
+away fails the test until the file is recorded again.
+
+`record_requires_dist.py` records that file, run by hand from any
+directory (`python tests/record_requires_dist.py`). It reads
+`build/securelock/requirements.txt`, asks the package index for each
+`name==version` of it (`https://pypi.org/pypi/<name>/<version>/json`) and
+writes each package's `info.requires_dist` as the index states it, `null`
+where it states none, keyed by `name==version` under the canonical name,
+the keys and each package's lines sorted. It contacts no other host and
+writes no other file; the file is committed with the list it was recorded
+from.
 
 ## The build's image at the publish
 
