@@ -3,11 +3,12 @@ compose ecld-publish writes holds the services las, etny-securelock and
 etny-trustedzone and no other, byte for byte the compose of the same project
 without the folder, and ecld-build builds and pushes no image of it; each
 command prints project_services.SVC_NOTICE once for it and goes on. No
-docker, no chain and no SGX: build.main runs with the command runner and the
-docker steps replaced, publish._publish with the harness of
+docker, no chain and no SGX: build.main runs over the docker stand-in of
+tests/docker_stand_in.py, publish._publish with the harness of
 test_publish_build_gate.py (an image registry whose first read ends the
 run)."""
 import json
+import re
 
 import pytest
 import yaml
@@ -15,6 +16,7 @@ import yaml
 from ethernity_cloud_sdk_py.commands.config import Config
 from ethernity_cloud_sdk_py.commands.pynithy import build, project_services
 from ethernity_cloud_sdk_py.commands.spinner import Spinner
+from tests.docker_stand_in import DockerStandIn
 from tests.test_publish_build_gate import (DIGEST, HOST, KEY, SIGNED, _compose_stand_ins, _docker, _publish_module,
                                            _Registry)
 
@@ -106,25 +108,24 @@ def test_ecld_publish_of_a_project_with_src_serverless_svc_prints_the_notice_onc
 # ------------------------------------------------------------- ecld-build
 
 def _build(monkeypatch, root):
-    """build.main in project `root` for BLOXBERG_TESTNET, the commands it
-    gives the command runner recorded and none run, the docker steps
-    replaced. Answers the commands."""
+    """build.main in project `root` for BLOXBERG_TESTNET over the docker
+    stand-in (tests/docker_stand_in.py). Answers the docker commands it gave,
+    the port of the build's registry written P and `root` ROOT."""
     (root / ".config.json").write_text(json.dumps({
         "PROJECT_NAME": "demo", "BLOCKCHAIN_NETWORK": "BLOXBERG_TESTNET", "DAPP_TYPE": "Pynithy", "VERSION": 1,
         "MEMORY_TO_ALLOCATE": "1G"}), encoding="utf-8")
     monkeypatch.chdir(root)
+    monkeypatch.setenv("ECLD_NON_INTERACTIVE", "1")
     cfg = Config(root / ".config.json")
     cfg.load()
     monkeypatch.setattr(build, "config", cfg)
-    commands = []
-    monkeypatch.setattr(build, "run_command", lambda command, redirect_output=False: commands.append(command))
-    monkeypatch.setattr(build, "get_docker_server_info", lambda: True)
-    monkeypatch.setattr(build, "clean_up_registry", lambda: True)
-    monkeypatch.setattr(build, "record_securelock_image", lambda: cfg.write("SECURELOCK_IMAGE_DIGEST", DIGEST))
-    monkeypatch.setattr(build, "record_trustedzone_image",
-                        lambda reference: cfg.write("TRUSTEDZONE_IMAGE_DIGEST", DIGEST))
-    build.main()
-    return commands
+    docker = DockerStandIn().install(monkeypatch)
+    try:
+        build.main()
+    finally:
+        docker.close()
+    return [[re.sub(r"127\.0\.0\.1:\d+", "127.0.0.1:P", word).replace(str(root), "ROOT") for word in args]
+            for args in docker.log]
 
 
 def test_ecld_build_of_a_project_with_src_serverless_svc_prints_the_notice_once_and_builds_no_image_of_it(
@@ -137,4 +138,4 @@ def test_ecld_build_of_a_project_with_src_serverless_svc_prints_the_notice_once_
         assert _notices(capsys.readouterr().out, "ecld-build") == (1 if svc else 0)
     assert commands[True] == commands[False]
     assert not any("hgecr" in command or "svc" in command for command in commands[True])
-    assert "docker push localhost:5000/etny-securelock" in commands[True]
+    assert ["push", "127.0.0.1:P/etny-securelock:latest"] in commands[True]

@@ -79,7 +79,7 @@ def _publish(monkeypatch, tmp_path, network, registry_, served=None, measured=No
     where `in_use`. Answers the exit code ("registered" where the run
     reached the registration) and the SessionRegistry reads made."""
     publish = _publish_module(monkeypatch, tmp_path, BLOCKCHAIN_NETWORK=network)
-    served = {"etny-securelock": DIGEST, "etny-trustedzone": DIGEST, **(served or {})}
+    served = {"etny-securelock": DIGEST, "etny-trustedzone": DIGEST, "etny-las": DIGEST, **(served or {})}
     measured = {"etny-securelock": SIGNED, "etny-trustedzone": SIGNED, **(measured or {})}
     signed = {"etny-securelock": SIGNED, "etny-trustedzone": SIGNED, **(signed or {})}
     reads = []
@@ -143,6 +143,7 @@ def test_the_compose_names_512m_for_the_trustedzone_on_a_pox_2_0_network(monkeyp
     ({"BUILD_NETWORK": None}, "this build records no network and template it was made for"),
     ({"TRUSTEDZONE_IMAGE_DIGEST": None}, "this build records no TRUSTEDZONE_IMAGE_DIGEST and "
                                          "MRENCLAVE_TRUSTEDZONE_SIGNED"),
+    ({"LAS_IMAGE_DIGEST": None}, "this build records no LAS_IMAGE_DIGEST"),
 ])
 def test_a_build_of_another_target_ends_the_publish_before_anything_starts(monkeypatch, tmp_path, capsys, record,
                                                                           message):
@@ -181,6 +182,25 @@ def test_a_tree_whose_trustedzone_is_another_image_ends_the_publish_before_the_r
     assert code == 1 and "register" not in registry_.reached
     assert (f"the trustedzone served by this build's image tree has digest {OTHER_DIGEST}, not the "
             f"TRUSTEDZONE_IMAGE_DIGEST recorded at build ({DIGEST})") in capsys.readouterr().out
+
+
+def test_a_tree_whose_las_is_another_image_ends_the_publish_before_the_registration(monkeypatch, tmp_path, capsys):
+    registry_ = _Registry2()
+    code, _ = _publish(monkeypatch, tmp_path, "BLOXBERG_TESTNET", registry_, served={"etny-las": OTHER_DIGEST})
+    assert code == 1 and "register" not in registry_.reached
+    assert (f"the LAS served by this build's image tree has digest {OTHER_DIGEST}, not the LAS_IMAGE_DIGEST "
+            f"recorded at build ({DIGEST})") in capsys.readouterr().out
+
+
+def test_the_las_of_the_tree_is_held_to_the_build_s_on_a_cas_network_and_not_read_on_an_unsafe_one(
+        monkeypatch, tmp_path, capsys):
+    for network, read in (("BLOXBERG_TESTNET", True), ("BLOXBERG_TESTNET_UNSAFE", False)):
+        (tmp_path / network).mkdir()
+        registry_ = _Registry2()
+        code, _ = _publish(monkeypatch, tmp_path / network, network, registry_,
+                           served={"etny-las": DIGEST if read else OTHER_DIGEST})
+        assert "register" in registry_.reached, network
+        assert (f"The LAS is this build's image ({DIGEST})" in capsys.readouterr().out) is read
 
 
 @pytest.mark.parametrize("measured, signed", [(OTHER_MRENCLAVE, SIGNED), (SIGNED, OTHER_MRENCLAVE), (SIGNED, "")])

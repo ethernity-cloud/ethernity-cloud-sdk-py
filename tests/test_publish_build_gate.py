@@ -49,6 +49,7 @@ def _publish_module(monkeypatch, tmp_path, **changes):
         "SECURELOCK_SESSION": SESSION, "MEMORY_TO_ALLOCATE": "1G",
         "SECURELOCK_IMAGE_DIGEST": DIGEST, "MRENCLAVE_SECURELOCK_SIGNED": SIGNED, "MRENCLAVE_SECURELOCK": SIGNED,
         "TRUSTEDZONE_IMAGE_DIGEST": DIGEST, "MRENCLAVE_TRUSTEDZONE_SIGNED": SIGNED, "BUILD_TEMPLATE": "Pynithy",
+        "LAS_IMAGE_DIGEST": DIGEST,
     }
     stored.update(changes)
     stored.setdefault("BUILD_NETWORK", stored["BLOCKCHAIN_NETWORK"])

@@ -150,3 +150,37 @@ def test_stop_without_a_docker_binary_raises_nothing(monkeypatch, tmp_path):
     registry.stop()
     registry.host = HOST
     registry.stop()
+
+
+# ------------------------------------------------------------- the build's registry
+
+def test_the_build_s_registry_is_named_ecld_build_project_registry_and_keeps_its_storage_in_its_own_volume(
+        monkeypatch, tmp_path):
+    docker = _Docker()
+    monkeypatch.setattr(subprocess, "run", docker)
+    monkeypatch.setattr(local_registry, "free_port", lambda: PORT)
+    monkeypatch.setattr(local_registry.requests, "get", lambda url, timeout: _Answer())
+    registry = LocalRegistry.for_build("accept m3")
+    assert registry.container == "ecld-build-accept-m3-registry" and registry.tree is None
+    assert registry.start() is True
+    assert docker.commands == [
+        ["docker", "rm", "-f", "-v", "ecld-build-accept-m3-registry"],
+        ["docker", "run", "-d", "--name", "ecld-build-accept-m3-registry", "-p", f"127.0.0.1:{PORT}:5000",
+         local_registry.REGISTRY_IMAGE],
+    ]
+    del docker.commands[:]
+    assert registry.save_tree(tmp_path / "build" / "registry") is True
+    registry.stop()
+    assert docker.commands == [
+        ["docker", "cp", "ecld-build-accept-m3-registry:/var/lib/registry", str(tmp_path / "build" / "registry")],
+        ["docker", "rm", "-f", "-v", "ecld-build-accept-m3-registry"],
+        ["docker", "rmi", f"{HOST}/etny-las", f"{HOST}/etny-securelock", f"{HOST}/etny-trustedzone"],
+    ]
+
+
+def test_a_tree_docker_cannot_copy_raises(monkeypatch, tmp_path):
+    def refused(args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="No such container")
+    monkeypatch.setattr(subprocess, "run", refused)
+    with pytest.raises(Exception, match="docker could not copy the registry's storage to .*: No such container"):
+        LocalRegistry.for_build("demo").save_tree(tmp_path / "tree")

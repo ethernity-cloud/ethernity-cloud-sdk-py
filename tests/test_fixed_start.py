@@ -64,6 +64,8 @@ NODENITHY_FIXED_START = NODENITHY / "v3" / "build" / "trustedzone" / "fixed-star
 SHARED = ["fixed_start.c", "tree_digest.sh", "elf_needed.sh"]
 
 ENTRY_DIR = "/etny-securelock"
+# The build's own files in the freeze and binfs stages, outside the root.
+BUILD_DIR = "/etny-securelock-build"
 OPENSSL_DIR = f"{ENTRY_DIR}/fixed-start"
 OPENSSL_CONFIG = f"{OPENSSL_DIR}/openssl.cnf"
 STDLIB = "/usr/local/lib/python3.14"
@@ -273,25 +275,52 @@ def test_the_binfs_stage_makes_the_binary_fs_of_the_root_the_freeze_stage_assemb
     assert _steps(binfs) == [
         f"COPY --from=pyfreeze {ENCLAVE_ROOT} {ENCLAVE_ROOT}",
         "COPY --from=pyfreeze /fixed_start_elf.txt /binary-fs-dir/fixed_start_elf.txt",
-        f"RUN bash {ENCLAVE_ROOT}{ENTRY_DIR}/binary-fs-build.sh",
+        f"COPY ./scripts/binary-fs-build.sh {BUILD_DIR}/binary-fs-build.sh",
+        f"RUN bash {BUILD_DIR}/binary-fs-build.sh",
         "COPY ./fixed-start/ /fixed-start/",
         TREE_RUN,
         LINK,
     ]
 
 
+# The dApp's requirements, where src/serverless holds them, installed after
+# the securelock's packages; no failure of the install passed over.
+REQUIREMENTS = (f"RUN if [ -f {ENTRY_DIR}/serverless/requirements.txt ]; then pip install --no-cache-dir -r "
+                f"{ENTRY_DIR}/serverless/requirements.txt; fi")
+PACKAGES_LIST = "RUN pip freeze > /securelock_packages.txt"
+BACKEND_IMPORT = f'RUN cd {ENTRY_DIR} && python -B -c "import serverless.backend"'
+
+
 def test_the_freeze_stage_assembles_the_root_after_its_packages_and_its_bytecode_are_written():
-    (freeze,) = [s for s in _stages(_read(DOCKERFILE)) if re.match(r"FROM python:3\.14-alpine AS pyfreeze\n", s)]
+    (freeze,) = [s for s in _stages(_read(DOCKERFILE)) if re.match(r"FROM python:3\.14-alpine\S* AS pyfreeze\n", s)]
     steps = _steps(freeze)
     scone_python = [i for i, step in enumerate(steps) if step.startswith("COPY --from=etny-securelock-serverless ")]
     assert [steps[i].split()[2:] for i in scone_python] == [
         ["/usr/local/bin/python3", "/scone-python/bin/python3"],
         [STDLIB, "/scone-python/lib/python3.14"],
     ]
-    compiled = steps.index(f"RUN chmod +x {ENTRY_DIR}/pyfreeze.sh && {ENTRY_DIR}/pyfreeze.sh")
-    requirements = steps.index("RUN pip install --no-cache-dir -r /requirements.txt || true")
-    assert requirements < compiled < scone_python[0]
-    assert steps[scone_python[1] + 1:] == ["COPY ./fixed-start/ /fixed-start/", f"RUN bash {ENTRY_DIR}/enclave-root.sh"]
+    compiled = steps.index(f"RUN chmod +x {BUILD_DIR}/pyfreeze.sh && {BUILD_DIR}/pyfreeze.sh")
+    requirements = steps.index(REQUIREMENTS)
+    # The backend is imported before pyfreeze.sh removes every __pycache__,
+    # and with -B, which writes no bytecode.
+    assert requirements < steps.index(PACKAGES_LIST) < steps.index(BACKEND_IMPORT) < compiled < scone_python[0]
+    assert not [step for step in steps if "|| true" in step]
+    assert steps[scone_python[1] + 1:] == ["COPY ./fixed-start/ /fixed-start/", f"RUN bash {BUILD_DIR}/enclave-root.sh"]
+
+
+def test_the_build_s_own_files_stand_outside_the_enclave_s_files():
+    """What the freeze stage copies into /etny-securelock is build/securelock's
+    src/ and get_sgx_report.so; the template and the build scripts go to
+    /etny-securelock-build, which enclave-root.sh does not copy."""
+    (freeze,) = [s for s in _stages(_read(DOCKERFILE)) if re.match(r"FROM python:3\.14-alpine\S* AS pyfreeze\n", s)]
+    copies = [step for step in _steps(freeze) if step.startswith("COPY ")]
+    into_entry = [step for step in copies if (step.split()[-1] + "/").startswith(ENTRY_DIR + "/")]
+    assert into_entry == [f"COPY ./src {ENTRY_DIR}/",
+                          f"COPY --from=build-sgx-module {ENTRY_DIR}/get_sgx_report.so {ENTRY_DIR}/get_sgx_report.so"]
+    assert f"COPY ./scripts/pyfreeze.sh ./scripts/enclave-root.sh {BUILD_DIR}/" in copies
+    assert f"COPY ./template/securelock.py.tmpl {BUILD_DIR}/securelock.py.tmpl" in copies
+    assert "cp /etny-securelock-build/securelock.py.tmpl securelock.py.tmp" in _commands(_read(PYFREEZE))
+    assert not [line for line in _commands(_read(ENCLAVE_ROOT_SH)) if BUILD_DIR in line]
 
 
 def test_enclave_root_sh_assembles_the_enclave_s_files_in_a_new_root_and_lists_its_elf_files():
@@ -320,9 +349,10 @@ def test_enclave_root_sh_assembles_the_enclave_s_files_in_a_new_root_and_lists_i
 
 
 def test_the_root_holds_no_pyinstaller_pip_or_static_interpreter_archive_and_no_package_of_the_base():
-    (freeze,) = [s for s in _stages(_read(DOCKERFILE)) if re.match(r"FROM python:3\.14-alpine AS pyfreeze\n", s)]
+    (freeze,) = [s for s in _stages(_read(DOCKERFILE)) if re.match(r"FROM python:3\.14-alpine\S* AS pyfreeze\n", s)]
     pip_lines = re.findall(r"^RUN pip install (?:[^\n]*\\\n)*[^\n]*$", freeze, re.M)
-    assert len(pip_lines) == 2, "the securelock's packages, then the dApp's requirements"
+    assert len(pip_lines) == 1, "the securelock's packages; the dApp's requirements follow them"
+    assert REQUIREMENTS in _steps(freeze)
     packages = [word.strip('"') for word in pip_lines[0].split("pip install", 1)[1].replace("\\", " ").split()
                 if not word.startswith("-")]
     assert not [p for p in packages if re.match(r"(pyinstaller|setuptools|wheel|pip)\b", p, re.I)], packages

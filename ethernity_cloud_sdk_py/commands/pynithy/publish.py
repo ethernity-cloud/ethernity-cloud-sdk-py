@@ -147,6 +147,20 @@ def recorded_trustedzone_build():
     return digest, signed
 
 
+def recorded_las_build():
+    """The LAS ecld-build pushed into its tree, as it recorded it in
+    .config.json: the digest of the manifest it pushed (LAS_IMAGE_DIGEST),
+    empty on an -unsafe network, whose tree carries none. A build that
+    records none on another network ends the publish."""
+    digest = str(config.read("LAS_IMAGE_DIGEST") or "").strip()
+    network = BlockchainNetworks.get_details_by_enum_name(config.read("BLOCKCHAIN_NETWORK"))
+    if not digest and not network.is_unsafe:
+        print("Error: this build records no LAS_IMAGE_DIGEST.")
+        print("       Run ecld-build, then publish again.")
+        exit(1)
+    return digest
+
+
 def recorded_build_target():
     """Ends the publish, before anything is started, where the build was made
     for another network or template than the project is set to, or with
@@ -249,6 +263,11 @@ def extract_signed_mrenclave(service):
 # etny-trustedzone: SCONE measures the enclave with the heap it is started
 # with, and another heap is another enclave than the registered one.
 TRUSTEDZONE_HEAP = "512M"
+# What each enclave runs, word for word as its image's ENTRYPOINT, its
+# session's command and its fixed start's vector name it: the composes'
+# command of etny-securelock and of etny-trustedzone.
+SECURELOCK_COMMAND = ["/usr/local/bin/python", "-I", "/etny-securelock/securelock.py"]
+TRUSTEDZONE_COMMAND = ["/usr/local/bin/python", "-I", "/etny-trustedzone/trustedzone.py"]
 # The extension an -unsafe trustedzone's self-signed certificate records its
 # MR_ENCLAVE in, as hex text.
 MEASUREMENT_EXTENSION = "1.3.6.1.4.1.99999.1"
@@ -327,7 +346,9 @@ def process_yaml_template(template_file, output_file):
 
 def render_session_file(template_file, output_file):
     """Write the securelock's CAS session from its template, for the
-    MRENCLAVE_SECURELOCK and SECURELOCK_SESSION in the config."""
+    MRENCLAVE_SECURELOCK and SECURELOCK_SESSION in the config. Its lines end
+    in LF alone on every machine: the body's bytes are what the members hash
+    and read, and what the registration hashes."""
     MRENCLAVE_SECURELOCK = config.read("MRENCLAVE_SECURELOCK")
     SECURELOCK_SESSION = config.read("SECURELOCK_SESSION")
 
@@ -349,11 +370,11 @@ def render_session_file(template_file, output_file):
     if not os.path.exists(template_file):
         print(f"Error: Template file {template_file} not found!")
         exit(1)
-    with open(template_file, "r") as f:
+    with open(template_file, "r", encoding="utf-8") as f:
         content = f.read()
     for key, value in replacements.items():
         content = content.replace(f"{key}", value)
-    with open(output_file, "w") as f:
+    with open(output_file, "w", encoding="utf-8", newline="\n") as f:
         f.write(content)
 
     return True
@@ -453,7 +474,7 @@ def update_docker_compose_files(dest_dir: Path, local_registry_host: str) -> boo
                         'privileged': True,
                         'image': f'{registry_host}/etny-securelock',
                         'entrypoint': "",
-                        'command': ["/usr/local/bin/python", "/etny-securelock/securelock.py"],
+                        'command': list(SECURELOCK_COMMAND),
                         'restart': 'on-failure',
                         'depends_on': ['las'],
                     },
@@ -462,7 +483,7 @@ def update_docker_compose_files(dest_dir: Path, local_registry_host: str) -> boo
                         'privileged': True,
                         'image': f'{registry_host}/etny-trustedzone',
                         'entrypoint': "",
-                        'command': ["/usr/local/bin/python", "/etny-trustedzone/trustedzone.py"],
+                        'command': list(TRUSTEDZONE_COMMAND),
                         'restart': 'on-failure',
                         'depends_on': ['las'],
                     }
@@ -829,6 +850,7 @@ def main(private_key):
     spinner = Spinner()
     recorded_build = recorded_securelock_build()
     recorded_trustedzone_build()
+    recorded_las_build()
     recorded_build_target()
     image_registry.set_private_key(private_key)
     # A registry seeding its securelock name owners (ECImageRegistryV4 while
@@ -1234,6 +1256,19 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
         print("       Refusing to publish; run ecld-build again.")
         exit(1)
     print(f"\t✔  The bundled trustedzone is this build's and is admitted ({mrenclave_trustedzone})")
+
+    # ----- The LAS is this build's -----
+    # On every network but an -unsafe one, whose compose runs no LAS, the
+    # tree's LAS is the one ecld-build pushed.
+    las_digest = recorded_las_build()
+    if not BLOCKCHAIN_CONFIG.is_unsafe:
+        served_las = served_securelock_digest(local_registry.image("etny-las"))
+        if served_las != las_digest:
+            print(f"Error: the LAS served by this build's image tree has digest {served_las or 'none'}, "
+                  f"not the LAS_IMAGE_DIGEST recorded at build ({las_digest}).")
+            print("       Refusing to publish; run ecld-build again.")
+            exit(1)
+        print(f"\t✔  The LAS is this build's image ({served_las})")
 
     if mrenclave_securelock != config.read("MRENCLAVE_SECURELOCK"):
 

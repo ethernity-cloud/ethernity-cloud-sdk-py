@@ -1,4 +1,26 @@
+"""ecld-build of a Pynithy project: the securelock's image, built from the
+project's src/serverless, and the image tree the publish uploads.
+
+The build's own docker objects are the registry it pushes to
+(`ecld-build-<project>-registry`, on 127.0.0.1 at a port free there, its
+storage a volume of its own; local_registry.LocalRegistry), the containers
+it reads its images with (`ecld-build-<project>-*`), the images it builds
+(`etny-securelock-base`, `etny-securelock-serverless`, `etny-securelock`)
+and the tags of its registry's address; it removes no other container and
+no other image. Its registry is removed, with its volume and those tags,
+when the build ends, on success and on failure alike. Every docker command
+runs from an argument list, without a shell, and one that fails ends the
+build with its reason (BuildError).
+
+The tree is the build registry's storage: the securelock, the trustedzone
+the network's pipeline published and, but on an -unsafe network, the LAS,
+each in its repository with the tag `latest`. The digest of each manifest
+pushed is recorded in .config.json, and the publish holds the tree to the
+three.
+"""
+import fnmatch
 import os
+import posixpath
 import re
 import sys
 import shutil
@@ -8,6 +30,7 @@ from ethernity_cloud_sdk_py.commands.enums import SDK_REGISTRY, BlockchainNetwor
 from ethernity_cloud_sdk_py.commands.config import Config, config
 from ethernity_cloud_sdk_py.commands.spinner import Spinner
 from ethernity_cloud_sdk_py.commands.pynithy import project_services
+from ethernity_cloud_sdk_py.commands.pynithy.local_registry import LocalRegistry, container_name
 
 config = Config(Path(".config.json").resolve())
 config.load()
@@ -19,100 +42,42 @@ except ImportError:
     # For Python versions < 3.7
     from importlib_resources import path as resources_path  # type: ignore
 
-def run_command(command, redirect_output=False):
-    """
-    Execute a shell command without producing output on the terminal.
-    """
 
-    stdout = subprocess.DEVNULL if redirect_output else None  # Redirect standard output to devnull
-    stderr = subprocess.DEVNULL if redirect_output else None
+class BuildError(Exception):
+    """A step of the build that failed; str() names it and its reason."""
 
-    result = subprocess.run(command, stdout=stdout, stderr=stderr, text=True, shell=True)
 
+def docker(*args, capture=False):
+    """Runs `docker <args>` from an argument list, without a shell. With
+    `capture` its output is answered, else it goes to the terminal. A run
+    that exits other than 0 raises BuildError naming the command and, where
+    it is captured, docker's error output."""
+    result = subprocess.run(["docker", *args], text=True,
+                            stdout=subprocess.PIPE if capture else None,
+                            stderr=subprocess.PIPE if capture else None)
     if result.returncode != 0:
-        # Handle non-zero exit code
-        raise RuntimeError(f"\n\nCommand '{command}' failed with exit code {result.returncode}")
-
-    return result
-
-
-def get_command_output(command):
-    """
-    Execute a shell command and return its output.
-    """
-    result = subprocess.run(
-        command, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-    )
-    if result.returncode != 0:
-        return None
-    return result.stdout.decode("utf-8").strip()
+        detail = f": {result.stderr.strip()}" if capture and (result.stderr or "").strip() else ""
+        raise BuildError(f"docker {' '.join(args)} exited with {result.returncode}{detail}")
+    return result.stdout if capture else ""
 
 
 def get_docker_server_info():
+    """Whether the docker daemon answers: `docker info` names its server's
+    version and exits 0."""
     try:
-        # Ask the daemon directly for its server version. This is the robust way
-        # to tell "Docker is running": it returns a non-empty version and exit 0
-        # only when the daemon is reachable. The previous approach parsed the
-        # human-readable `docker info` output and broke at the first empty line
-        # in the Server section, which produced false negatives on Docker
-        # versions whose output layout differed.
-        result = subprocess.check_output(
-            "docker info --format {{.ServerVersion}}",
-            shell=True,
-            text=True,
-            stderr=subprocess.DEVNULL,
-        )
-        return bool(result.strip())
-    except subprocess.CalledProcessError:
-        return False
-    except FileNotFoundError:
+        return bool(docker("info", "--format", "{{.ServerVersion}}", capture=True).strip())
+    except (BuildError, OSError):
         return False
 
-def container_ids(name):
-    """The ids of the containers, running or stopped, named exactly `name`;
-    none when docker fails. `docker ps` runs from an argument list, without a
-    shell, so the filter `name=^/<name>$` reaches docker unchanged on every
-    OS: cmd.exe keeps single quotes in the argument and takes `^` as its
-    escape character."""
-    result = subprocess.run(
-        ["docker", "ps", "-a", "-q", "--filter", f"name=^/{name}$"],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    if result.returncode != 0:
-        return []
-    return result.stdout.split()
 
+def _step(spinner, message, function, *args):
+    """`function(*args)` under the spinner's `message`; a step that raises or
+    answers nothing ends the build (the spinner prints its exception)."""
+    result = spinner.spin_till_done(message, function, *args)
+    if not result:
+        raise BuildError(f"{message}: the step failed")
+    return result
 
-def clean_up_registry():
-    # Remove the 'registry' directory if it exists
-    shutil.rmtree("./build/registry", ignore_errors=True)
-
-    # Stop and remove the containers THIS build and publish create: the local
-    # registry, and the compose services `las`, `etny-securelock` and
-    # `etny-trustedzone`. Matched by exact name -- `--filter name=` is a
-    # substring regex, and the unanchored `name=las` it used to pass removed
-    # an unrelated `ecas-las2`, the quoting service of a CAS validator set
-    # running on the same host. `-v` removes their anonymous volumes too:
-    # registry:2 keeps its pushed images in one, about 1.3 GB per build.
-    for name in ("registry", "las", "etny-securelock", "etny-trustedzone", "etny-swift-stream"):
-        containers = " ".join(container_ids(name))
-        if containers:
-            run_command(f"docker stop {containers}", True)
-            run_command(f"docker rm -f -v {containers}", True)
-
-    dockerImgReg = get_command_output(
-        'docker images --filter reference="*registry*" -q'
-    )
-
-    if dockerImgReg:
-        run_command(f'docker rmi {" ".join(dockerImgReg.splitlines())} -f', True)
-
-    dockerImgReg = get_command_output(
-        'docker images --filter reference="*etny*" -q'
-    )
-    if dockerImgReg:
-        run_command(f'docker rmi {" ".join(dockerImgReg.splitlines())} -f', True)
-
-    return True
 
 # The name of a file src/serverless does not hold: .env or .env.<anything>.
 SERVERLESS_ENV_FILE = re.compile(r"\.env(\..*)?", re.DOTALL)
@@ -151,6 +116,117 @@ def refuse_serverless_env_files(src_dir):
     print("       A secret belongs in the task's payload or input, which are encrypted for the enclave.")
     print("       Remove each file listed from src/serverless before building.")
     sys.exit(1)
+
+
+# The setting that names the entries of src/serverless the build bakes though
+# HELD_NAMES or a link that leads out of the directory holds them back: paths
+# relative to src/serverless, commas between them.
+BAKE_SETTING = "ECLD_BAKE"
+# The names, matched in lower case, of the files the build bakes only where
+# BAKE_SETTING names them: .env* and key files.
+HELD_NAMES = (".env*", "*.pem", "*.key", "*.p12", "id_*")
+# Where the enclave holds src/serverless.
+SERVERLESS_IN_ENCLAVE = "/etny-securelock/serverless"
+# The launcher's bounds of an entry (fixed-start/fixed_start.c): at most 64
+# names below the root, a path of fewer than 4096 bytes.
+DEPTH_MAX = 64
+PATH_MAX = 4096
+
+
+def baked_exceptions(text):
+    """The paths BAKE_SETTING's `text` names, relative to src/serverless with
+    / between the names; none for an unset or empty setting."""
+    found = set()
+    for part in (text or "").split(","):
+        part = part.strip().replace("\\", "/")
+        if part:
+            found.add(posixpath.normpath(part).removeprefix("./"))
+    return found
+
+
+def _entries(directory, rel):
+    """(path, kind, link target) of the entries below `directory`, depth
+    first in name order, without following links: kind "file", "link",
+    "empty" for a directory the image holds no entry of, "other" for an
+    entry that is neither a file, a directory nor a link. A __pycache__
+    directory is not baked."""
+    entries = []
+    for entry in sorted(os.scandir(directory), key=lambda e: e.name):
+        path = f"{rel}/{entry.name}" if rel else entry.name
+        if entry.is_symlink():
+            entries.append((path, "link", os.readlink(entry.path)))
+        elif entry.is_dir(follow_symlinks=False):
+            if entry.name != "__pycache__":
+                entries.extend(_entries(entry.path, path))
+        elif entry.is_file(follow_symlinks=False):
+            entries.append((path, "file", None))
+        else:
+            entries.append((path, "other", None))
+    if rel and not [e for e in entries if e[1] != "empty"]:
+        return [(rel, "empty", None)]
+    return entries
+
+
+def _leads_out(rel, target):
+    """Whether the link at `rel` (relative to src/serverless) names a target
+    outside src/serverless: an absolute one, or a relative one that leaves
+    the directory, read from the link's own directory."""
+    if target.startswith("/") or re.match(r"[A-Za-z]:[\\/]", target) or target.startswith("\\"):
+        return True
+    joined = posixpath.normpath(posixpath.join(posixpath.dirname(rel), target.replace("\\", "/")))
+    return joined == ".." or joined.startswith("../")
+
+
+def baked_files(src_dir, exceptions):
+    """The entries of `src_dir`, the project's src/serverless, the build
+    bakes into the securelock's image: (path, link target or None) in name
+    order. Ends the build with status 1, each case in its own words, where
+    an entry is neither a regular file, a directory nor a link, lies more
+    than DEPTH_MAX names below the enclave's root or at a path of PATH_MAX
+    bytes or more, holds a newline in its path or its target, and where a
+    file of HELD_NAMES or a link that leads out of src/serverless is not
+    among `exceptions` (BAKE_SETTING), or `exceptions` names a path that is
+    neither. An empty directory is said and not baked: the image holds
+    none."""
+    entries = _entries(src_dir, "")
+    refusals, held, empty = [], [], []
+    for path, kind, target in entries:
+        in_enclave = f"{SERVERLESS_IN_ENCLAVE}/{path}"
+        if "\n" in path or (target is not None and "\n" in target):
+            refusals.append(f"src/serverless/{path!r}: a path or a link's target holds a newline")
+        elif kind == "other":
+            refusals.append(f"src/serverless/{path} is neither a regular file, a directory nor a symbolic link: "
+                            "the image holds no such entry")
+        elif in_enclave.count("/") > DEPTH_MAX:
+            refusals.append(f"src/serverless/{path} lies more than {DEPTH_MAX} names below the enclave's root")
+        elif len(in_enclave.encode("utf-8")) >= PATH_MAX:
+            refusals.append(f"src/serverless/{path} takes {PATH_MAX} bytes or more as the enclave's path {in_enclave}")
+        elif kind == "empty":
+            empty.append(path)
+        elif kind == "link" and _leads_out(path, target):
+            held.append((path, f"a link to {target}, outside src/serverless"))
+        elif kind == "file" and any(fnmatch.fnmatchcase(posixpath.basename(path).lower(), p) for p in HELD_NAMES):
+            held.append((path, "a .env* or key file"))
+    stray = sorted(exceptions - {path for path, _ in held})
+    if refusals:
+        print("ERROR: src/serverless holds what the enclave's image cannot hold:")
+        for refusal in refusals:
+            print(f"       {refusal}")
+        sys.exit(1)
+    unnamed = [(path, why) for path, why in held if path not in exceptions]
+    if unnamed or stray:
+        print("ERROR: src/serverless holds files the build bakes only where they are named:")
+        for path, why in unnamed:
+            print(f"       src/serverless/{path} ({why})")
+        for path in stray:
+            print(f"       {BAKE_SETTING} names {path}, which src/serverless holds as no such file")
+        print("       Everything in src/serverless is published with the enclave image and readable by anyone.")
+        print(f"       Remove each file listed, or name it in {BAKE_SETTING} (paths under src/serverless, commas "
+              "between them).")
+        sys.exit(1)
+    for path in empty:
+        print(f"\t   src/serverless/{path}/ holds nothing: the image holds no empty directory, and it is not baked.")
+    return [(path, target) for path, kind, target in entries if kind in ("file", "link")]
 
 
 def copy_backend_to_build_dir(build_dir):
@@ -209,14 +285,25 @@ def copy_backend_to_build_dir(build_dir):
                   "risk.")
             sys.exit(1)
 
+    baked = baked_files(src_dir, baked_exceptions(os.environ.get(BAKE_SETTING)))
+    print("\u276f\u276f The files of src/serverless the securelock's image holds, published and readable by anyone:")
+    for path, target in baked:
+        print(f"\t   src/serverless/{path}" + (f" -> {target}" if target is not None else ""))
+
     # Remove destination directory if it exists to avoid conflicts
     if dest_dir.exists():
         shutil.rmtree(dest_dir)
 
-    # Copy entire directory tree
-    shutil.copytree(src_dir, dest_dir)
+    # The directory as it is, its links kept as links.
+    shutil.copytree(src_dir, dest_dir, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
 
     return True
+
+
+# The files of build/securelock/src that are the build's and not the
+# enclave's: the template pyfreeze.sh renders securelock.py from, which the
+# build directory holds in template/.
+SECURELOCK_TEMPLATE = "securelock.py.tmpl"
 
 
 def copy_from_module_to_build_dir(build_dir):
@@ -238,14 +325,12 @@ def copy_from_module_to_build_dir(build_dir):
     dest_file = build_dir / "securelock" / "Dockerfile.tpl"
     shutil.copy(src_file, dest_file)
 
-    src_file = module_dir / "build" / "securelock" / "scripts" / "binary-fs-build.sh"
-    dest_file = build_dir / "securelock" / "scripts" / "binary-fs-build.sh"
-    shutil.copy(src_file, dest_file)
-
-    # pyfreeze.sh renders securelock.py and compiles site-packages' bytecode,
-    # and enclave-root.sh assembles the enclave's root, both in the pyfreeze
-    # build stage; the Dockerfile runs them from the build dir's scripts/.
-    for script in ("pyfreeze.sh", "enclave-root.sh"):
+    # binary-fs-build.sh makes the binary-fs in the binfs stage; pyfreeze.sh
+    # renders securelock.py and compiles site-packages' bytecode, and
+    # enclave-root.sh assembles the enclave's root, both in the pyfreeze
+    # stage. The Dockerfile copies them from the build dir's scripts/ to
+    # /etny-securelock-build, outside the enclave's root.
+    for script in ("binary-fs-build.sh", "pyfreeze.sh", "enclave-root.sh"):
         src_file = module_dir / "build" / "securelock" / "scripts" / script
         dest_file = build_dir / "securelock" / "scripts" / script
         shutil.copy(src_file, dest_file)
@@ -264,8 +349,7 @@ def copy_from_module_to_build_dir(build_dir):
     if dest_file.exists():
         shutil.rmtree(dest_file)
     # The SGX key-gen module ships as a PREBUILT get_sgx_report.so (never the
-    # .c source). Guard the build with a clear error if the .so is missing --
-    # e.g. a checkout that never ran scripts/build_keygen_so.sh.
+    # .c source). Guard the build with a clear error if the .so is missing.
     so_path = src_file / "get_sgx_report.so"
     if not so_path.is_file():
         print(f"ERROR: {so_path} not found.")
@@ -274,7 +358,12 @@ def copy_from_module_to_build_dir(build_dir):
         print("       pipelines. Copy it in with scripts/get_keygen_so.sh and commit")
         print("       src/get_sgx_report.so (see scripts/README-keygen.md).")
         sys.exit(1)
-    shutil.copytree(src_file, dest_file)
+    # The enclave's files: src/ less the template and the bytecode of the
+    # machine the SDK runs on.
+    shutil.copytree(src_file, dest_file, ignore=shutil.ignore_patterns("__pycache__", SECURELOCK_TEMPLATE))
+    template_dir = build_dir / "securelock" / "template"
+    template_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy(src_file / SECURELOCK_TEMPLATE, template_dir / SECURELOCK_TEMPLATE)
 
     return True
 
@@ -383,33 +472,30 @@ def render_securelock_dockerfile(template, blockchain_network, securelock_sessio
     ).replace("__SCONE_ALLOW_DLOPEN__", "ENV SCONE_ALLOW_DLOPEN=1")
 
 
-def start_local_registry():
-    # Set up Docker registry
-    run_command("docker pull registry:2", True)
-    run_command("docker run -d --restart=always -p 5000:5000 --name registry registry:2", True)
-
-    return True
-
-
-# The securelock and the trustedzone as this build pushes them to the local
-# registry.
-SECURELOCK_IMAGE = "localhost:5000/etny-securelock"
-TRUSTEDZONE_IMAGE = "localhost:5000/etny-trustedzone"
+# The images this build makes, by the tags the Dockerfiles name them.
+BASE_IMAGE = "etny-securelock-base:latest"
+SERVERLESS_IMAGE = "etny-securelock-serverless:latest"
+SECURELOCK_BUILT = "etny-securelock:latest"
+# The files the securelock's image holds beside the enclave's: the
+# measurement it is signed with, and the packages of the enclave's
+# site-packages as pip lists them (Dockerfile.tpl).
+SIGNED_MRENCLAVE_FILE = "/signed_mrenclave.txt"
+PACKAGES_FILE = "/securelock_packages.txt"
 # What a build records of itself beside its images, for ecld-publish to
-# refuse a publish for another network or template than the build's; a
-# build clears them at its start (commands/build.py) and writes them at its
-# end (record_build).
+# refuse a publish for another network or template than the build's and a
+# tree other than the build's; a build clears them at its start
+# (commands/build.py) and writes them as it goes and at its end
+# (record_build).
 BUILD_RECORD = ("BUILD_NETWORK", "BUILD_TEMPLATE", "BUILD_STATE_REGISTRY", "TRUSTEDZONE_IMAGE_REF",
-                "TRUSTEDZONE_IMAGE_DIGEST", "MRENCLAVE_TRUSTEDZONE_SIGNED")
+                "TRUSTEDZONE_IMAGE_DIGEST", "MRENCLAVE_TRUSTEDZONE_SIGNED", "LAS_IMAGE_DIGEST")
 
 
 def _pushed_digest(image):
     """The digest of the manifest of `image` as pushed (`sha256:...`,
-    docker's RepoDigest of the local registry's tag); the build fails where
-    docker records none."""
+    docker's RepoDigest of the registry's tag); the build fails where docker
+    records none."""
     prefix = f"{image}@"
-    digests = get_command_output(
-        f'docker inspect {image} --format "{{{{range .RepoDigests}}}}{{{{println .}}}}{{{{end}}}}"') or ""
+    digests = docker("inspect", image, "--format", "{{range .RepoDigests}}{{println .}}{{end}}", capture=True)
     digest = next((line.strip()[len(prefix):] for line in digests.splitlines() if line.strip().startswith(prefix)), "")
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         print(f"ERROR: docker records no digest of {image} after the push (got '{digests.strip()}').")
@@ -417,10 +503,21 @@ def _pushed_digest(image):
     return digest
 
 
+def _image_file(image, path):
+    """The text of the file `path` of `image`, read with `cat` in a container
+    of the build's own (`ecld-build-<project>-read`), removed as it ends."""
+    container = container_name("ecld-build", config.read("PROJECT_NAME") or "build") + "-read"
+    subprocess.run(["docker", "rm", "-f", container], capture_output=True, text=True)
+    return docker("run", "--rm", "--name", container, "--entrypoint", "cat", image, path, capture=True)
+
+
 def _signed_mrenclave(image, what):
     """The 64 hex digits of `image`'s /signed_mrenclave.txt, the measurement
     it is signed with; the build fails where the image holds none."""
-    signed = get_command_output(f"docker run --rm --entrypoint cat {image} /signed_mrenclave.txt") or ""
+    try:
+        signed = _image_file(image, SIGNED_MRENCLAVE_FILE)
+    except BuildError as e:
+        signed = str(e)
     match = re.search(r"\b[a-fA-F0-9]{64}\b", signed)
     if not match:
         print(f"ERROR: the {what} image holds no signed MRENCLAVE in /signed_mrenclave.txt (got '{signed.strip()}').")
@@ -428,29 +525,38 @@ def _signed_mrenclave(image, what):
     return match.group(0)
 
 
-def record_securelock_image():
+def push(image, registry, repository):
+    """Tags `image` as `repository` of `registry` with the tag `latest` and
+    pushes it. Answers the reference pushed."""
+    reference = f"{registry.image(repository)}:latest"
+    docker("tag", image, reference)
+    docker("push", reference)
+    return reference
+
+
+def record_securelock_image(registry):
     """Record in .config.json which securelock this build pushed, for
     ecld-publish to check the image its tree serves against before it
-    measures it: SECURELOCK_IMAGE_DIGEST, the digest of the pushed manifest
-    (`sha256:...`, docker's RepoDigest of the local registry's tag), and
-    MRENCLAVE_SECURELOCK_SIGNED, the /signed_mrenclave.txt the Dockerfile
-    wrote from the signature, 64 hex digits. The build fails when either
-    cannot be read: a publish of a build without them is refused."""
-    digest = _pushed_digest(SECURELOCK_IMAGE)
-    signed = _signed_mrenclave("etny-securelock:latest", "securelock")
+    measures it: SECURELOCK_IMAGE_DIGEST, the digest of the manifest pushed
+    to `registry`, and MRENCLAVE_SECURELOCK_SIGNED, the /signed_mrenclave.txt
+    the Dockerfile wrote from the signature, 64 hex digits. The build fails
+    when either cannot be read: a publish of a build without them is
+    refused."""
+    digest = _pushed_digest(registry.image("etny-securelock"))
+    signed = _signed_mrenclave(SECURELOCK_BUILT, "securelock")
     config.write("SECURELOCK_IMAGE_DIGEST", digest)
     config.write("MRENCLAVE_SECURELOCK_SIGNED", signed)
     return True
 
 
-def record_trustedzone_image(reference):
+def record_trustedzone_image(reference, registry):
     """Record in .config.json which trustedzone this build pushed into its
     tree: TRUSTEDZONE_IMAGE_REF, `reference`, the SDK registry's tag it was
     pulled by; TRUSTEDZONE_IMAGE_DIGEST, the digest of the manifest pushed to
-    the local registry; MRENCLAVE_TRUSTEDZONE_SIGNED, the image's
+    `registry`; MRENCLAVE_TRUSTEDZONE_SIGNED, the image's
     /signed_mrenclave.txt, the measurement its pipeline signed and registered
     it with. The build fails when either cannot be read."""
-    digest = _pushed_digest(TRUSTEDZONE_IMAGE)
+    digest = _pushed_digest(registry.image("etny-trustedzone"))
     signed = _signed_mrenclave(reference, "trustedzone")
     config.write("TRUSTEDZONE_IMAGE_REF", reference)
     config.write("TRUSTEDZONE_IMAGE_DIGEST", digest)
@@ -468,36 +574,43 @@ def record_build(network, template, esr):
     return True
 
 
+def print_packages():
+    """Prints the packages of the securelock's site-packages, as the image
+    records them (PACKAGES_FILE): the securelock's and the dApp's
+    requirements as pip resolved them."""
+    print("\u276f\u276f The packages the securelock's enclave holds, as pip resolved them:")
+    for line in _image_file(SECURELOCK_BUILT, PACKAGES_FILE).splitlines():
+        if line.strip():
+            print(f"\t   {line.strip()}")
+
+
 # The SCONE 6.0.7 LAS the composes of every network but an -unsafe one run
 # beside the enclaves.
 LAS_IMAGE = ("registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/"
              "sconecuratedimages/las:scone6.0.7")
 
 
-def push_las_image(network):
-    """Push the LAS to the local registry as localhost:5000/etny-las, into the
-    image tree ecld-publish uploads, on `network` (a BlockchainNetworks
-    member) unless it is an -unsafe variant: an -unsafe network's compose
-    runs no LAS (pynithy/publish.py generate_compose_data), so its tree
-    carries none. Returns whether the LAS was pushed."""
+def push_las_image(network, registry):
+    """Push the LAS to `registry` as its repository etny-las, into the image
+    tree ecld-publish uploads, on `network` (a BlockchainNetworks member)
+    unless it is an -unsafe variant: an -unsafe network's compose runs no
+    LAS (pynithy/publish.py generate_compose_data), so its tree carries
+    none. Records the digest of the manifest pushed as LAS_IMAGE_DIGEST,
+    empty for none. Returns whether the LAS was pushed."""
     if network.is_unsafe:
         print()
         print(f"❯❯ No las image: {network.display_name} runs no LAS")
         print()
+        config.write("LAS_IMAGE_DIGEST", "")
         return False
 
     print()
-    print(f"❯❯ Building las image")
+    print(f"❯❯ Pushing the las image to the build's registry")
     print()
 
-    run_command(f"docker pull {LAS_IMAGE}")
-    run_command(f"docker tag {LAS_IMAGE} localhost:5000/etny-las")
-
-    print()
-    print(f"❯❯ Pushing las image to local registry")
-    print()
-
-    run_command("docker push localhost:5000/etny-las")
+    docker("pull", LAS_IMAGE)
+    push(LAS_IMAGE, registry, "etny-las")
+    config.write("LAS_IMAGE_DIGEST", _pushed_digest(registry.image("etny-las")))
     return True
 
 
@@ -662,120 +775,93 @@ def main():
         exit(1)
   
     MEMORY_TO_ALLOCATE = config.read("MEMORY_TO_ALLOCATE")
+    print(f"\t✔  The securelock's heap: {MEMORY_TO_ALLOCATE}")
 
-    spinner.spin_till_done(f"Binary will use {MEMORY_TO_ALLOCATE} memory", get_docker_server_info)
+    # The tree of a build before.
+    shutil.rmtree("./build/registry", ignore_errors=True)
 
-    spinner.spin_till_done("Cleanup local registry", clean_up_registry)
-
-    spinner.spin_till_done("Copy backend files from src to build directory", copy_backend_to_build_dir, build_dir)
+    copy_backend_to_build_dir(build_dir)
 
     project_services.svc_notice(current_dir, "ecld-build")
 
-    spinner.spin_till_done("Start local registry", start_local_registry)
+    registry = LocalRegistry.for_build(config.read("PROJECT_NAME") or "build")
+    try:
+        _step(spinner, "Start the build's registry", registry.start)
 
-    
-    # Change directory to the build directory
-    os.chdir(build_dir)
+        # Change directory to the build directory
+        os.chdir(build_dir)
 
-    spinner.spin_till_done("Update dockerfile ", update_dockerfile)
+        update_dockerfile()
 
-    SECURELOCK_SESSION = config.read("SECURELOCK_SESSION")
+        SECURELOCK_SESSION = config.read("SECURELOCK_SESSION")
 
-    # Build and push Docker image for etny-securelock-base
-
-    print()
-    print(f"\u276f\u276f Building base image")
-    print()
-
-    run_command("docker build -f Dockerfile.base -t etny-securelock-base:latest .")
-
-    # Adding dockerfile customizations
-
-    if os.path.exists("src/serverless/Dockerfile.serverless"):
         print()
-        print(f"\u276f\u276f Adding customizations from Dockerfile.serverless")
+        print(f"\u276f\u276f Building base image")
         print()
-        run_command("docker build -f src/serverless/Dockerfile.serverless -t etny-securelock-serverless:latest .")
-    else:
-        run_command("docker tag localhost:5000/etny-securelock-base:latest etny-securelock-serverless:latest")
 
-    print()
-    print(f"\u276f\u276f Building securelock image")
-    print()
+        docker("build", "-f", "Dockerfile.base", "-t", BASE_IMAGE, ".")
 
-    with open("Dockerfile.tpl", "r") as f:
-        dockerfile_secure_template = f.read()
+        if os.path.exists("src/serverless/Dockerfile.serverless"):
+            print()
+            print(f"\u276f\u276f Adding customizations from Dockerfile.serverless")
+            print()
+            docker("build", "-f", "src/serverless/Dockerfile.serverless", "-t", SERVERLESS_IMAGE, ".")
+        else:
+            docker("tag", BASE_IMAGE, SERVERLESS_IMAGE)
 
-    # A CAS-provisioned securelock (a network with a SessionRegistry) is
-    # signed --production: the CAS session admits
-    # production enclaves only, and a debug-signed one is refused at
-    # attestation. A self-signing testnet securelock is signed debug.
-    with open("Dockerfile", "w") as f:
-        f.write(render_securelock_dockerfile(
-            dockerfile_secure_template, BLOCKCHAIN_NETWORK, SECURELOCK_SESSION, TRUSTED_ZONE_IMAGE,
-            MEMORY_TO_ALLOCATE, ESR, BLOCKCHAIN_CONFIG.cas_provisioned))
+        print()
+        print(f"\u276f\u276f Building securelock image")
+        print()
 
+        with open("Dockerfile.tpl", "r") as f:
+            dockerfile_secure_template = f.read()
 
-    # Adding dockerfile customizations
+        # A CAS-provisioned securelock (a network with a SessionRegistry) is
+        # signed --production: the CAS session admits production enclaves
+        # only, and a debug-signed one is refused at attestation. A
+        # self-signing testnet securelock is signed debug.
+        with open("Dockerfile", "w") as f:
+            f.write(render_securelock_dockerfile(
+                dockerfile_secure_template, BLOCKCHAIN_NETWORK, SECURELOCK_SESSION, TRUSTED_ZONE_IMAGE,
+                MEMORY_TO_ALLOCATE, ESR, BLOCKCHAIN_CONFIG.cas_provisioned))
 
-    # Build and push Docker image for etny-securelock
-    
-    run_command(
-        f"docker build --build-arg SECURELOCK_SESSION={SECURELOCK_SESSION} -t etny-securelock:latest ."
-    )
-    run_command("docker tag etny-securelock localhost:5000/etny-securelock")
+        docker("build", "--build-arg", f"SECURELOCK_SESSION={SECURELOCK_SESSION}", "-t", SECURELOCK_BUILT, ".")
+        print_packages()
 
-    print()
-    print(f"\u276f\u276f Pushing securelock image to local registry")
-    print()
+        print()
+        print(f"\u276f\u276f Pushing securelock image to the build's registry")
+        print()
 
-    run_command(f"docker push {SECURELOCK_IMAGE}")
+        push(SECURELOCK_BUILT, registry, "etny-securelock")
 
-    record_securelock_image()
-    print(f"\t✔  Securelock image {config.read('SECURELOCK_IMAGE_DIGEST')}, "
-          f"signed MRENCLAVE {config.read('MRENCLAVE_SECURELOCK_SIGNED')}")
+        record_securelock_image(registry)
+        print(f"\t✔  Securelock image {config.read('SECURELOCK_IMAGE_DIGEST')}, "
+              f"signed MRENCLAVE {config.read('MRENCLAVE_SECURELOCK_SIGNED')}")
 
-    # Return to the build directory
-    os.chdir("..")
+        # Return to the build directory
+        os.chdir("..")
 
-    # Build etny-trustedzone
-    print()
-    print(f"\u276f\u276f Building trustedzone image")
-    print()
+        print()
+        print(f"\u276f\u276f Pushing the trustedzone image to the build's registry")
+        print()
 
-    # The tag the trustedzones' pipelines push the network's trustedzone
-    # under once it is registered (BlockchainNetworks.trustedzone_tag).
-    trustedzone_ref = f"{SDK_REGISTRY}/{TRUSTED_ZONE_IMAGE}/trustedzone:{BLOCKCHAIN_CONFIG.trustedzone_tag}"
-    run_command(f"docker pull {trustedzone_ref}")
-    run_command(f"docker tag {trustedzone_ref} localhost:5000/etny-trustedzone")
+        # The tag the trustedzones' pipelines push the network's trustedzone
+        # under once it is registered (BlockchainNetworks.trustedzone_tag).
+        trustedzone_ref = f"{SDK_REGISTRY}/{TRUSTED_ZONE_IMAGE}/trustedzone:{BLOCKCHAIN_CONFIG.trustedzone_tag}"
+        docker("pull", trustedzone_ref)
+        push(trustedzone_ref, registry, "etny-trustedzone")
 
-    print()
-    print(f"\u276f\u276f Pushing trustedzone image to local registry")
-    print()
+        record_trustedzone_image(trustedzone_ref, registry)
+        print(f"\t✔  Trustedzone image {config.read('TRUSTEDZONE_IMAGE_DIGEST')}, "
+              f"signed MRENCLAVE {config.read('MRENCLAVE_TRUSTEDZONE_SIGNED')}")
 
-    run_command(f"docker push {TRUSTEDZONE_IMAGE}")
+        push_las_image(BLOCKCHAIN_CONFIG, registry)
 
-    record_trustedzone_image(trustedzone_ref)
-    print(f"\t✔  Trustedzone image {config.read('TRUSTEDZONE_IMAGE_DIGEST')}, "
-          f"signed MRENCLAVE {config.read('MRENCLAVE_TRUSTEDZONE_SIGNED')}")
+        os.chdir(current_dir)
+        _step(spinner, "Save the image tree", registry.save_tree, Path(current_dir) / "build" / "registry")
 
-    # # Build etny-validator
-    # print("Building validator")
-    # os.chdir("../validator")
-    # run_command("docker build -t etny-validator:latest .")
-    # run_command("docker tag etny-validator localhost:5000/etny-validator")
-    # run_command("docker push localhost:5000/etny-validator")
-
-    push_las_image(BLOCKCHAIN_CONFIG)
-
-    print()
-    print(f"\u276f\u276f Cleaning up")
-    print()
-    # Return to the original directory
-    os.chdir(current_dir)
-    run_command("docker cp registry:/var/lib/registry ./build/registry")
-
-    dest_dir = os.path.join(build_dir, "securelock", "src", "serverless")
-    shutil.rmtree(dest_dir, ignore_errors=True)
-
-    record_build(BLOCKCHAIN_NETWORK, DAPP_TYPE, ESR)
+        record_build(BLOCKCHAIN_NETWORK, DAPP_TYPE, ESR)
+    finally:
+        os.chdir(current_dir)
+        shutil.rmtree(os.path.join(build_dir, "securelock", "src", "serverless"), ignore_errors=True)
+        registry.stop()

@@ -13,8 +13,8 @@ services:
    - name: application
      image_name: application_image
      mrenclaves: [ "__MRENCLAVE__" ]
-     command: /usr/local/bin/python /etny-securelock/securelock.py
-     pwd: /
+     command: /usr/local/bin/python -I /etny-securelock/securelock.py
+     pwd: /etny-securelock
      environment:
         # SCONE enclaves start with no HOME; several libs (and the Python
         # runtime) call os.path.expanduser('~') at import/startup and abort

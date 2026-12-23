@@ -8,9 +8,11 @@
 # The binary-fs is made of /enclave-root, a directory that holds the enclave's
 # files and nothing else (scripts/enclave-root.sh); the launcher refuses a
 # start whose file system holds another entry (fixed-start/fixed_start.c).
+# The build's own files, the template securelock.py is rendered from and the
+# build scripts, stand in /etny-securelock-build, outside it.
 
 ########################################################################
-# Stage 1 - SGX report helper (unchanged, crosscompiler build tool)
+# Stage 1 - SGX report helper (crosscompiler build tool)
 ########################################################################
 FROM registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/crosscompilers:alpine-scone6.0.7 AS build-sgx-module
 # The SDK ships the SGX key-gen module ONLY as a PREBUILT .so
@@ -46,13 +48,21 @@ WORKDIR /etny-securelock
 RUN pip install --no-cache-dir \
       "web3>=6" cryptography==50.0.2 minio certifi
 
-# User-supplied additional modules (the customization hook).
-COPY ./src/serverless/requirements.txt /requirements.txt
-RUN pip install --no-cache-dir -r /requirements.txt || true
-
+# The enclave's files, the dApp's serverless package among them, and the
+# build's own beside them.
 COPY ./src /etny-securelock/
-COPY ./scripts/* /etny-securelock/
+COPY ./scripts/pyfreeze.sh ./scripts/enclave-root.sh /etny-securelock-build/
+COPY ./template/securelock.py.tmpl /etny-securelock-build/securelock.py.tmpl
 COPY --from=build-sgx-module /etny-securelock/get_sgx_report.so /etny-securelock/get_sgx_report.so
+
+# The dApp's requirements (src/serverless/requirements.txt, where it holds
+# one) after the securelock's packages; the packages pip resolved, which
+# ecld-build prints; and the dApp's backend imported, so that a package it
+# needs and no requirement installs ends the build here. -B: the import
+# writes no bytecode into the enclave's files.
+RUN if [ -f /etny-securelock/serverless/requirements.txt ]; then pip install --no-cache-dir -r /etny-securelock/serverless/requirements.txt; fi
+RUN pip freeze > /securelock_packages.txt
+RUN cd /etny-securelock && python -B -c "import serverless.backend"
 
 # Render securelock.py from the template and compile site-packages' bytecode.
 ENV SECURELOCK_SESSION=__SECURELOCK_SESSION__
@@ -64,7 +74,7 @@ ENV CHAIN_ID=__CHAIN_ID__
 ENV TRUSTED_ZONE_IMAGE=__TRUSTED_ZONE_IMAGE__
 ENV NETWORK_TYPE=__NETWORK_TYPE__
 ENV VALIDATOR_REGISTRY_ADDRESS=__VALIDATOR_REGISTRY_ADDRESS__
-RUN chmod +x /etny-securelock/pyfreeze.sh && /etny-securelock/pyfreeze.sh
+RUN chmod +x /etny-securelock-build/pyfreeze.sh && /etny-securelock-build/pyfreeze.sh
 
 # SCONE-built python + its stdlib, from the runtime base image, beside this
 # stage's own interpreter.
@@ -72,13 +82,12 @@ COPY --from=etny-securelock-serverless /usr/local/bin/python3 /scone-python/bin/
 COPY --from=etny-securelock-serverless /usr/local/lib/python3.14 /scone-python/lib/python3.14
 # The enclave's root, /enclave-root: the SCONE python and its stdlib, this
 # stage's site-packages and /etny-securelock (the rendered securelock.py, its
-# sibling modules suite2_handover.py, etny_exec.py, models.py,
-# swift_stream_service.py, the abi/ dir, get_sgx_report.so, the dApp's
-# serverless package, the scripts), and the shared libraries their ELF files
-# need, which fixed-start/elf_needed.sh takes from this stage and lists in
+# sibling modules, the abi/ dir, get_sgx_report.so and the dApp's serverless
+# package), and the shared libraries their ELF files need, which
+# fixed-start/elf_needed.sh takes from this stage and lists in
 # /fixed_start_elf.txt (scripts/enclave-root.sh).
 COPY ./fixed-start/ /fixed-start/
-RUN bash /etny-securelock/enclave-root.sh
+RUN bash /etny-securelock-build/enclave-root.sh
 
 ########################################################################
 # Stage 3 - binary-fs packaging with the SCONE build tools (no SGX).
@@ -88,7 +97,8 @@ RUN bash /etny-securelock/enclave-root.sh
 FROM registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/crosscompilers:alpine-scone6.0.7 AS binfs
 COPY --from=pyfreeze /enclave-root /enclave-root
 COPY --from=pyfreeze /fixed_start_elf.txt /binary-fs-dir/fixed_start_elf.txt
-RUN bash /enclave-root/etny-securelock/binary-fs-build.sh
+COPY ./scripts/binary-fs-build.sh /etny-securelock-build/binary-fs-build.sh
+RUN bash /etny-securelock-build/binary-fs-build.sh
 # The fixed start (fixed-start/fixed_start.c, with the securelock's argument
 # vector, environment, working directory and excepted entries in
 # fixed-start/securelock.h and the name of its CAS session in
@@ -105,18 +115,55 @@ RUN bash /fixed-start/tree_digest.sh /enclave-root /binary-fs-dir/fixed_start_tr
 RUN cd /binary-fs-dir && scone gcc ./binary_fs_blob.s -O2 -fPIC -DFIXED_START_SESSION='"__SECURELOCK_SESSION__"' -include /fixed-start/securelock.h -include /binary-fs-dir/fixed_start_tree.h /fixed-start/fixed_start.c ./libbinary_fs_template.a -shared -o /libbinary-fs.so
 
 ########################################################################
-# Stage 4 - final SCONE runtime image (lean scone python base) + sign.
+# The enclave's signing key, made in a stage of its own.
+########################################################################
+FROM etny-securelock-base AS signing-key
+RUN openssl genrsa -3 -out /enclave-key.pem 3072
+
+########################################################################
+# Stage 4 - the signing stage: the runtime base, the scone tool, the
+# extension and the key, with the runtime's environment, and the signer.
+# The image holds no layer of this stage: the final stage below takes from
+# it the interpreter it signed alone, never the key.
+########################################################################
+FROM etny-securelock-serverless AS signing
+
+COPY --from=binfs /usr/local/bin/scone /usr/local/bin/scone
+COPY --from=binfs /libbinary-fs.so /lib/libbinary-fs.so
+COPY --from=signing-key /enclave-key.pem /enclave-key.pem
+
+# SCONE enclaves run with no HOME; libraries calling os.path.expanduser('~')
+# abort with "$HOME is not defined" and kill the enclave before it emits its
+# public key. Set a writable HOME so startup (and cert emission) succeeds.
+ENV HOME=/tmp
+ENV SCONE_HEAP=__MEMORY_TO_ALLOCATE__
+ENV SCONE_LOG=FATAL
+ENV SCONE_DEBUG=0
+ENV SCONE_STACK=4M
+__SCONE_ALLOW_DLOPEN__
+ENV SCONE_EXTENSIONS_PATH=/lib/libbinary-fs.so
+ENV SCONE_PWD=/etny-securelock
+__ESR_ENV__
+WORKDIR /etny-securelock
+
+# Rendered by build.py: signs the EXECUTED binary (/usr/local/bin/python)
+# with explicit enclave-creation params, --production on a network whose
+# securelock the CAS provisions (render_securelock_dockerfile's production),
+# without it on an -unsafe network, where the enclave signs itself.
+__SCONE_SIGN__
+
+########################################################################
+# Stage 5 - final SCONE runtime image (lean scone python base): the scone
+# tool and the extension the signer ran with, the signed interpreter, the
+# packages the enclave's site-packages holds, and the runtime's environment.
 ########################################################################
 FROM etny-securelock-serverless
 
 COPY --from=binfs /usr/local/bin/scone /usr/local/bin/scone
 COPY --from=binfs /libbinary-fs.so /lib/libbinary-fs.so
+COPY --from=signing /usr/local/bin/python /usr/local/bin/python
+COPY --from=pyfreeze /securelock_packages.txt /securelock_packages.txt
 
-RUN openssl genrsa -3 -out /enclave-key.pem 3072
-
-# SCONE enclaves run with no HOME; libraries calling os.path.expanduser('~')
-# abort with "$HOME is not defined" and kill the enclave before it emits its
-# public key. Set a writable HOME so startup (and cert emission) succeeds.
 ENV HOME=/tmp
 ENV SCONE_HEAP=__MEMORY_TO_ALLOCATE__
 ENV SCONE_LOG=FATAL
@@ -132,11 +179,6 @@ ENV SCONE_PWD=/etny-securelock
 __ESR_ENV__
 WORKDIR /etny-securelock
 
-# Rendered by build.py: signs the EXECUTED binary (/usr/local/bin/python) with
-# explicit enclave-creation params; mainnet adds --production, testnet omits it
-# (non-CAS self-sign mode).
-__SCONE_SIGN__
-
 # Record the SIGNED MRENCLAVE so publish.py can assert the runtime enclave
 # measurement matches what was signed BEFORE registering the CAS session /
 # publishing (mismatch => SCONE recomputed at load => debug => CAS rejects).
@@ -148,7 +190,5 @@ RUN scone-signer info /usr/local/bin/python > /tmp/siginfo.txt 2>&1; \
     grep -iE "MRENCLAVE:" /tmp/siginfo.txt | sed -n '1p' \
       | sed -E 's/.*MRENCLAVE:[[:space:]]*//I' | tr -d '[:space:]' > /signed_mrenclave.txt && \
     echo "SIGNED_MRENCLAVE=$(cat /signed_mrenclave.txt)"
-
-RUN rm -rf /enclave-key.pem
 
 ENTRYPOINT ["/usr/local/bin/python", "-I", "/etny-securelock/securelock.py"]

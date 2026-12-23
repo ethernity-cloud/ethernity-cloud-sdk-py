@@ -1,7 +1,8 @@
 #!/bin/bash
 # Runs on a STOCK python:3.14-alpine (NO SCONE, NO SGX), after pip installed
 # the securelock's packages and the dApp's requirements. Renders securelock.py
-# from its template and compiles the bytecode of site-packages, which
+# into /etny-securelock from its template, which stands outside it in
+# /etny-securelock-build, and compiles the bytecode of site-packages, which
 # enclave-root.sh then copies into the enclave's root: the enclave runs the
 # plain securelock.py with the SCONE python.
 set -e
@@ -11,7 +12,7 @@ echo "SECURELOCK_SESSION = ${SECURELOCK_SESSION}"
 
 # Use '|' as the sed delimiter so values containing '/' (e.g. the RPC URL
 # https://...) don't break the substitution ("sed: bad option in substitution").
-cp securelock.py.tmpl securelock.py.tmp
+cp /etny-securelock-build/securelock.py.tmpl securelock.py.tmp
 sed -i "s|__SECURELOCK_SESSION__|${SECURELOCK_SESSION}|g" securelock.py.tmp
 sed -i "s|__BUCKET_NAME__|${BUCKET_NAME}|g" securelock.py.tmp
 sed -i "s|__SMART_CONTRACT_ADDRESS__|${SMART_CONTRACT_ADDRESS}|g" securelock.py.tmp

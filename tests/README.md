@@ -253,42 +253,67 @@ streaming the object in two chunks.
 writes for a project with `src/serverless/svc/hgecr` (a compose and a
 Dockerfile) equal byte for byte those of the same project without it, with
 the services `las`, `etny-securelock` and `etny-trustedzone`; `_publish` and
-`build.main` (the command runner and the docker steps replaced) print
-`project_services.SVC_NOTICE` once for the folder, and the build gives the
-same commands with and without it.
+`build.main` (over the docker stand-in) print `project_services.SVC_NOTICE`
+once for the folder, and the build gives the same commands with and without
+it.
+
+## The build
+
+`docker_stand_in.py` takes the place of `subprocess.run` for every argument
+list that starts with `docker`, logs it and answers from a state of its own;
+its registry container serves `/v2/` on the loopback port it is published at.
+`test_build_docker.py` runs `build.main` over it on a machine holding a
+container named `registry` and an image named `my-etny-tool`: the build's
+commands in their order, its registry `ecld-build-<project>-registry` on
+127.0.0.1 and its read container `ecld-build-<project>-read`, the three
+digests recorded, the tree saved, the registry removed with its tags, and
+nothing of the machine's own named; a project without `Dockerfile.serverless`
+and `requirements.txt`; each of twenty steps failing in turn, the build ended
+with its reason, nothing after it run and the registry removed.
+`test_build_bake.py` holds what the build bakes of `src/serverless`: the
+files printed, a hidden one among them; a `.env*` or key file and a link
+that leads out held back unless `ECLD_BAKE` names them; a `.env` refused
+whatever it names; an empty directory said; an entry the binary-fs or the
+launcher refuses, in its own words. `test_build_image.py` holds the enclave's
+root of a hello-world project name by name, the signing key's stage, one
+vector of each enclave in the image, the session and both composes, and the
+session body written with LF alone and registered as written.
 
 ## The build's image at the publish
 
-`test_build_records_securelock.py` runs `build.record_securelock_image` with
-the command runner replaced: `SECURELOCK_IMAGE_DIGEST` is the local
-registry's RepoDigest of the pushed securelock and `MRENCLAVE_SECURELOCK_SIGNED`
-the image's `/signed_mrenclave.txt`, and a build that can read neither
-fails; `build.record_trustedzone_image` records the trustedzone's tag,
-pushed digest and `/signed_mrenclave.txt` alike, `build.record_build` the
-network, the template and the state registry baked, and
-`build.validate_esr_config` takes the state registry of the network's PoX
+`test_build_records_securelock.py` runs `build.record_securelock_image` over
+the docker stand-in: `SECURELOCK_IMAGE_DIGEST` is the build registry's
+RepoDigest of the pushed securelock and `MRENCLAVE_SECURELOCK_SIGNED` the
+image's `/signed_mrenclave.txt`, read in the build's own container, and a
+build that can read neither fails; `build.record_trustedzone_image` records
+the trustedzone's tag, pushed digest and `/signed_mrenclave.txt` alike,
+`build.record_build` the network, the template and the state registry baked,
+and `build.validate_esr_config` takes the state registry of the network's PoX
 2.0 alone. `test_publish_checks.py` holds what a publish holds a build to
 before its first send: the compose naming `SCONE_HEAP=512M` for
 `etny-trustedzone` in both branches; a build of another network, template
-or state registry, or without a trustedzone record, ending `main` before
-anything starts; the trustedzone of the tree held to its pushed digest and
-to the measurement it is signed with, found among the rules of its session
-(on an -unsafe network in the measurement its newest certificate records);
-a session name whose latest version holds another body; a registry without
-key sets; the balance against 4,000,000 gas at the fee ceiling; each
-refusal with nothing registered. The session body the publish renders is
-read by `secret-kinds.json` `form` with no refusal, and `ecld-init` run again
-keeps `VERSION` and each file of `src/` that stands. `test_build_las.py` runs `build.push_las_image` with the command
-runner replaced: on every -unsafe network it runs no command, so the tree
-carries no LAS, and on every other network (the CAS networks among them) it
-pulls the SCONE 6.0.7 LAS, tags it `localhost:5000/etny-las` and pushes it;
-`build.main` pushes the LAS through it alone. `test_local_registry.py` runs `LocalRegistry` over a recorded
-`subprocess.run`: the `ecld-registry-<project>` container over the tree,
-mounted read-only and published on the loopback interface at a port free
-there (`local_kubo.free_port`; the daemon under Docker Desktop does not reach
-a host port it assigns itself), refused without a build tree, removed when
-docker refuses the run, when it does not answer, and on `stop`, with the tags
-pulled from it, and `stop` raising nothing without a docker binary.
+or state registry, or without a trustedzone or LAS record, ending `main`
+before anything starts; the trustedzone and the LAS of the tree held to
+their pushed digests, the trustedzone to the measurement it is signed with,
+found among the rules of its session (on an -unsafe network in the
+measurement its newest certificate records); a session name whose latest
+version holds another body; a registry without key sets; the balance against
+4,000,000 gas at the fee ceiling; each refusal with nothing registered. The
+session body the publish renders is read by `secret-kinds.json` `form` with
+no refusal, and `ecld-init` run again keeps `VERSION` and each file of `src/`
+that stands. `test_build_las.py` runs `build.push_las_image` over the docker
+stand-in: on every -unsafe network it runs no command, so the tree carries no
+LAS and records none, and on every other network (the CAS networks among
+them) it pulls the SCONE 6.0.7 LAS, pushes it to the build's registry as
+`etny-las:latest` and records its digest. `test_local_registry.py` runs
+`LocalRegistry` over a recorded `subprocess.run`: the `ecld-registry-<project>`
+container over the tree, mounted read-only and published on the loopback
+interface at a port free there (`local_kubo.free_port`; the daemon under
+Docker Desktop does not reach a host port it assigns itself), refused without
+a build tree, removed when docker refuses the run, when it does not answer,
+and on `stop`, with the tags pulled from it, and `stop` raising nothing
+without a docker binary; the build's `ecld-build-<project>-registry`, its
+storage in its own volume and copied out by `save_tree`.
 `test_publish_build_gate.py` imports `publish.py` from a directory
 holding a `.config.json` (the module builds an ImageRegistry from it at
 import) and checks the local compose rendered against the registry's address
