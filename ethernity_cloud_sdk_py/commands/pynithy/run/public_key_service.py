@@ -19,6 +19,13 @@ REQUEST_TIMEOUT_SECONDS = 30
 # as the outcome only once this long has passed since this publish submitted.
 RESUBMIT_GRACE_SECONDS = 60
 
+# The members of the service's answer for an extraction that is done, as
+# main answers them (those the answer holds): publicKey the certificate,
+# suite2Key the harvest's SUITE2_KEY:0051: line as the enclave printed it
+# (spec key-set.json harvest.readerRule), esrWalletAddress the enclave's
+# state wallet.
+ANSWER_MEMBERS = ("publicKey", "suite2Key", "esrWalletAddress")
+
 # When stdout is a TTY we redraw a single spinner line with a carriage return;
 # in a non-TTY (log file / CI) carriage returns just overwrite invisibly and
 # the progress is never flushed with a newline, so we emit plain newline lines
@@ -203,11 +210,7 @@ def main(
                 exit(1)
             else:
                 _progress(f"\t{CHECK}Public key extraction", transient=False)
-                esr_address = check_response.get("esrWalletAddress")
-                if esr_address:
-                    return {"publicKey": check_response["publicKey"],
-                            "esrWalletAddress": esr_address}
-                return check_response["publicKey"]
+                return {member: check_response[member] for member in ANSWER_MEMBERS if member in check_response}
         else:
             print("\t\tThe Ethernity cloud certificate extraction service is unavailable at this time. Please try again later.", check_response)
             exit(1)

@@ -64,7 +64,7 @@ def test_a_chain_row_that_appears_in_time_is_never_posted(monkeypatch):
     posts = _service(monkeypatch, [None, None, {"status": "running", "percent": 40, "publicKey": 0},
                                    {"status": "done", "percent": 100, "publicKey": CERT}])
     clock = _Clock()
-    assert _main(clock, chain_registered=True) == CERT
+    assert _main(clock, chain_registered=True) == {"publicKey": CERT}
     assert posts == []
     assert clock.t - 1000.0 == 2 * pks.POLL_SECONDS
 
@@ -73,7 +73,7 @@ def test_the_hash_is_posted_when_the_watcher_has_not_queued_it_within_the_grace_
     rounds = pks.CHAIN_ROW_GRACE_SECONDS // pks.POLL_SECONDS
     posts = _service(monkeypatch, [None] * (rounds + 1) + [{"status": "done", "percent": 100, "publicKey": CERT}])
     clock = _Clock()
-    assert _main(clock, chain_registered=True) == CERT
+    assert _main(clock, chain_registered=True) == {"publicKey": CERT}
     assert len(posts) == 1
     assert posts[0]["hash"] == "QmHash" and posts[0]["docker_composer_hash"] == "QmCompose"
     assert clock.t - 1000.0 >= pks.CHAIN_ROW_GRACE_SECONDS
@@ -84,7 +84,7 @@ def test_a_failed_record_of_a_chain_registered_image_is_posted_again(monkeypatch
     posts = _service(monkeypatch, [FAILED, FAILED, {"status": "running", "percent": 40, "publicKey": 0},
                                    {"status": "done", "percent": 100, "publicKey": CERT}])
     clock = _Clock()
-    assert _main(clock, chain_registered=True) == CERT
+    assert _main(clock, chain_registered=True) == {"publicKey": CERT}
     assert len(posts) == 1 and posts[0]["hash"] == "QmHash"
     assert clock.t - 1000.0 == 2 * pks.POLL_SECONDS
 
@@ -100,10 +100,20 @@ def test_a_failed_answer_is_the_outcome_once_the_resubmission_grace_has_passed(m
 
 def test_an_image_not_registered_on_chain_is_posted_at_once(monkeypatch):
     posts = _service(monkeypatch, [{"status": "done", "percent": 100, "publicKey": CERT}])
-    assert _main(_Clock(), chain_registered=False) == CERT
+    assert _main(_Clock(), chain_registered=False) == {"publicKey": CERT}
     assert len(posts) == 1
 
 
 def test_the_esr_wallet_address_is_returned_beside_the_certificate(monkeypatch):
     _service(monkeypatch, [{"status": "done", "percent": 100, "publicKey": CERT, "esrWalletAddress": "0x" + "1" * 40}])
     assert _main(_Clock(), chain_registered=False) == {"publicKey": CERT, "esrWalletAddress": "0x" + "1" * 40}
+
+
+def test_the_answer_is_read_by_its_members_the_certificate_and_the_suite_2_line(monkeypatch):
+    """publicKey and suite2Key as the service answers them, each its own
+    member; a member the answer does not hold is absent."""
+    line = "SUITE2_KEY:0051:" + "ab" * 1665
+    _service(monkeypatch, [{"status": "done", "percent": 100, "publicKey": CERT, "suite2Key": line,
+                            "queuePosition": "Done"}])
+    assert _main(_Clock(), chain_registered=False) == {"publicKey": CERT, "suite2Key": line}
+    assert pks.ANSWER_MEMBERS == ("publicKey", "suite2Key", "esrWalletAddress")

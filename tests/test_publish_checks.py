@@ -27,8 +27,7 @@ from ethernity_cloud_sdk_py.commands.spinner import Spinner
 from tests.litvm_checkout import not_held, spec_json
 from tests.test_fee_ceiling import _ecld_publish, _Web3
 from tests.test_publish_build_gate import (DIGEST, HOST, KEY, OTHER_DIGEST, OTHER_MRENCLAVE, SIGNED, _IPFS, _Kubo,
-                                           _main, _publish_module, _Registry, _TwoStepRegistry,
-                                           measured_certificate)
+                                           _main, _publish_module, _Registry, measured_certificate)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUN_SRC = REPO_ROOT / "ethernity_cloud_sdk_py" / "commands" / "pynithy" / "run"
@@ -41,16 +40,20 @@ class _Stop(BaseException):
     no `except Exception` of the publish takes it."""
 
 
-class _Registry2(_TwoStepRegistry):
-    """_TwoStepRegistry whose registration ends the run (_Stop), its
+class _Registry2:
+    """An image registry whose registration ends the run (_Stop), its
     certificate of the trustedzone's name recording `recorded`, and whose
-    key sets' read answers `holds`."""
+    key sets' read answers `holds`; `reached` lists what was asked of it."""
+
+    image_registry_address = "0x" + "aa" * 20
 
     def __init__(self, recorded=SIGNED, holds=True):
-        super().__init__(register_outcome=_Stop("registered"))
         self.recorded = recorded
         self.holds = holds
         self.reached = []
+
+    def set_private_key(self, private_key):
+        pass
 
     def get_trusted_zone_certificate(self, name):
         self.reached.append(("certificate", name))
@@ -135,8 +138,8 @@ def test_the_compose_names_512m_for_the_trustedzone_on_a_pox_2_0_network(monkeyp
 
 @pytest.mark.parametrize("record, message", [
     ({"BUILD_NETWORK": "POLYGON_AMOY"}, "this build was made for POLYGON_AMOY (Pynithy), and the project is set to "
-                                        "IOTEX_TESTNET (Pynithy)"),
-    ({"BUILD_TEMPLATE": "Custom"}, "this build was made for IOTEX_TESTNET (Custom)"),
+                                        "BLOXBERG_TESTNET (Pynithy)"),
+    ({"BUILD_TEMPLATE": "Custom"}, "this build was made for BLOXBERG_TESTNET (Custom)"),
     ({"BUILD_NETWORK": None}, "this build records no network and template it was made for"),
     ({"TRUSTEDZONE_IMAGE_DIGEST": None}, "this build records no TRUSTEDZONE_IMAGE_DIGEST and "
                                          "MRENCLAVE_TRUSTEDZONE_SIGNED"),
@@ -170,7 +173,7 @@ def test_with_saved_state_a_build_that_bakes_another_state_registry_ends_the_pub
 
 # ------------------------------------------------------------- the trustedzone
 
-@pytest.mark.parametrize("network", ["BLOXBERG_TESTNET", "BLOXBERG_TESTNET_UNSAFE", "IOTEX_TESTNET"])
+@pytest.mark.parametrize("network", ["BLOXBERG_TESTNET", "BLOXBERG_TESTNET_UNSAFE"])
 def test_a_tree_whose_trustedzone_is_another_image_ends_the_publish_before_the_registration(
         monkeypatch, tmp_path, capsys, network):
     registry_ = _Registry2()
@@ -271,7 +274,7 @@ def test_the_balance_is_held_to_the_publish_s_gas_at_the_fee_ceiling(monkeypatch
         assert ("Insufficient gas" in out) is refused
         assert reached == ([] if refused else ["ownership check", "publish script"]) and sent == []
         if refused:
-            assert f"the publish's 4,000,000 gas at the fee ceiling of" in out
+            assert "the publish's 4,000,000 gas at the fee ceiling of" in out
             assert str(Web3.from_wei(cost, "ether")) in out
 
 

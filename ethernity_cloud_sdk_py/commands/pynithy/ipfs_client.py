@@ -13,6 +13,30 @@ from requests_toolbelt.multipart.encoder import (
 
 RETRY_COUNT = 10  # Or keep configurable elsewhere
 
+# The wait for a node's pin (wait_until_pinned): `pin/ls` asked every
+# PIN_POLL_SECONDS for up to PIN_WAIT_SECONDS, each request bounded by
+# PIN_READ_SECONDS; the trustedzones' pipelines wait for the bootnode alike.
+PIN_POLL_SECONDS = 30
+PIN_WAIT_SECONDS = 3600
+PIN_READ_SECONDS = 30
+
+
+def wait_until_pinned(client, cid, sleep=time.sleep, now=time.monotonic):
+    """Whether the node of `client` (an IPFSClient) holds `cid` under a
+    recursive pin of its own (`pinned`) within PIN_WAIT_SECONDS, asked every
+    PIN_POLL_SECONDS. A line naming the node and the CID is printed when
+    the wait begins, and one when the pin is there."""
+    print(f"\t   Waiting for {client.api_url} to pin {cid} "
+          f"(every {PIN_POLL_SECONDS} s, up to {PIN_WAIT_SECONDS} s)", flush=True)
+    deadline = now() + PIN_WAIT_SECONDS
+    while True:
+        if client.pinned(cid):
+            print(f"\t✔  {cid} is pinned on {client.api_url}", flush=True)
+            return True
+        if now() >= deadline:
+            return False
+        sleep(PIN_POLL_SECONDS)
+
 def retry_on_failure(max_attempts=RETRY_COUNT, initial_delay=10, backoff_factor=2, jitter=0.1):
     def decorator_retry(func):
         @functools.wraps(func)
@@ -210,6 +234,18 @@ class IPFSClient:
             print(f"Failed to upload to IPFS. Status code: {response.status_code}")
             #print(response.text)
             return False
+
+    def pinned(self, cid):
+        """Whether `pin/ls` of this API lists `cid` among its recursive pins:
+        the node holds the whole tree under a pin of its own. False also
+        where the API does not answer the question."""
+        try:
+            response = requests.post(f"{self.api_url}/api/v0/pin/ls?arg={cid}&type=recursive",
+                                     headers=self.headers, timeout=PIN_READ_SECONDS)
+            keys = response.json().get("Keys") if response.status_code == 200 else None
+        except (RequestException, ValueError, AttributeError):
+            return False
+        return isinstance(keys, dict) and cid in keys
 
     def upload(self, path: str, only_hash: bool = False) -> str:
         if os.path.isfile(path):

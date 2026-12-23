@@ -108,6 +108,11 @@ def epc_step(recorded, units):
 # newest recorded version, its key and when it was recorded, version 0 for
 # none, ethernity-cas feature/matching c773922).
 KEY_SET_SUITE = 2
+# How often, and how long, the key set written is read back before the
+# certificate: set_image_cert's 15 s and 600 s, the bound of a replica
+# behind the chain.
+KEY_SET_READ_SECONDS = 15
+KEY_SET_WAIT_SECONDS = 600
 KEY_SET_ABI = [
     {"type": "function", "name": "setImageKeySet", "stateMutability": "nonpayable",
      "inputs": [{"name": "ipfsHash", "type": "string"}, {"name": "suite", "type": "uint8"},
@@ -530,13 +535,23 @@ class ImageRegistry:
         """The session name the registry holds for the securelock image."""
         return self._key_set_contract().functions.getImageSession(ipfs_hash).call()
 
-    def newest_key_set(self, image_name):
-        """The suite-2 key set of the newest certified entry of the
-        securelock name `image_name` (getLatestImageVersionPublicKey under
-        "v3"); empty where the name has no certified entry or the entry no
-        key set, and where the registry holds no key sets."""
-        newest = self._get_latest_image_version_public_key(image_name, "v3")[0]
-        return (self.image_key_set(newest) or b"") if newest else b""
+    def wait_for_key_set(self, ipfs_hash, value, sleep=time.sleep, now=time.monotonic):
+        """Reads the image's suite-2 key set every KEY_SET_READ_SECONDS until
+        it is `value`, for up to KEY_SET_WAIT_SECONDS: a replica behind the
+        chain answers the state before the write. Raises where the registry
+        answers another value, or none by then."""
+        deadline = now() + KEY_SET_WAIT_SECONDS
+        while True:
+            held = self.image_key_set(ipfs_hash) or b""
+            if held == bytes(value):
+                return f"The suite-2 key set of {ipfs_hash} reads back as written."
+            if held:
+                raise Exception(f"the image registry holds another suite-2 key set for {ipfs_hash} "
+                                f"(SHA-256 {hashlib.sha256(held).hexdigest()})")
+            if now() >= deadline:
+                raise Exception(f"the image registry answers no suite-2 key set for {ipfs_hash} within "
+                                f"{KEY_SET_WAIT_SECONDS} s: no certificate is written; publish again")
+            sleep(KEY_SET_READ_SECONDS)
 
     def write_key_set(self, ipfs_hash, value):
         """Writes `value` as the image's suite-2 key set with setImageKeySet
@@ -629,9 +644,6 @@ class ImageRegistry:
                 ipfs_hash, self.securelock_version, self.enclave_name_securelock,
                 docker_compose_hash, session, fee, ipfs_peer or ""),
             f"Registering {self.enclave_name_securelock} {self.securelock_version} as {ipfs_hash}")
-        reward_address = config.read("REWARD_ADDRESS")
-        if reward_address:
-            self.set_reward_address(ipfs_hash, reward_address)
         return True
 
     def set_image_cert(self, ipfs_hash, cert, wait_secs=600):

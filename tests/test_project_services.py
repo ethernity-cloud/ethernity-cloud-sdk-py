@@ -15,7 +15,8 @@ import yaml
 from ethernity_cloud_sdk_py.commands.config import Config
 from ethernity_cloud_sdk_py.commands.pynithy import build, project_services
 from ethernity_cloud_sdk_py.commands.spinner import Spinner
-from tests.test_publish_build_gate import DIGEST, HOST, KEY, SIGNED, _NoChain, _publish_module, _Registry
+from tests.test_publish_build_gate import (DIGEST, HOST, KEY, SIGNED, _compose_stand_ins, _docker, _publish_module,
+                                           _Registry)
 
 SERVICES = {"las", "etny-securelock", "etny-trustedzone"}
 # A project's own service as the dApp hgec held one: its compose and its
@@ -62,6 +63,7 @@ def test_the_compose_of_a_project_with_src_serverless_svc_is_byte_for_byte_the_c
     for svc in (False, True):
         root = _project(tmp_path / ("with" if svc else "without"), svc)
         publish = _publish_module(monkeypatch, root)
+        _compose_stand_ins(monkeypatch, publish)
         dest = root / "build" / "securelock" / "run"
         assert publish.update_docker_compose_files(dest, HOST) is True
         written[svc] = _composes(dest)
@@ -88,12 +90,7 @@ def test_ecld_publish_of_a_project_with_src_serverless_svc_prints_the_notice_onc
     for svc in (False, True):
         root = _project(tmp_path / ("with" if svc else "without"), svc)
         publish = _publish_module(monkeypatch, root)
-        monkeypatch.setattr(publish, "get_docker_server_info", lambda: True)
-        monkeypatch.setattr(publish, "pull_build_images", lambda: True)
-        monkeypatch.setattr(publish, "extract_scone_hash", lambda service: SIGNED)
-        monkeypatch.setattr(publish, "extract_signed_mrenclave", lambda service: SIGNED)
-        monkeypatch.setattr(publish, "served_securelock_digest", lambda image: DIGEST)
-        monkeypatch.setattr(publish, "image_registry", _NoChain())
+        _docker(monkeypatch, publish, SIGNED, DIGEST)
         capsys.readouterr()
         with pytest.raises(SystemExit):
             publish._publish(KEY, Spinner(), None, None, _Registry("demo", str(root / "build" / "registry")),

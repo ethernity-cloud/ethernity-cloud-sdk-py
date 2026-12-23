@@ -301,6 +301,34 @@ taken-over one left to `release`, `stop`, also without a docker binary,
 is kept with the notice naming it, and `exit_on_interrupt` making a SIGTERM
 or SIGHUP raise KeyboardInterrupt.
 
+## The registration
+
+`test_publish_build_gate.py` holds the chain stand-in the publish's tests
+share (`_Chain`: the image registry, the key store, the SessionRegistry and
+the network's IPFS node of one network, each send recorded and applied, a
+send the state holds not made again) and the harvest line and the members'
+record of `spec/key-set.json`'s securelock image (`securelock_image`).
+`test_publish_registration.py` runs the publish on the attested road over
+it: the steps in order (registration, EPC need, session, harvest, key set,
+read-back, the two pins, certificate, link); the certificate on chain the
+PEM block alone, and the extraction service's answer read by `publicKey`
+and `suite2Key`, the key set not written without the second; no
+certificate while a pin is missing and the certificate once both are; a
+publish stopped right after each of its sends and run again, which makes
+one registration of each and every later step; a certified image going on
+to its reward address, set at every run, and its link, harvested no more.
+`ipfs_client.wait_until_pinned` asks every 30 s for up to 3,600 s and names
+the node and the CID, `IPFSClient.pinned` is `pin/ls` of a recursive pin
+under the client's header; a member's REST port is 8081 + (the enclave
+port - 18765), none outside the port range, and an endpoint without one is
+passed over; the local harvest, its run replaced, is taken from a run that
+prints the certificate and the suite-2 line and never ends, which is ended
+and its container removed, and fails after its bound for a run that prints
+nothing. `test_key_set_publish.py` holds the read-back until the value is
+seen (an empty answer twice, then the value; another value; none within
+600 s) and the refusal of a network that is neither CAS-attested nor
+-unsafe.
+
 ## The networks of this release
 
 `test_unsafe_network.py` holds the table of `commands/enums.py`: the PoX 2.0

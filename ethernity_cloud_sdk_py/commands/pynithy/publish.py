@@ -1,10 +1,10 @@
 import os
+import queue
 import sys
 import time
 import threading
 import subprocess
 import re
-import json
 import shutil
 import yaml
 from os.path import join, dirname
@@ -17,8 +17,8 @@ from ethernity_cloud_sdk_py.commands.pynithy import cas_resolver, key_set_publis
 import ethernity_cloud_sdk_py.commands.pynithy.run.public_key_service as public_key_service
 from ethernity_cloud_sdk_py.commands.pynithy.run.image_registry import (EPC_SETTING, ImageRegistry,
                                                                        epc_units_of_setting, seeding_refusal)
-from ethernity_cloud_sdk_py.commands.pynithy.ipfs_client import IPFSClient
-from ethernity_cloud_sdk_py.commands.pynithy.local_kubo import LocalKubo, exit_on_interrupt, own_endpoint
+from ethernity_cloud_sdk_py.commands.pynithy.ipfs_client import PIN_WAIT_SECONDS, IPFSClient, wait_until_pinned
+from ethernity_cloud_sdk_py.commands.pynithy.local_kubo import PUBLIC_IPFS_API, LocalKubo, exit_on_interrupt, own_endpoint
 from ethernity_cloud_sdk_py.commands.pynithy.local_registry import LocalRegistry
 from ethernity_cloud_sdk_py.commands.spinner import Spinner
 
@@ -569,49 +569,107 @@ def update_docker_compose_files(dest_dir: Path, local_registry_host: str) -> boo
         return False
 
 
-def extract_public_key_local():
-        global harvest_output
-        try:
-            output = (
-                subprocess.check_output(
-                    "docker-compose run --rm etny-securelock",
-                    shell=True,
-                    cwd=build_dir,
-                    stderr=subprocess.STDOUT,
-                )
-                .decode()
-                .strip()
-            )
-            harvest_output = output
-            # The enclave prints its certificate as a MULTI-LINE PEM block,
-            # possibly announced by a "PUBLIC_KEY:"/"PUBLIC_CERT:" marker on the
-            # same line as "-----BEGIN CERTIFICATE-----". Extract the whole block
-            # between the BEGIN/END markers -- never a single line. A previous
-            # version grabbed only the line containing "PUBLIC_KEY:" and tried to
-            # strip the prefix with str.replace(regex) (a no-op, since str.replace
-            # is literal), which stored surrounding log noise (e.g. an IPFS
-            # "Saving file(s) to Qm..." line) on-chain instead of the cert. The
-            # node then can't decrypt the client challenge -> "MAC check failed".
-            result = _extract_certificate_pem(output)
-            if result and "-----BEGIN CERTIFICATE-----" not in result:
-                result = ""
-            if not result:
-                # The enclave ran but printed no certificate. Show what it
-                # printed instead: the caller's message assumes SGX is
-                # missing, and that is only one of the ways this fails.
-                _print_extraction_output(output)
-            # ESR (RFC §5.2): the enclave prints its wallet address on the same
-            # channel as the cert. Capture it here — on a CAS-attested network
-            # this is the only place it can come from, since the identity key
-            # never leaves.
-            _capture_esr_wallet_address(output)
-        except subprocess.CalledProcessError as e:
-            # docker-compose exited non-zero. Its output names the actual
-            # cause -- a LAS that never bound, a CAS that refused the quote,
-            # a missing image -- none of which is "SGX is not configured".
-            _print_extraction_output((e.output or b"").decode(errors="replace"))
-            return False
+# The bound of the local harvest: the run of the securelock is ended this
+# long after it began when its output does not hold both the certificate's
+# block and the suite-2 key's line by then.
+HARVEST_SECONDS = 900
 
+
+def _harvest_process(command):
+    """The harvest's run: `command` in the run directory, its output and its
+    errors on one pipe."""
+    return subprocess.Popen(command, cwd=build_dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+
+def _remove_container(name):
+    """`docker rm -f` of the container `name`; nothing where none runs."""
+    try:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+    except OSError:
+        pass
+
+
+def _harvested(output):
+    """Whether the harvest's output holds the certificate's block and the
+    suite-2 key's line."""
+    return bool(_extract_certificate_pem(output)) and key_set_publish.holds_key_line(output)
+
+
+def run_harvest(command, container):
+    """Runs the harvest `command`, whose container is `container`, and reads
+    its output as it comes, line by line, until it holds the certificate's
+    block and the suite-2 key's line, the output ends, or HARVEST_SECONDS
+    pass since the run began. A run still going then is ended, and the
+    container is removed in every case. Answers (the output, the exit status
+    where the output ended by itself, else None)."""
+    process = _harvest_process(command)
+    lines = queue.Queue()
+
+    def read():
+        for line in iter(process.stdout.readline, b""):
+            lines.put(line)
+        lines.put(None)
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    output, ended = "", False
+    deadline = time.monotonic() + HARVEST_SECONDS
+    try:
+        while not _harvested(output):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            try:
+                line = lines.get(timeout=min(left, 1.0))
+            except queue.Empty:
+                continue
+            if line is None:
+                ended = True
+                break
+            output += line.decode("utf-8", "replace")
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        _remove_container(container)
+        reader.join(timeout=10)
+    return output, process.returncode if ended else None
+
+
+def extract_public_key_local():
+        """The certificate of the local harvest: the securelock run once
+        under the local compose (run_harvest). A run whose output holds the
+        certificate's block and the suite-2 key's line is a harvest however
+        it ended; so is one that ended with status 0 and printed the
+        certificate. Any other run prints the tail of its output and gives
+        no certificate. The whole output stays in harvest_output, which the
+        key set is read from."""
+        global harvest_output
+        container = f"ecld-harvest-{re.sub(r'[^A-Za-z0-9_.-]', '-', config.read('PROJECT_NAME') or 'publish')}"
+        _remove_container(container)
+        output, status = run_harvest(["docker-compose", "run", "--rm", "--name", container, "etny-securelock"],
+                                     container)
+        harvest_output = output
+        # The enclave prints its certificate as a MULTI-LINE PEM block,
+        # possibly announced by a "PUBLIC_KEY:"/"PUBLIC_CERT:" marker on the
+        # same line as "-----BEGIN CERTIFICATE-----": the whole block between
+        # the BEGIN/END markers is the certificate.
+        result = _extract_certificate_pem(output)
+        if not (_harvested(output) or (result and status == 0)):
+            # Its output names the cause -- a LAS that never bound, a CAS
+            # that refused the quote, a missing image, the bound -- none of
+            # which is "SGX is not configured".
+            _print_extraction_output(output)
+            return False
+        # ESR (RFC §5.2): the enclave prints its wallet address on the same
+        # channel as the cert. Capture it here — on a CAS-attested network
+        # this is the only place it can come from, since the identity key
+        # never leaves.
+        _capture_esr_wallet_address(output)
         return result
 
 
@@ -818,9 +876,13 @@ def main(private_key):
             if not spinner.spin_till_done("Starting the publish's IPFS node", local_kubo.start):
                 exit(1)
             ipfs_client = IPFSClient(local_kubo.api_url, None)
+            # The network's IPFS node: the bootnode this Kubo is peered
+            # with, which the members' nodes and the agents fetch from.
+            network_ipfs = IPFSClient(PUBLIC_IPFS_API, ipfs_token or None)
         else:
             ipfs_client = IPFSClient(ipfs_endpoint, ipfs_token or None)
-        _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, recorded_build)
+            network_ipfs = ipfs_client
+        _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, recorded_build, network_ipfs)
     finally:
         local_registry.stop()
         if local_kubo is not None:
@@ -845,9 +907,11 @@ def _write_key_set(road, harvest_text, ipfs_hash, network):
     """The securelock's suite-2 key set written for the registered image
     `ipfs_hash` on `road` (key_set_publish): the harvest's key, on the
     attested road the members' record of the session's key set in the key
-    store of the network's ValidatorRegistry, then setImageKeySet. The
-    publish ends, with no key set and no certificate written, at a step
-    that refuses and where the registry's answer cannot be read."""
+    store of the network's ValidatorRegistry, then setImageKeySet; then the
+    key set read back until its value is seen (a replica behind answers the
+    state before the write). The publish ends, with no key set or no
+    certificate written, at a step that refuses and where the registry's
+    answer cannot be read."""
     try:
         key = key_set_publish.harvested_key(harvest_text)
         record = None
@@ -857,11 +921,125 @@ def _write_key_set(road, harvest_text, ipfs_hash, network):
             record = key_set_publish.wait_for_record(
                 lambda name: image_registry.members_record(validator_registry, name),
                 config.read("SECURELOCK_SESSION"))
-        told = image_registry.write_key_set(ipfs_hash, key_set_publish.value_of(road, key, record))
+        value = key_set_publish.value_of(road, key, record)
+        print(f"\t✔  {image_registry.write_key_set(ipfs_hash, value)}")
+        print(f"\t✔  {image_registry.wait_for_key_set(ipfs_hash, value)}")
     except Exception as e:
         print(f"\t✖  {e}")
         exit(1)
-    print(f"\t✔  {told}")
+
+
+def _wait_for_pins(network_ipfs, ipfs_hash, compose_hash):
+    """Waits until the network's IPFS node (`network_ipfs`) holds the image's
+    tree and its compose pinned (ipfs_client.wait_until_pinned); the publish
+    ends, with no certificate written, where one is not pinned within the
+    wait's bound. Run again, the publish goes on from there: the
+    registration and the key set stand, and the publish's own IPFS node
+    keeps serving the image meanwhile."""
+    print(f"\t   No certificate is written before {network_ipfs.api_url} holds the image {ipfs_hash} "
+          f"and its compose {compose_hash} pinned.", flush=True)
+    for cid in (ipfs_hash, compose_hash):
+        if not wait_until_pinned(network_ipfs, cid):
+            print(f"\t✖  {network_ipfs.api_url} has not pinned {cid} within {PIN_WAIT_SECONDS} s: no certificate "
+                  f"is written. Publish again once it is pinned: the publish goes on from there.")
+            exit(1)
+
+
+def _extract_certificate(spinner, blockchain_config, ipfs_hash, compose_hash):
+    """The securelock's certificate, the PEM block alone, and the text the
+    harvest's SUITE2_KEY:0051: line is read from: the enclave's output at the
+    local harvest; where there is none, the extraction service's answer, by
+    its two members, publicKey (the certificate) and suite2Key (the line as
+    the harvest printed it, absent where the output holds none)."""
+    if os.path.exists("certificate.securelock.crt"):
+        os.remove("certificate.securelock.crt")
+    print('\n\u276f\u276f Extracting public key from enclave')
+    ENCLAVE_PUBLIC_KEY = spinner.spin_till_done("Extracing public key using local docker", extract_public_key_local)
+    harvest_text = harvest_output
+
+    if not ENCLAVE_PUBLIC_KEY:
+        print("\n\t\tTo publish the eclave, the public key needs to be extracted and for this SGX technology is required.\n\t\tIt seems that your machine is not configured to use SGX.\n")
+
+        # Answering "always" persists the choice to .config.json, so subsequent
+        # publishes use the remote extraction service without asking again.
+        # Delete REMOTE_CERT_EXTRACTION from .config.json (or set it to
+        # anything other than "always") to be prompted once more.
+        # ECLD_REMOTE_CERT_EXTRACTION overrides both (RFC §9): "always"/"never".
+        env_choice = os.environ.get("ECLD_REMOTE_CERT_EXTRACTION", "").strip().lower()
+        if env_choice == "never":
+            print("\t\t✘  Remote extraction disabled by ECLD_REMOTE_CERT_EXTRACTION=never")
+            print("\n\t\tPlease configure local SGX support and run the setup again")
+            exit(1)
+        saved_choice = env_choice or str(config.read("REMOTE_CERT_EXTRACTION") or "").lower()
+        if saved_choice == "always":
+            print("\t\t✔  Using Ethernity Cloud public key extraction service (saved choice: always)")
+            should_generate_certificates = "y"
+        else:
+            options = ["y", "n", "yes", "no", "always"]
+            should_generate_certificates = prompt_options(
+                "\t\tDo you want to use Ethernity Cloud public key extraction service? [Y/n/always]:",
+                options,
+                "y",
+            ).lower()
+            if should_generate_certificates == "always":
+                config.write("REMOTE_CERT_EXTRACTION", "always")
+                print("\t\t✔  Saved: remote certificate extraction will run automatically from now on")
+                should_generate_certificates = "y"
+
+        if should_generate_certificates != "y" and should_generate_certificates != "yes":
+            print("\n\t\tPlease configure local SGX support and run the setup again")
+            exit(1)
+
+        print()
+        # The remote extraction service fetches the image by its CIDs from
+        # the publish's IPFS node or the bootnode. The service takes strings;
+        # VERSION is stored as a number.
+        answer = public_key_service.main(
+            enclave_name=blockchain_config.securelock_name(config.read("PROJECT_NAME")),
+            protocol_version="v3",
+            network=config.read("BLOCKCHAIN_NETWORK"),
+            template_version=str(config.read("VERSION")),
+            ipfs_hash=ipfs_hash,
+            docker_composer_hash=compose_hash,
+            chain_registered=True,
+        ) or {}
+        if answer.get("esrWalletAddress"):
+            _capture_esr_wallet_address(f"ESR_WALLET_ADDRESS: {answer['esrWalletAddress']}")
+        ENCLAVE_PUBLIC_KEY = answer.get("publicKey")
+        harvest_text = str(answer.get("suite2Key") or "")
+
+        _esr_cfg = config.read_esr()
+        if _esr_cfg.get("enabled") and not _esr_cfg.get("wallet_address"):
+            print()
+            print("\t⚠  ESR is enabled but the enclave's wallet address is unknown.")
+            print("\t   The address is derived from the enclave identity key, which on a")
+            print("\t   CAS-attested network exists only inside the enclave — the remote")
+            print("\t   extraction service cannot compute it. Run one publish on an SGX-capable host")
+            print("\t   (local extraction) to record ESR.wallet_address, then republish.")
+            print()
+
+    # Guard: never register a malformed public key on-chain. Whichever path
+    # produced ENCLAVE_PUBLIC_KEY (local docker extraction or the remote
+    # extraction service), it MUST be a proper PEM certificate: the node
+    # cannot decrypt the client challenge with anything else, and an image's
+    # certificate is written once.
+    if not _is_valid_certificate(ENCLAVE_PUBLIC_KEY):
+        preview = (str(ENCLAVE_PUBLIC_KEY) or "")[:120].replace("\n", "\\n")
+        print(
+            "\n\t\u2716  Refusing to register: the extracted enclave public key is "
+            "not a valid PEM certificate."
+        )
+        print(f"\t   got: {preview!r}")
+        print(
+            "\t   This usually means the certificate extraction captured log "
+            "output instead of the enclave cert. Re-run extraction (ensure SGX/"
+            "the extraction service returned a -----BEGIN CERTIFICATE----- block) "
+            "before registering."
+        )
+        exit(1)
+    # The certificate on chain is the PEM block alone, from its BEGIN line to
+    # its END line.
+    return _extract_certificate_pem(str(ENCLAVE_PUBLIC_KEY)), harvest_text
 
 
 def _check_key_set(road, ipfs_hash, network):
@@ -883,7 +1061,11 @@ def _check_key_set(road, ipfs_hash, network):
     print(f"\t✔  The image's suite-2 key set passes the readers' checks")
 
 
-def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, recorded_build):
+def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, recorded_build, network_ipfs=None):
+    """The publish of this build: `ipfs_client` the API the image is added
+    to, `network_ipfs` the network's IPFS node whose pins the certificate
+    waits for (`ipfs_client` where None)."""
+    network_ipfs = network_ipfs or ipfs_client
 
     BLOCKCHAIN_NETWORK = config.read("BLOCKCHAIN_NETWORK")
     DAPP_TYPE = config.read("DAPP_TYPE")
@@ -1199,128 +1381,46 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
         else:
             print(f"\t\u2714  Session {name} already registered on-chain with this body (0x{session_hash_hex})")
 
-    print('\n\u276f\u276f Extracting public key from enclave')
-
-    if os.path.exists("certificate.securelock.crt"):
-        os.remove("certificate.securelock.crt")
-
-
-    ENCLAVE_PUBLIC_KEY = spinner.spin_till_done("Extracing public key using local docker", extract_public_key_local)
-    # The text the harvest's SUITE2_KEY:0051: line is read from: the
-    # enclave's output at the local harvest, the service's answer at the
-    # remote one.
-    harvest_text = harvest_output
-
-    if not ENCLAVE_PUBLIC_KEY:
-        print("\n\t\tTo publish the eclave, the public key needs to be extracted and for this SGX technology is required.\n\t\tIt seems that your machine is not configured to use SGX.\n")
-
-        # Answering "always" persists the choice to .config.json, so subsequent
-        # publishes use the remote extraction service without asking again.
-        # Delete REMOTE_CERT_EXTRACTION from .config.json (or set it to
-        # anything other than "always") to be prompted once more.
-        # ECLD_REMOTE_CERT_EXTRACTION overrides both (RFC §9): "always"/"never".
-        env_choice = os.environ.get("ECLD_REMOTE_CERT_EXTRACTION", "").strip().lower()
-        if env_choice == "never":
-            print("\t\t✘  Remote extraction disabled by ECLD_REMOTE_CERT_EXTRACTION=never")
-            print("\n\t\tPlease configure local SGX support and run the setup again")
-            exit(1)
-        saved_choice = env_choice or str(config.read("REMOTE_CERT_EXTRACTION") or "").lower()
-        if saved_choice == "always":
-            print("\t\t✔  Using Ethernity Cloud public key extraction service (saved choice: always)")
-            should_generate_certificates = "y"
-        else:
-            options = ["y", "n", "yes", "no", "always"]
-            should_generate_certificates = prompt_options(
-                "\t\tDo you want to use Ethernity Cloud public key extraction service? [Y/n/always]:",
-                options,
-                "y",
-            ).lower()
-            if should_generate_certificates == "always":
-                config.write("REMOTE_CERT_EXTRACTION", "always")
-                print("\t\t✔  Saved: remote certificate extraction will run automatically from now on")
-                should_generate_certificates = "y"
-
-        if should_generate_certificates != "y" and should_generate_certificates != "yes":
-            print("\n\t\tPlease configure local SGX support and run the setup again")
-            exit(1)
-
-        print()
-        # IPFS_HASH / IPFS_DOCKER_COMPOSE_HASH point at THIS build (added
-        # above, before the extraction). The remote extraction service fetches
-        # the image by them, from the publish's IPFS node or the bootnode.
-        # The service takes strings; VERSION is stored as a number.
-        ENCLAVE_PUBLIC_KEY = public_key_service.main(
-            enclave_name=BLOCKCHAIN_CONFIG.securelock_name(config.read("PROJECT_NAME")),
-            protocol_version="v3",
-            network=config.read("BLOCKCHAIN_NETWORK"),
-            template_version=str(config.read("VERSION")),
-            ipfs_hash=IPFS_HASH,
-            docker_composer_hash=IPFS_DOCKER_COMPOSE_HASH,
-            chain_registered=True,
-        )
-        # The service may return either the bare cert or a dict that also
-        # carries the enclave's ESR wallet address (RFC §5.2).
-        if isinstance(ENCLAVE_PUBLIC_KEY, dict):
-            _esr_remote = ENCLAVE_PUBLIC_KEY.get("esrWalletAddress")
-            ENCLAVE_PUBLIC_KEY = ENCLAVE_PUBLIC_KEY.get("publicKey")
-            if _esr_remote:
-                _capture_esr_wallet_address(f"ESR_WALLET_ADDRESS: {_esr_remote}")
-        harvest_text = str(ENCLAVE_PUBLIC_KEY or "")
-
-        _esr_cfg = config.read_esr()
-        if _esr_cfg.get("enabled") and not _esr_cfg.get("wallet_address"):
-            print()
-            print("\t⚠  ESR is enabled but the enclave's wallet address is unknown.")
-            print("\t   The address is derived from the enclave identity key, which on a")
-            print("\t   CAS-attested network exists only inside the enclave — the remote")
-            print("\t   extraction service cannot compute it. Run one publish on an SGX-capable host")
-            print("\t   (local extraction) to record ESR.wallet_address, then republish.")
-            print()
-
     os.chdir(current_dir)
 
-    # Guard: never register a malformed public key on-chain. Whichever path
-    # produced ENCLAVE_PUBLIC_KEY (local docker extraction or the remote
-    # extraction service), it MUST be a proper PEM certificate. A past bug stored
-    # surrounding log noise (e.g. an IPFS "Saving file(s) to Qm..." line) as the
-    # cert; the node then couldn't decrypt the client challenge and every task
-    # failed with "MAC check failed". On-chain image registrations are effectively
-    # permanent for that version, so fail loudly here instead of poisoning it.
-    if not _is_valid_certificate(ENCLAVE_PUBLIC_KEY):
-        preview = (str(ENCLAVE_PUBLIC_KEY) or "")[:120].replace("\n", "\\n")
-        print(
-            "\n\t\u2716  Refusing to register: the extracted enclave public key is "
-            "not a valid PEM certificate."
-        )
-        print(f"\t   got: {preview!r}")
-        print(
-            "\t   This usually means the certificate extraction captured log "
-            "output instead of the enclave cert. Re-run extraction (ensure SGX/"
-            "the extraction service returned a -----BEGIN CERTIFICATE----- block) "
-            "before registering."
-        )
-        exit(1)
+    # An image certified by a publish before is not harvested again: the
+    # publish goes on to its reward address and its link.
+    details = image_registry.get_image_details(IPFS_HASH)
+    if details is not None and details.public_key:
+        print(f"\t\u2714  {IPFS_HASH} is certified: the publish goes on to its reward address and its link")
+    else:
+        os.chdir(build_dir)
+        certificate, harvest_text = _extract_certificate(spinner, BLOCKCHAIN_CONFIG, IPFS_HASH, IPFS_DOCKER_COMPOSE_HASH)
+        os.chdir(current_dir)
 
-    print(f'\n\u276f\u276f Registering enclave on {BLOCKCHAIN_NETWORK}')
+        print(f'\n\u276f\u276f Registering enclave on {BLOCKCHAIN_NETWORK}')
 
-    # The suite-2 key set before the certificate, so that the image is
-    # reachable by name (which needs the certificate) with its key set there.
-    if key_set_road is not None:
+        # The suite-2 key set before the certificate, so that the image is
+        # reachable by name (which needs the certificate) with its key set
+        # there, read back until its value is seen and held to the readers'
+        # checks.
         _write_key_set(key_set_road, harvest_text, IPFS_HASH, BLOCKCHAIN_NETWORK)
-    elif image_registry.newest_key_set(BLOCKCHAIN_CONFIG.securelock_name(config.read("PROJECT_NAME"))):
-        print(f"\t\u2716  The newest certified image of {BLOCKCHAIN_CONFIG.securelock_name(config.read('PROJECT_NAME'))} "
-              "holds a suite-2 key set and this publish writes none: no certificate is written.")
-        exit(1)
-
-    try:
-        image_registry.set_image_cert(IPFS_HASH, ENCLAVE_PUBLIC_KEY)
-    except Exception as e:
-        print(f"\t\u2716  {e}")
-        exit(1)
+        _check_key_set(key_set_road, IPFS_HASH, BLOCKCHAIN_NETWORK)
+        # No certificate before the network's IPFS node holds the tree and
+        # the compose: the members' nodes and the agents fetch from it.
+        _wait_for_pins(network_ipfs, IPFS_HASH, IPFS_DOCKER_COMPOSE_HASH)
+        try:
+            image_registry.set_image_cert(IPFS_HASH, certificate)
+        except Exception as e:
+            print(f"\t\u2716  {e}")
+            exit(1)
     if local_kubo is not None:
         local_kubo.serving = False
-    if key_set_road is not None:
-        _check_key_set(key_set_road, IPFS_HASH, BLOCKCHAIN_NETWORK)
+
+    # The image's fee is paid to REWARD_ADDRESS where one is configured, set
+    # at every run.
+    reward_address = config.read("REWARD_ADDRESS")
+    if reward_address:
+        try:
+            image_registry.set_reward_address(IPFS_HASH, reward_address)
+        except Exception as e:
+            print(f"\t\u2716  {e}")
+            exit(1)
 
     # The on-chain session points at the image it admits, so a validator can
     # pin the image beside the body it serves.

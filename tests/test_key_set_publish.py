@@ -2,17 +2,18 @@
 (commands/pynithy/key_set_publish.py, the publish's _write_key_set and
 _check_key_set, ImageRegistry's key-set reads and write) against
 pox-smart-contract-litvm spec/key-set.json at SOURCE_COMMIT (read by
-tests/litvm_checkout.suite2_spec): the road of every network of the SDK and
-the refusal of a network type and a trustedzone name that disagree; the
+tests/litvm_checkout.suite2_spec): the road of every network of the SDK, a
+network that is neither CAS-attested nor -unsafe refused (a self-signing
+image of an entry that is not -unsafe gets no key set and no certificate),
+and the refusal of a network type and a trustedzone name that disagree; the
 session name that gets no record refused before anything starts; the key
 of every harvest output; the value at the members' record's version, or at
 keyVersion 1 on the -unsafe road, and a key that is not the members'
-refused; the wait for the record; the read-back with the readers' checks;
-the key set written once; and the publish's steps on the -unsafe road
-(registration, EPC need, key set, certificate, read-back), the -unsafe road
-on a registry without key sets, and the road of a self-signing network
-that writes no certificate under a name whose newest entry holds a key
-set."""
+refused; the wait for the record; the read-back with the readers' checks,
+and the read-back until the value is seen; the key set written once; and the
+publish's steps on the -unsafe road (registration, EPC need, harvest, key
+set, read-back, the network's pins, certificate), and on a registry without
+key sets."""
 import hashlib
 import importlib
 import json
@@ -24,8 +25,8 @@ from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
 from ethernity_cloud_sdk_py.commands.pynithy import key_set_publish as ksp
 from ethernity_cloud_sdk_py.commands.spinner import Spinner
 from tests.litvm_checkout import suite2_spec
-from tests.test_publish_build_gate import (COMPOSE_CID, DIGEST, IMAGE_CID, KEY, SIGNED, _IPFS, _Kubo, _Registry,
-                                           _TwoStepRegistry, _docker, _publish_module)
+from tests.test_publish_build_gate import (COMPOSE_CID, DIGEST, IMAGE_CID, KEY, SESSION, SIGNED, _Chain, _IPFS,
+                                           _Registry, _publish_module, _two_step_publish)
 
 
 def unhex(text):
@@ -41,31 +42,44 @@ def test_the_road_of_every_network_of_the_sdk():
     roads = {}
     for member in BlockchainNetworks:
         trustedzone = member.template_image["Pynithy"].trusted_zone_image
-        roads[member.name] = ksp.road(member, trustedzone)
+        try:
+            roads[member.name] = ksp.road(member, trustedzone)
+        except ksp.KeySetRefusal:
+            roads[member.name] = "refused"
     assert roads == {
         "BLOXBERG_TESTNET": "attested", "BLOXBERG_TESTNET_UNSAFE": "unsafe",
-        "POLYGON_AMOY": None, "POLYGON_AMOY_UNSAFE": "unsafe", "IOTEX_TESTNET": None,
-        "ETHEREUM_SEPOLIA": None, "ETHEREUM_SEPOLIA_UNSAFE": "unsafe", "LITVM_LITEFORGE": None,
+        "POLYGON_AMOY": "refused", "POLYGON_AMOY_UNSAFE": "unsafe", "IOTEX_TESTNET": "refused",
+        "ETHEREUM_SEPOLIA": "refused", "ETHEREUM_SEPOLIA_UNSAFE": "unsafe", "LITVM_LITEFORGE": "refused",
         "LITVM_LITEFORGE_UNSAFE": "unsafe"}
+
+
+def test_a_self_signing_network_that_is_not_unsafe_is_refused():
+    network = SimpleNamespace(display_name="A Testnet", is_unsafe=False, cas_provisioned=False,
+                              runner_network=("A", "TESTNET"))
+    with pytest.raises(ksp.KeySetRefusal, match="A Testnet has no SessionRegistry and is not an -unsafe network: "
+                                                "a securelock of it would sign its own certificate, and such an "
+                                                "image gets no key set and no certificate"):
+        ksp.road(network, "a-trustedzone")
 
 
 def test_a_network_type_and_a_trustedzone_name_that_disagree_are_refused():
     unsafe = BlockchainNetworks["BLOXBERG_TESTNET_UNSAFE"]
     with pytest.raises(ksp.KeySetRefusal, match="a trustedzone without -unsafe on a network type with _UNSAFE"):
-        ksp.road(unsafe, "etny-pynithy-testnet")
+        ksp.road(unsafe, "etny-pynithy-testnet-pox20")
     with pytest.raises(ksp.KeySetRefusal, match="an -unsafe trustedzone on a network type without _UNSAFE"):
-        ksp.road(BlockchainNetworks["BLOXBERG_TESTNET"], "etny-pynithy-testnet-unsafe")
+        ksp.road(BlockchainNetworks["BLOXBERG_TESTNET"], "etny-pynithy-testnet-pox20-unsafe")
 
 
 @pytest.mark.parametrize("session,refused", [("a" * 247, False), ("a" * 248, True), ("a/b", True), ("", True)])
 def test_a_session_name_that_gets_no_record_is_refused_on_the_attested_road_alone(session, refused):
     assert (ksp.session_refusal("attested", session) is not None) is refused
-    assert ksp.session_refusal("unsafe", session) is None and ksp.session_refusal(None, session) is None
+    assert ksp.session_refusal("unsafe", session) is None
 
 
 def test_the_key_of_every_harvest_output(v):
     for case in v["harvest"]["cases"] + v["unsafe"]["harvest"]["cases"]:
         expected = case["expected"]
+        assert ksp.holds_key_line(case["output"]) is (expected["key"] is not None), case["name"]
         if expected["key"] is not None:
             assert ksp.harvested_key(case["output"]) == bytes.fromhex(expected["key"]), case["name"]
         else:
@@ -130,14 +144,17 @@ class _Function:
 
     def call(self):
         answer = self.contract.answers[self.fn_name]
+        if isinstance(answer, list):
+            answer = answer.pop(0) if len(answer) > 1 else answer[0]
         if isinstance(answer, Exception):
             raise answer
         return answer(*self.args) if callable(answer) else answer
 
 
 class _Provider:
-    """web3's eth.contract over `answers` (function name: value, callable or
-    exception), each contract's address and ABI names kept."""
+    """web3's eth.contract over `answers` (function name: value, callable,
+    exception, or a list of them answered in turn, its last one from then
+    on), each contract's address and ABI names kept."""
 
     def __init__(self, answers):
         self.answers = answers
@@ -169,131 +186,111 @@ def _image_registry(module, answers):
     registry.image_registry_address = "0x" + "aa" * 20
     registry.sent = []
     registry._send = lambda function, label: registry.sent.append((function.fn_name, function.args))
-    registry._get_latest_image_version_public_key = lambda name, version: (answers.get("latest", ""), "", "")
     return registry
 
 
 def test_the_registry_s_key_set_is_read_written_once_and_the_record_read_from_the_key_store(registry_module):
-    from web3.exceptions import ContractLogicError
+    from web3.exceptions import BadFunctionCallOutput, ContractLogicError
     m = registry_module
     registry = _image_registry(m, {"imageKeySet": b""})
     assert registry.write_key_set("QmImage", b"ECKS value").startswith("The suite-2 key set of QmImage is written")
     assert registry.sent == [("setImageKeySet", ("QmImage", 2, b"ECKS value"))]
+    assert registry.holds_key_sets() is True
     registry = _image_registry(m, {"imageKeySet": b"ECKS value"})
     assert registry.write_key_set("QmImage", b"ECKS value") == "The suite-2 key set of QmImage is held already."
     with pytest.raises(Exception, match="holds another suite-2 key set"):
         registry.write_key_set("QmImage", b"ECKS other")
     assert registry.sent == []
-    registry = _image_registry(m, {"imageKeySet": ContractLogicError("reverted")})
-    assert registry.image_key_set("QmImage") is None
-    with pytest.raises(Exception, match="holds no key sets"):
-        registry.write_key_set("QmImage", b"ECKS value")
+    for refusal in (ContractLogicError("reverted"), BadFunctionCallOutput("no data")):
+        registry = _image_registry(m, {"imageKeySet": refusal})
+        assert registry.image_key_set("QmImage") is None and registry.holds_key_sets() is False
+        with pytest.raises(Exception, match="holds no key sets"):
+            registry.write_key_set("QmImage", b"ECKS value")
     registry = _image_registry(m, {"keyStore": "0x" + "bb" * 20, "identityKey": (3, b"\x01" * 32, 7)})
     assert registry.members_record("0x" + "cc" * 20, "s/keyset/2") == (3, b"\x01" * 32)
     assert [names for _, names in registry.provider.contracts] == [["identityKey", "keyStore"]] * 2
-    registry = _image_registry(m, {"latest": "QmNewest", "imageKeySet": b"ECKS"})
-    assert registry.newest_key_set("demo") == b"ECKS"
-    registry = _image_registry(m, {"imageKeySet": b"ECKS"})
-    assert registry.newest_key_set("demo") == b""
     assert [e["name"] for e in m.KEY_SET_ABI] == ["setImageKeySet", "imageKeySet", "getImageSession"]
 
 
-class _KeySetRegistry(_TwoStepRegistry):
-    """_TwoStepRegistry with key sets: write_key_set keeps the value under
-    the hash and adds ("keyset", hash) to the steps; the members' record of
-    `record` at every name."""
-
-    def __init__(self, record=(0, b""), held=b"", **kw):
-        super().__init__(**kw)
-        self.record = record
-        self.key_sets = {}
-        self.held = held
-        self.asked = []
-
-    def write_key_set(self, ipfs_hash, value):
-        if self.held and self.held != value:
-            raise Exception("the image registry holds another suite-2 key set")
-        self.key_sets[ipfs_hash] = value
-        self.steps.append(("keyset", ipfs_hash))
-        return "written"
-
-    def image_key_set(self, ipfs_hash):
-        self.steps.append("readback")
-        return self.key_sets.get(ipfs_hash, b"")
-
-    def image_session(self, ipfs_hash):
-        return "demo_SECURELOCK_V3_testnet_1"
-
-    def members_record(self, validator_registry, name):
-        self.asked.append((validator_registry, name))
-        return self.record
+def test_the_key_set_is_read_back_until_its_value_is_seen(registry_module):
+    """A replica behind answers the state before the write: an empty answer
+    twice, then the value, read KEY_SET_READ_SECONDS apart; another value
+    is refused at once; none within KEY_SET_WAIT_SECONDS is refused."""
+    m = registry_module
+    clock = SimpleNamespace(t=0.0)
+    sleep = lambda seconds: setattr(clock, "t", clock.t + seconds)
+    registry = _image_registry(m, {"imageKeySet": [b"", b"", b"ECKS value"]})
+    told = registry.wait_for_key_set("QmImage", b"ECKS value", sleep=sleep, now=lambda: clock.t)
+    assert told == "The suite-2 key set of QmImage reads back as written."
+    assert clock.t == 2 * m.KEY_SET_READ_SECONDS == 30
+    registry = _image_registry(m, {"imageKeySet": [b"ECKS other"]})
+    with pytest.raises(Exception, match="holds another suite-2 key set"):
+        registry.wait_for_key_set("QmImage", b"ECKS value", sleep=sleep, now=lambda: clock.t)
+    clock.t = 0.0
+    registry = _image_registry(m, {"imageKeySet": [b""]})
+    with pytest.raises(Exception, match="answers no suite-2 key set for QmImage within 600 s"):
+        registry.wait_for_key_set("QmImage", b"ECKS value", sleep=sleep, now=lambda: clock.t)
+    assert clock.t == m.KEY_SET_WAIT_SECONDS == 600
 
 
-def _unsafe_publish(monkeypatch, tmp_path, registry_, output, network="BLOXBERG_TESTNET_UNSAFE"):
-    publish = _publish_module(monkeypatch, tmp_path, BLOCKCHAIN_NETWORK=network,
-                              SECURELOCK_SESSION="demo_SECURELOCK_V3_testnet_unsafe_1")
-    _docker(monkeypatch, publish, SIGNED, DIGEST)
-    monkeypatch.setattr(publish, "image_registry", registry_)
-
-    def extract():
-        publish.harvest_output = output
-        return "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
-
-    monkeypatch.setattr(publish, "extract_public_key_local", extract)
-    monkeypatch.setattr(publish, "_is_valid_certificate", lambda value: True)
-    try:
-        publish._publish(KEY, Spinner(), _IPFS(), _Kubo("demo"), _Registry("demo", str(tmp_path / "build" / "registry")),
-                         (DIGEST, SIGNED))
-    except SystemExit as exit_:
-        return exit_.code
-    return None
-
-
-def test_on_the_unsafe_road_the_key_set_is_written_before_the_certificate_and_read_back(monkeypatch, tmp_path, v):
+def _unsafe_image(v):
     unsafe = v["images"]["unsafeSecurelock"]
-    registry_ = _KeySetRegistry()
-    code = _unsafe_publish(monkeypatch, tmp_path, registry_, "PUBLIC_CERT: x\n" + unsafe["harvestLine"] + "\n")
-    assert code is None
-    assert registry_.steps == ["register", ("epc", IMAGE_CID, 1), ("keyset", IMAGE_CID), "cert", "readback"]
-    assert registry_.key_sets[IMAGE_CID] == unhex(unsafe["value"]) and registry_.asked == []
+    return SimpleNamespace(line=unsafe["harvestLine"], record=(0, b""), value=unhex(unsafe["value"]))
+
+
+def _unsafe_publish(monkeypatch, tmp_path, chain, image):
+    publish = _publish_module(monkeypatch, tmp_path, BLOCKCHAIN_NETWORK="BLOXBERG_TESTNET_UNSAFE",
+                              SECURELOCK_SESSION="demo_SECURELOCK_V3_testnet_unsafe_1")
+    return _two_step_publish(monkeypatch, publish, tmp_path, chain, image)[0]
+
+
+def test_on_the_unsafe_road_the_key_set_is_written_read_back_and_held_before_the_certificate(monkeypatch, tmp_path,
+                                                                                            v):
+    chain = _Chain()
+    image = _unsafe_image(v)
+    assert _unsafe_publish(monkeypatch, tmp_path, chain, image) is None
+    assert chain.steps == ["register", ("epc", IMAGE_CID, 1), "harvest", ("keyset", IMAGE_CID), "readback",
+                           ("pin", IMAGE_CID), ("pin", COMPOSE_CID), "cert"]
+    assert chain.key_sets[IMAGE_CID] == image.value and chain.asked == []
 
 
 def test_without_the_harvest_s_key_no_key_set_and_no_certificate_is_written(monkeypatch, tmp_path, capsys, v):
-    registry_ = _KeySetRegistry()
-    code = _unsafe_publish(monkeypatch, tmp_path, registry_, "PUBLIC_CERT: x\n")
-    assert code == 1 and registry_.certified == [] and registry_.key_sets == {}
+    chain = _Chain()
+    image = SimpleNamespace(line="", record=(0, b""))
+    assert _unsafe_publish(monkeypatch, tmp_path, chain, image) == 1
+    assert chain.certs == {} and chain.key_sets == {}
     assert "the enclave printed no SUITE2_KEY:0051: line" in capsys.readouterr().out
-    registry_ = _KeySetRegistry(held=b"another value")
-    code = _unsafe_publish(monkeypatch, tmp_path, registry_, v["images"]["unsafeSecurelock"]["harvestLine"])
-    assert code == 1 and registry_.certified == []
+    chain = _Chain(held={IMAGE_CID: b"another value"})
+    assert _unsafe_publish(monkeypatch, tmp_path, chain, _unsafe_image(v)) == 1
+    assert chain.certs == {} and "setImageKeySet" not in chain.sends
 
 
-class _V1Registry(_TwoStepRegistry):
+class _NoKeySets(_Chain):
     def holds_key_sets(self):
         return False
 
 
-def test_a_registry_without_key_sets_registers_nothing_on_a_key_set_road(monkeypatch, tmp_path, capsys):
-    registry_ = _V1Registry()
-    code = _unsafe_publish(monkeypatch, tmp_path, registry_, "")
-    assert code == 1 and registry_.steps == []
+def test_a_registry_without_key_sets_registers_nothing(monkeypatch, tmp_path, capsys, v):
+    chain = _NoKeySets()
+    assert _unsafe_publish(monkeypatch, tmp_path, chain, _unsafe_image(v)) == 1
+    assert chain.steps == [] and chain.sends == []
     assert "holds no suite-2 key sets" in capsys.readouterr().out
 
 
-def test_a_self_signing_network_writes_no_certificate_under_a_name_whose_newest_entry_holds_a_key_set(
+def test_a_network_that_is_neither_cas_attested_nor_unsafe_ends_the_publish_before_anything_starts(
         monkeypatch, tmp_path, capsys):
-    registry_ = _TwoStepRegistry(newest_key_set=b"ECKS")
-    code = _unsafe_publish(monkeypatch, tmp_path, registry_, "", network="IOTEX_TESTNET")
-    assert code == 1 and registry_.certified == [] and registry_.steps == ["register", ("epc", IMAGE_CID, 1)]
-    assert "holds a suite-2 key set and this publish writes none" in capsys.readouterr().out
-    registry_ = _TwoStepRegistry()
-    assert _unsafe_publish(monkeypatch, tmp_path, registry_, "", network="IOTEX_TESTNET") is None
-    assert registry_.steps == ["register", ("epc", IMAGE_CID, 1), "cert"]
+    publish = _publish_module(monkeypatch, tmp_path, BLOCKCHAIN_NETWORK="IOTEX_TESTNET")
+    started = []
+    monkeypatch.setattr(publish, "get_docker_server_info", lambda: started.append("docker") or True)
+    with pytest.raises(SystemExit) as exit_:
+        publish._publish(KEY, Spinner(), _IPFS(), None, _Registry("demo", str(tmp_path)), (DIGEST, SIGNED))
+    assert exit_.value.code == 1 and started == []
+    assert ("IoTeX Testnet has no SessionRegistry and is not an -unsafe network: a securelock of it would sign its "
+            "own certificate, and such an image gets no key set and no certificate") in capsys.readouterr().out
 
 
 def test_a_session_name_that_gets_no_record_ends_the_publish_before_anything_starts(monkeypatch, tmp_path, capsys):
-    publish = _publish_module(monkeypatch, tmp_path, BLOCKCHAIN_NETWORK="BLOXBERG_TESTNET",
-                              SECURELOCK_SESSION="demo/SECURELOCK")
+    publish = _publish_module(monkeypatch, tmp_path, SECURELOCK_SESSION="demo/SECURELOCK")
     started = []
     monkeypatch.setattr(publish, "get_docker_server_info", lambda: started.append("docker") or True)
     with pytest.raises(SystemExit) as exit_:
@@ -304,24 +301,25 @@ def test_a_session_name_that_gets_no_record_ends_the_publish_before_anything_sta
 
 def test_on_the_attested_road_the_value_is_the_members_record_s(monkeypatch, tmp_path, capsys, v):
     image = v["images"]["securelock"]
-    publish = _publish_module(monkeypatch, tmp_path, BLOCKCHAIN_NETWORK="BLOXBERG_TESTNET",
-                              SECURELOCK_SESSION=image["session"])
-    registry_ = _KeySetRegistry(record=(1, unhex(image["record"]["key"])))
-    monkeypatch.setattr(publish, "image_registry", registry_)
+    publish = _publish_module(monkeypatch, tmp_path, SECURELOCK_SESSION=image["session"])
+    chain = _Chain(record=(1, unhex(image["record"]["key"])))
+    chain.images[IMAGE_CID] = {"session": SESSION}
+    monkeypatch.setattr(publish, "image_registry", chain)
     publish._write_key_set("attested", "INFO " + image["harvestLine"], IMAGE_CID, "BLOXBERG_TESTNET")
-    assert registry_.key_sets[IMAGE_CID] == unhex(image["value"])
-    assert registry_.asked == [(BlockchainNetworks.get_validator_registry_address("BLOXBERG_TESTNET"),
-                                image["recordName"])]
-    registry_ = _KeySetRegistry(record=(1, hashlib.sha256(b"another value").digest()))
-    monkeypatch.setattr(publish, "image_registry", registry_)
+    assert chain.key_sets[IMAGE_CID] == unhex(image["value"])
+    assert chain.steps == [("keyset", IMAGE_CID), "readback"]
+    assert chain.asked == [(BlockchainNetworks.get_validator_registry_address("BLOXBERG_TESTNET"),
+                            image["recordName"])]
+    chain = _Chain(record=(1, hashlib.sha256(b"another value").digest()))
+    monkeypatch.setattr(publish, "image_registry", chain)
     with pytest.raises(SystemExit):
         publish._write_key_set("attested", image["harvestLine"], IMAGE_CID, "BLOXBERG_TESTNET")
-    assert registry_.key_sets == {} and "is not the one the members recorded" in capsys.readouterr().out
-    registry_ = _KeySetRegistry(record=(1, unhex(image["record"]["key"])))
-    registry_.key_sets[IMAGE_CID] = unhex(image["value"])
-    monkeypatch.setattr(publish, "image_registry", registry_)
+    assert chain.key_sets == {} and "is not the one the members recorded" in capsys.readouterr().out
+    chain = _Chain(record=(1, unhex(image["record"]["key"])), held={IMAGE_CID: unhex(image["value"])})
+    chain.images[IMAGE_CID] = {"session": SESSION}
+    monkeypatch.setattr(publish, "image_registry", chain)
     publish._check_key_set("attested", IMAGE_CID, "BLOXBERG_TESTNET")
-    registry_.record = (0, b"")
+    chain.record = (0, b"")
     with pytest.raises(SystemExit):
         publish._check_key_set("attested", IMAGE_CID, "BLOXBERG_TESTNET")
     assert "fails K7a: the image takes no order" in capsys.readouterr().out

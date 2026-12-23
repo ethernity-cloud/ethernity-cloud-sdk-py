@@ -49,7 +49,7 @@ def test_a_stalled_poll_is_given_up_and_asked_again(monkeypatch):
     clock = _Clock()
     assert pks.main("canary", "v3", "LITVM_LITEFORGE", "3", ipfs_hash="QmHash",
                     docker_composer_hash="QmCompose", chain_registered=False,
-                    sleep=clock.sleep, now=clock.now) == CERT
+                    sleep=clock.sleep, now=clock.now) == {"publicKey": CERT}
     assert len(calls) == 3
     assert all(c["timeout"] == pks.REQUEST_TIMEOUT_SECONDS for c in calls)
     assert clock.t - 1000.0 == 2 * pks.POLL_SECONDS

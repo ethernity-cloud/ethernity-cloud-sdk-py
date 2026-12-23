@@ -134,7 +134,6 @@ def main():
     DAPP_TYPE = config.read("DAPP_TYPE")
     VERSION = config.read("VERSION")
     WALLET_ADDRESS = config.read("WALLET_ADDRESS")
-    IPFS_HASH = config.read("IPFS_HASH")
 
     # The EXECUTION block is exported to src/.env after the publish; a block
     # outside the schema ends the run here, before anything reaches the chain.
@@ -263,50 +262,9 @@ def main():
         )
         exit(1)
 
-    if IPFS_HASH != "":
-        #print(f"# Checking if IPFS hash '{IPFS_HASH}' exists...")
-        try:
-
-            IMAGE_DETAILS = image_registry.get_image_details(IPFS_HASH)
-            REGISTRY_ENCLAVE_HASH  = IMAGE_DETAILS.ipfs_hash
-            REGISTRY_PUBLIC_KEY = IMAGE_DETAILS.public_key
-            REGISTRY_DOCKER_COMPOSE_HASH = IMAGE_DETAILS.docker_compose_hash
-
-            #print(REGISTRY_ENCLAVE_HASH, REGISTRY_PUBLIC_KEY, REGISTRY_DOCKER_COMPOSE_HASH)
-            # An image is published once its certificate is on chain. A
-            # two-step registry records it before the certificate exists, so
-            # a record without one is a publish that stopped part-way, which
-            # running ecld-publish again completes.
-            if REGISTRY_ENCLAVE_HASH != "" and REGISTRY_PUBLIC_KEY:
-                #print(f"IPFS hash '{IPFS_HASH}' exists.")
-                #print(f"Registry Enclave Hash: {REGISTRY_ENCLAVE_HASH}")
-                #print(f"Registry Public Key: {REGISTRY_PUBLIC_KEY}")
-                #print(f"Registry Docker Composer Hash: {REGISTRY_DOCKER_COMPOSE_HASH}")
-                #print()
-                print(f"\t\033[91m\u2718\033[0m  The enclave is already published\n\n\t   If you have made modifications to the backend, you should run ecld-build\n")
-                options = ["Y", "yes", "no", "n"]
-
-                build = prompt_options(
-                    f"\t\tDo you want to run `ecld-build` right now? [Y/n]:",
-                    options,
-                    "y",
-                )
-
-
-                if (build.lower() == "y" or build == "yes"):
-                    print()
-                    try:
-                        subprocess.run(["ecld-build"], check=True)
-                    except subprocess.CalledProcessError:
-                        print("Error building the enclave image.")
-                        exit(1)
-                else:
-                    print("\u276f\u276f Exiting...")
-                    exit(1)
-                
-        except Exception as e:
-            print(f"Error checking image: {e}")
-            exit(1)
+    # A build published before goes through the publish again: each step
+    # that stands on chain is passed over (pynithy/publish.py), and a
+    # certified image goes on to its reward address and its link.
 
     if DAPP_TYPE == "Nodenithy":
         print("Adding prerequisites for Nodenithy...")

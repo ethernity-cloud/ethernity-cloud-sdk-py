@@ -3,12 +3,17 @@ served by a registry of the project's own, and refuses an image other than
 the one ecld-build recorded; when it ends the registry is removed and the
 Kubo released, which keeps it while it serves a registered image whose
 certificate is not on chain, and a SIGTERM or SIGHUP ends it as Ctrl+C does
-(`exit_on_interrupt`). No docker, no chain and no SGX: the docker steps and
-the containers are replaced. publish.py builds an ImageRegistry
-from the .config.json of the CWD at import, so the module is imported from
-a directory holding one."""
+(`exit_on_interrupt`). No docker, no chain and no SGX: the docker steps, the
+containers and the chain are replaced (_Chain: the image registry, the key
+store, the SessionRegistry and the network's IPFS node of one network).
+publish.py builds an ImageRegistry from the .config.json of the CWD at
+import, so the module is imported from a directory holding one."""
+import hashlib
 import importlib
 import json
+import re
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -26,17 +31,22 @@ KEY = "0x" + "11" * 32
 PEER = "12D3KooWB8qpxeHqcdb6xTNu3FXjrWE4zTFPverw8XMpms2Qm4pJ"
 IMAGE_CID = "QmImage" + "a" * 39
 COMPOSE_CID = "QmCompose" + "b" * 37
+SESSION = "demo_SECURELOCK_V3_testnet_1"
+TRUSTEDZONE_SESSION = "etny-pynithy-testnet-pox20-trustedzone-v3-0.0.0"
+CAS = "cas.example:19787"
+CERTIFICATE = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
+RUN_SRC = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py" / "commands" / "pynithy" / "run"
 
 
 def _publish_module(monkeypatch, tmp_path, **changes):
     """The publish module with its config over a .config.json in tmp_path,
-    the CWD: a build for IOTEX_TESTNET, a self-signing network with a LAS,
-    its securelock and its trustedzone recorded as DIGEST and SIGNED, made
-    for the network it names (BUILD_NETWORK, BUILD_TEMPLATE). A key set to
-    None is left out."""
+    the CWD: a build for BLOXBERG_TESTNET, a CAS-attested network, its
+    securelock and its trustedzone recorded as DIGEST and SIGNED, made for
+    the network it names (BUILD_NETWORK, BUILD_TEMPLATE). A key set to None
+    is left out."""
     stored = {
-        "PROJECT_NAME": "demo", "BLOCKCHAIN_NETWORK": "IOTEX_TESTNET", "DAPP_TYPE": "Pynithy", "VERSION": 1,
-        "SECURELOCK_SESSION": "demo_SECURELOCK_V3_testnet_1", "MEMORY_TO_ALLOCATE": "1G",
+        "PROJECT_NAME": "demo", "BLOCKCHAIN_NETWORK": "BLOXBERG_TESTNET", "DAPP_TYPE": "Pynithy", "VERSION": 1,
+        "SECURELOCK_SESSION": SESSION, "MEMORY_TO_ALLOCATE": "1G",
         "SECURELOCK_IMAGE_DIGEST": DIGEST, "MRENCLAVE_SECURELOCK_SIGNED": SIGNED, "MRENCLAVE_SECURELOCK": SIGNED,
         "TRUSTEDZONE_IMAGE_DIGEST": DIGEST, "MRENCLAVE_TRUSTEDZONE_SIGNED": SIGNED, "BUILD_TEMPLATE": "Pynithy",
     }
@@ -50,11 +60,21 @@ def _publish_module(monkeypatch, tmp_path, **changes):
     monkeypatch.delenv("ECLD_IPFS_ENDPOINT", raising=False)
     monkeypatch.delenv("ECLD_IPFS_TOKEN", raising=False)
     monkeypatch.delenv("ECLD_EPC_MIB", raising=False)
+    monkeypatch.delenv("ECLD_REMOTE_CERT_EXTRACTION", raising=False)
     publish = importlib.import_module("ethernity_cloud_sdk_py.commands.pynithy.publish")
     cfg = Config(tmp_path / ".config.json")
     cfg.load()
     monkeypatch.setattr(publish, "config", cfg)
     return publish
+
+
+def _compose_stand_ins(monkeypatch, publish):
+    """The reads of the chain the composes' step makes on a CAS-attested
+    network: the trustedzone's session TRUSTEDZONE_SESSION, and the CAS the
+    two composes name, CAS."""
+    monkeypatch.setattr(publish, "trustedzone_session_of", lambda name: TRUSTEDZONE_SESSION)
+    monkeypatch.setattr(publish.cas_resolver, "cas_address_for", lambda rpc, registry: CAS)
+    monkeypatch.setattr(publish.cas_resolver, "published_cas_address", lambda rpc, registry: CAS)
 
 
 class _Registry:
@@ -154,26 +174,45 @@ class _NoChain:
         raise Exception("no chain in this test")
 
 
-class _TwoStepRegistry:
-    """A registry that records an image before its certificate. The
-    registration raises `register_outcome` and the certificate's write
-    `cert_outcome` when they are exceptions."""
+class _Stopped(BaseException):
+    """The publish's process ending right after a send (_Chain stop_after):
+    no `except Exception` of the publish takes it."""
 
-    def __init__(self, register_outcome=None, cert_outcome=None, epc_outcome=None, newest_key_set=b""):
-        self.register_outcome = register_outcome
-        self.cert_outcome = cert_outcome
-        self.epc_outcome = epc_outcome
-        self.newest = newest_key_set
-        self.registered = []
-        self.certified = []
-        # The steps in order: "register", ("epc", hash, units), "cert".
-        self.steps = []
 
-    def newest_key_set(self, image_name):
-        return self.newest
+class _Chain:
+    """The image registry, the key store, the SessionRegistry and the
+    network's IPFS node of one network as a publish meets them. Each send is
+    recorded in `sends` by the contract function's name and applied to the
+    state; a send the state holds already is not made, as the contracts
+    refuse it (registered, held, certified, the same body) or the publish
+    reads it first (the reward address). `steps` lists the steps in order.
+    The run ends right after the send named `stop_after` (_Stopped); a step
+    named in `refusals` raises its exception. The key store answers
+    `record` at every name, the network's node holds `pinned`."""
 
     image_registry_address = "0x" + "aa" * 20
 
+    def __init__(self, record=(0, b""), pinned=(IMAGE_CID, COMPOSE_CID), stop_after=None, refusals=None,
+                 held=None):
+        self.record = record
+        self.pinned_cids = set(pinned)
+        self.stop_after = stop_after
+        self.refusals = refusals or {}
+        self.sends, self.steps, self.asked = [], [], []
+        self.images, self.epc, self.key_sets, self.certs, self.rewards = {}, {}, dict(held or {}), {}, {}
+        self.sessions, self.links = {}, {}
+
+    def _refuse(self, step):
+        if step in self.refusals:
+            raise self.refusals[step]
+
+    def _sent(self, name):
+        self.sends.append(name)
+        if name == self.stop_after:
+            self.stop_after = None
+            raise _Stopped(name)
+
+    # the image registry
     def set_private_key(self, private_key):
         pass
 
@@ -184,22 +223,92 @@ class _TwoStepRegistry:
         return True
 
     def register_image(self, ipfs_hash, docker_compose_hash, ipfs_peer):
-        if self.register_outcome is not None:
-            raise self.register_outcome
-        self.registered.append((ipfs_hash, docker_compose_hash, ipfs_peer))
         self.steps.append("register")
+        self._refuse("register")
+        if ipfs_hash in self.images:
+            return False
+        self.images[ipfs_hash] = {"compose": docker_compose_hash, "peer": ipfs_peer, "session": SESSION}
+        self._sent("registerImage")
+        return True
 
     def record_epc_need(self, ipfs_hash, units):
         self.steps.append(("epc", ipfs_hash, units))
-        if self.epc_outcome is not None:
-            raise self.epc_outcome
+        self._refuse("epc")
+        if units > 1 and ipfs_hash not in self.epc:
+            self.epc[ipfs_hash] = units
+            self._sent("setImageEpcUnits")
         return ""
 
+    def members_record(self, validator_registry, name):
+        self.asked.append((validator_registry, name))
+        return self.record
+
+    def write_key_set(self, ipfs_hash, value):
+        self.steps.append(("keyset", ipfs_hash))
+        held = self.key_sets.get(ipfs_hash)
+        if held == value:
+            return "held"
+        if held:
+            raise Exception("the image registry holds another suite-2 key set")
+        self.key_sets[ipfs_hash] = value
+        self._sent("setImageKeySet")
+        return "written"
+
+    def wait_for_key_set(self, ipfs_hash, value):
+        self.steps.append("readback")
+        assert self.key_sets.get(ipfs_hash) == value
+        return "read back"
+
+    def image_key_set(self, ipfs_hash):
+        return self.key_sets.get(ipfs_hash, b"")
+
+    def image_session(self, ipfs_hash):
+        return self.images[ipfs_hash]["session"]
+
+    def get_image_details(self, ipfs_hash):
+        if ipfs_hash not in self.images:
+            return None
+        return SimpleNamespace(owner="0x" + "77" * 20, public_key=self.certs.get(ipfs_hash, ""))
+
     def set_image_cert(self, ipfs_hash, certificate):
-        if self.cert_outcome is not None:
-            raise self.cert_outcome
-        self.certified.append((ipfs_hash, certificate))
         self.steps.append("cert")
+        self._refuse("cert")
+        if ipfs_hash in self.certs:
+            return False
+        self.certs[ipfs_hash] = certificate
+        self._sent("setImageCert")
+        return True
+
+    def set_reward_address(self, ipfs_hash, reward_address):
+        self.steps.append("reward")
+        if self.rewards.get(ipfs_hash) != reward_address:
+            self.rewards[ipfs_hash] = reward_address
+            self._sent("changeImageRewardAddress")
+
+    # the SessionRegistry
+    def register_session(self, network, registry_address, rules_form, key, body, ipfs_api_url, image_cid="",
+                         ipfs_headers=None):
+        self.steps.append("session")
+        name = re.search(r"^name: (\S+)", body.decode("utf-8"), re.M).group(1)
+        digest = hashlib.sha256(body).digest()
+        if self.sessions.get(name) == digest:
+            return name, digest.hex(), "bafkrei" + "c" * 52, False
+        self.sessions[name] = digest
+        self._sent("register")
+        return name, digest.hex(), "bafkrei" + "c" * 52, True
+
+    def body_in_use(self, network, registry_address, name, body):
+        return name in self.sessions and self.sessions[name] != hashlib.sha256(body).digest()
+
+    def link_image(self, network, registry_address, key, name, image_cid):
+        self.steps.append("link")
+        self.links[name] = image_cid
+        self._sent("linkImage")
+
+    # the network's IPFS node
+    def wait_until_pinned(self, client, cid):
+        self.steps.append(("pin", cid))
+        return cid in self.pinned_cids
 
 
 class _IPFS:
@@ -213,8 +322,45 @@ class _IPFS:
         return COMPOSE_CID if path == "docker-compose-final.yml" else IMAGE_CID
 
 
+# The network's IPFS node the pins are waited for on.
+NETWORK_IPFS = SimpleNamespace(api_url="https://ipfs.example")
+
+
+def _docker(monkeypatch, publish, measured, served, chain=None, harvest=""):
+    """The docker steps of _publish replaced, with the image whose digest was
+    asked for recorded; the composes written over _compose_stand_ins; the
+    chain `chain` (a _Chain), else _NoChain, whose first read ends the run;
+    the local harvest printing CERTIFICATE and `harvest`. Answers the images
+    asked for."""
+    inspected = []
+    monkeypatch.setattr(publish, "get_docker_server_info", lambda: True)
+    _compose_stand_ins(monkeypatch, publish)
+    monkeypatch.setattr(publish, "pull_build_images", lambda: True)
+    monkeypatch.setattr(publish, "extract_scone_hash", lambda service: measured)
+    monkeypatch.setattr(publish, "extract_signed_mrenclave", lambda service: SIGNED)
+    monkeypatch.setattr(publish, "served_securelock_digest", lambda image: inspected.append(image) or served)
+    monkeypatch.setattr(publish, "image_registry", chain or _NoChain())
+    sessions = chain or _Chain()
+    monkeypatch.setattr(publish.session_registry, "admitted_measurements",
+                        lambda network, address, form, name, service: [SIGNED])
+    monkeypatch.setattr(publish.session_registry, "body_in_use", sessions.body_in_use)
+    monkeypatch.setattr(publish.session_registry, "register", sessions.register_session)
+    monkeypatch.setattr(publish.session_registry, "wait_visible", lambda *arguments: None)
+    monkeypatch.setattr(publish.session_registry, "link_image", sessions.link_image)
+    monkeypatch.setattr(publish, "wait_until_pinned", sessions.wait_until_pinned)
+
+    def extract():
+        sessions.steps.append("harvest")
+        publish.harvest_output = f"PUBLIC_CERT: {CERTIFICATE}\n{harvest}\n"
+        return CERTIFICATE
+
+    monkeypatch.setattr(publish, "extract_public_key_local", extract)
+    return inspected
+
+
 def test_the_local_compose_names_the_builds_registry_and_the_shipped_one_localhost(monkeypatch, tmp_path):
     publish = _publish_module(monkeypatch, tmp_path)
+    _compose_stand_ins(monkeypatch, publish)
     dest = tmp_path / "build" / "securelock" / "run"
     assert publish.update_docker_compose_files(dest, HOST) is True
     local = yaml.safe_load((dest / "docker-compose.yml").read_text(encoding="utf-8"))
@@ -230,24 +376,10 @@ def test_the_local_compose_names_the_builds_registry_and_the_shipped_one_localho
     assert "localhost:5000" not in (dest / "docker-compose.yml").read_text(encoding="utf-8")
 
 
-def _docker(monkeypatch, publish, measured, served):
-    """The docker steps of _publish up to the gate, with the image whose
-    digest was asked for recorded."""
-    inspected = []
-    monkeypatch.setattr(publish, "get_docker_server_info", lambda: True)
-    monkeypatch.setattr(publish, "update_docker_compose_files", lambda dest, host: True)
-    monkeypatch.setattr(publish, "pull_build_images", lambda: True)
-    monkeypatch.setattr(publish, "extract_scone_hash", lambda service: measured)
-    monkeypatch.setattr(publish, "extract_signed_mrenclave", lambda service: SIGNED)
-    monkeypatch.setattr(publish, "served_securelock_digest", lambda image: inspected.append(image) or served)
-    monkeypatch.setattr(publish, "image_registry", _NoChain())
-    return inspected
-
-
 def _run_publish(publish, tmp_path):
     registry = _Registry("demo", str(tmp_path / "build" / "registry"))
     with pytest.raises(SystemExit) as exit_:
-        publish._publish(KEY, Spinner(), None, None, registry, (DIGEST, SIGNED))
+        publish._publish(KEY, Spinner(), _IPFS(), None, registry, (DIGEST, SIGNED))
     return exit_.value.code, registry
 
 
@@ -297,64 +429,81 @@ def test_a_measurement_that_fails_ends_the_publish(monkeypatch, tmp_path, capsys
     assert "Error:" not in capsys.readouterr().out
 
 
-def _two_step_publish(monkeypatch, publish, tmp_path, registry_):
-    """_publish on `registry_` past the gate, with the image uploaded by
-    _IPFS and the certificate extracted locally and taken as valid. Returns
-    the exit code (None when the publish completes) and the Kubo."""
-    _docker(monkeypatch, publish, SIGNED, DIGEST)
-    monkeypatch.setattr(publish, "image_registry", registry_)
-    monkeypatch.setattr(publish, "extract_public_key_local",
-                        lambda: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----")
+@pytest.fixture(scope="module")
+def securelock_image():
+    """The securelock image of spec/key-set.json's vectors: its harvest line
+    and the members' record of its value."""
+    from tests.litvm_checkout import suite2_spec
+    image = suite2_spec("key-set.json")["vectors"]["images"]["securelock"]
+    record_key = bytes.fromhex(image["record"]["key"].removeprefix("0x"))
+    return SimpleNamespace(line=image["harvestLine"], record=(image["record"]["version"], record_key),
+                           value=bytes.fromhex(image["value"].removeprefix("0x")))
+
+
+def _two_step_publish(monkeypatch, publish, tmp_path, chain, image, kubo=None):
+    """_publish on `chain` past the gate, with the image uploaded by _IPFS,
+    the certificate extracted locally with `image`'s harvest line, the pins
+    waited for on NETWORK_IPFS. Returns the exit code (None when the publish
+    completes, "stopped" where the chain stopped it) and the Kubo."""
+    chain.record = image.record
+    _docker(monkeypatch, publish, SIGNED, DIGEST, chain=chain, harvest=image.line)
     monkeypatch.setattr(publish, "_is_valid_certificate", lambda value: True)
-    kubo = _Kubo("demo")
+    kubo = kubo or _Kubo("demo")
     local_registry = _Registry("demo", str(tmp_path / "build" / "registry"))
     try:
-        publish._publish(KEY, Spinner(), _IPFS(), kubo, local_registry, (DIGEST, SIGNED))
+        publish._publish(KEY, Spinner(), _IPFS(), kubo, local_registry, (DIGEST, SIGNED), NETWORK_IPFS)
     except SystemExit as exit_:
         return exit_.code, kubo
+    except _Stopped:
+        return "stopped", kubo
     return None, kubo
 
 
-def test_the_kubo_serves_the_registered_image_until_its_certificate_is_on_chain(monkeypatch, tmp_path):
+def test_the_kubo_serves_the_registered_image_until_its_certificate_is_on_chain(monkeypatch, tmp_path,
+                                                                               securelock_image):
     publish = _publish_module(monkeypatch, tmp_path)
-    registry_ = _TwoStepRegistry()
-    code, kubo = _two_step_publish(monkeypatch, publish, tmp_path, registry_)
+    chain = _Chain()
+    code, kubo = _two_step_publish(monkeypatch, publish, tmp_path, chain, securelock_image)
     assert code is None
-    assert registry_.registered == [(IMAGE_CID, COMPOSE_CID, f"/p2p/{PEER}")]
-    assert [cid for cid, _ in registry_.certified] == [IMAGE_CID]
+    assert chain.images[IMAGE_CID]["peer"] == f"/p2p/{PEER}" and chain.images[IMAGE_CID]["compose"] == COMPOSE_CID
+    assert list(chain.certs) == [IMAGE_CID]
     assert kubo.provided == [IMAGE_CID, COMPOSE_CID]
     assert kubo.serving is False
 
 
-def test_a_publish_that_ends_before_the_certificate_leaves_the_kubo_serving(monkeypatch, tmp_path, capsys):
+def test_a_publish_that_ends_before_the_certificate_leaves_the_kubo_serving(monkeypatch, tmp_path, capsys,
+                                                                           securelock_image):
     publish = _publish_module(monkeypatch, tmp_path)
-    registry_ = _TwoStepRegistry(cert_outcome=Exception("the chain refused the certificate"))
-    code, kubo = _two_step_publish(monkeypatch, publish, tmp_path, registry_)
+    chain = _Chain(refusals={"cert": Exception("the chain refused the certificate")})
+    code, kubo = _two_step_publish(monkeypatch, publish, tmp_path, chain, securelock_image)
     assert code == 1
-    assert len(registry_.registered) == 1 and registry_.certified == []
+    assert len(chain.images) == 1 and chain.certs == {}
     assert "the chain refused the certificate" in capsys.readouterr().out
     assert kubo.serving is True
 
 
-def test_the_epc_need_is_recorded_after_the_registration_and_before_the_certificate(monkeypatch, tmp_path):
+def test_the_epc_need_is_recorded_after_the_registration_and_before_the_certificate(monkeypatch, tmp_path,
+                                                                                   securelock_image):
     publish = _publish_module(monkeypatch, tmp_path)
     monkeypatch.setenv("ECLD_EPC_MIB", "200")
-    registry_ = _TwoStepRegistry()
-    code, _ = _two_step_publish(monkeypatch, publish, tmp_path, registry_)
+    chain = _Chain()
+    code, _ = _two_step_publish(monkeypatch, publish, tmp_path, chain, securelock_image)
     assert code is None
-    assert registry_.steps == ["register", ("epc", IMAGE_CID, 4), "cert"]
+    assert chain.steps.index(("epc", IMAGE_CID, 4)) == chain.steps.index("register") + 1
+    assert chain.steps.index(("epc", IMAGE_CID, 4)) < chain.steps.index("cert")
     monkeypatch.delenv("ECLD_EPC_MIB")
-    registry_ = _TwoStepRegistry()
-    _two_step_publish(monkeypatch, publish, tmp_path, registry_)
-    assert registry_.steps == ["register", ("epc", IMAGE_CID, 1), "cert"]
+    chain = _Chain()
+    _two_step_publish(monkeypatch, publish, tmp_path, chain, securelock_image)
+    assert ("epc", IMAGE_CID, 1) in chain.steps and "setImageEpcUnits" not in chain.sends
 
 
-def test_a_recorded_epc_need_that_differs_ends_the_publish_before_the_certificate(monkeypatch, tmp_path, capsys):
+def test_a_recorded_epc_need_that_differs_ends_the_publish_before_the_certificate(monkeypatch, tmp_path, capsys,
+                                                                                 securelock_image):
     publish = _publish_module(monkeypatch, tmp_path)
-    registry_ = _TwoStepRegistry(epc_outcome=Exception("the image registry records an EPC need of 3 units"))
-    code, kubo = _two_step_publish(monkeypatch, publish, tmp_path, registry_)
+    chain = _Chain(refusals={"epc": Exception("the image registry records an EPC need of 3 units")})
+    code, kubo = _two_step_publish(monkeypatch, publish, tmp_path, chain, securelock_image)
     assert code == 1
-    assert registry_.steps == ["register", ("epc", IMAGE_CID, 1)] and registry_.certified == []
+    assert chain.steps == ["register", ("epc", IMAGE_CID, 1)] and chain.certs == {}
     assert "the image registry records an EPC need of 3 units" in capsys.readouterr().out
     assert kubo.serving is True
 
@@ -373,12 +522,12 @@ def test_an_epc_setting_out_of_its_bound_ends_the_publish_before_anything_starts
     assert containers == {} and published == []
 
 
-def test_a_registration_that_fails_leaves_the_kubo_serving_nothing(monkeypatch, tmp_path, capsys):
+def test_a_registration_that_fails_leaves_the_kubo_serving_nothing(monkeypatch, tmp_path, capsys, securelock_image):
     publish = _publish_module(monkeypatch, tmp_path)
-    registry_ = _TwoStepRegistry(register_outcome=Exception("demo is owned by another wallet"))
-    code, kubo = _two_step_publish(monkeypatch, publish, tmp_path, registry_)
+    chain = _Chain(refusals={"register": Exception("demo is owned by another wallet")})
+    code, kubo = _two_step_publish(monkeypatch, publish, tmp_path, chain, securelock_image)
     assert code == 1
-    assert registry_.registered == [] and registry_.certified == []
+    assert chain.images == {} and chain.certs == {} and chain.sends == []
     assert "demo is owned by another wallet" in capsys.readouterr().out
     assert kubo.serving is False
 

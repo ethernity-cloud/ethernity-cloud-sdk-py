@@ -89,7 +89,7 @@ def test_multiaddr_parsing_and_rest_pairing():
     assert cas_resolver.parse_multiaddr("garbage") is None
     assert cas_resolver.rest_port_for(19765) == 9081
     assert cas_resolver.rest_port_for(19767) == 9083
-    assert cas_resolver.rest_port_for(18765) == 9081
+    assert cas_resolver.rest_port_for(18765) == 8081
 
 
 def test_cas_address_override_wins(monkeypatch):

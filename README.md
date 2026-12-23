@@ -137,12 +137,26 @@ release's.
   and writes the key set at the record's version (`setImageKeySet`) only
   where its SHA-256 is the record's; on an `-unsafe` network it writes it at
   keyVersion 1. The key set is written after the image's registration and
-  before its certificate, and read back after the certificate with the
-  readers' checks. Without the harvest's key, with a key that is not the
-  members', with another key set held for the image and on a registry
-  without key sets the publish stops and writes no certificate. On the other
-  networks the line is passed over, and no certificate is written under a
-  name whose newest certified image holds a key set.
+  before its certificate, read back every 15 s for up to 600 s until the
+  registry answers its value, and held to the readers' checks; then the
+  publish waits until the network's IPFS node holds the image's tree and its
+  compose pinned (`pin/ls`, every 30 s for up to 3,600 s, with a line naming
+  the node and the CID): the bootnode `ipfs.ethernity.cloud` where the
+  publish runs its own IPFS node, else your own API. Only then is the
+  certificate written, the PEM block alone. Without the harvest's key, with
+  a key that is not the members', with another key set held for the image,
+  on a registry without key sets and where a pin is not there within the
+  wait, the publish stops and writes no certificate; run again, it goes on
+  where it stood. A network that is neither CAS-attested nor `-unsafe` is
+  refused before anything starts: a self-signing image of it would get no
+  key set and no certificate. An image certified by an earlier publish is
+  not harvested again: the publish goes on to its reward address
+  (`REWARD_ADDRESS`, set at every run) and its link.
+  The local harvest reads the securelock's output as it comes and ends the
+  run, removing its container, once it holds the certificate and the
+  `SUITE2_KEY:0051:` line, or 900 s after it began. The certificate
+  extraction service's answer is read by its two members: `publicKey`, the
+  certificate, and `suite2Key`, the harvest's line.
 
   What the publish measures: `ecld-build` records the securelock it pushed in
   `.config.json` (`SECURELOCK_IMAGE_DIGEST`, the digest of the pushed
@@ -187,8 +201,8 @@ release's.
   How the image reaches the network: unless `.config.json` names an IPFS API
   of your own (`IPFS_ENDPOINT`, or `ECLD_IPFS_ENDPOINT` in the environment),
   the publish runs its own IPFS node in docker (`ipfs/kubo`), adds the image
-  and its compose there and peers it with the network's bootnode, which pins
-  every registered image. An endpoint naming `ipfs.ethernity.cloud` counts as
+  and its compose there and peers it with the network's bootnode, and writes
+  the certificate only once the bootnode holds both pinned. An endpoint naming `ipfs.ethernity.cloud` counts as
   no endpoint (configs written by earlier versions of `ecld-init`): the
   publish runs its own node. For an API of your own that requires one,
   `IPFS_TOKEN` (or `ECLD_IPFS_TOKEN`) is sent verbatim as the `Authorization`

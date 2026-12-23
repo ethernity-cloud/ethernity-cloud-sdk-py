@@ -12,14 +12,13 @@ The road of a network:
   SHA-256 is the record's key.
 - unsafe: its -unsafe entry. The value is built at keyVersion 1 and no
   record is read.
-- none: every other network (a testnet that signs its own certificate
-  under a name without the suffix). The publish
-  passes over the harvest's line and writes no key set, and it writes no
-  certificate under a name whose newest certified entry holds one.
-On the first two roads the network type and the trustedzone's name agree
-(spec key-set.json readers.unsafe), the harvest gives the key, the key set
-is written before the certificate and read back after it with the
-readers' checks.
+Every other network (one that signs its own certificate and is not an
+-unsafe entry) is refused: a self-signing image of an entry that is not
+-unsafe gets no key set and no certificate (spec key-set.json
+registrant.rule). On both roads the network type and the trustedzone's
+name agree (spec key-set.json readers.unsafe), the harvest gives the key,
+the key set is written, read back until its value is seen and held to the
+readers' checks, and then the certificate is written.
 
 The form, the checks and the harvest's reading are suite2_key_set.py of the
 securelock's sources, which imports no KEM and runs here outside the
@@ -55,11 +54,14 @@ class KeySetRefusal(Exception):
 
 
 def road(blockchain_config, trustedzone_name):
-    """ROAD_ATTESTED, ROAD_UNSAFE or None for `blockchain_config`'s network
-    and the trustedzone image `trustedzone_name` it bundles. Raises
-    KeySetRefusal where the network type and the name disagree."""
+    """ROAD_ATTESTED or ROAD_UNSAFE for `blockchain_config`'s network and the
+    trustedzone image `trustedzone_name` it bundles. Raises KeySetRefusal
+    for a network that is neither CAS-attested nor -unsafe, and where the
+    network type and the name disagree."""
     if not (blockchain_config.is_unsafe or blockchain_config.cas_provisioned):
-        return None
+        raise KeySetRefusal(
+            f"{blockchain_config.display_name} has no SessionRegistry and is not an -unsafe network: a securelock "
+            f"of it would sign its own certificate, and such an image gets no key set and no certificate")
     try:
         return KEY_SET.road_of(blockchain_config.runner_network[1], trustedzone_name)
     except ValueError as refusal:
@@ -69,11 +71,17 @@ def road(blockchain_config, trustedzone_name):
 def session_refusal(road_, session):
     """On the attested road, why no image of the session `session` is
     registered (its name gets no key-set record, K6); None where it gets
-    one, and on the other roads."""
+    one, and on the -unsafe road."""
     if road_ != ROAD_ATTESTED or KEY_SET.session_refusal(session) is None:
         return None
     return (f"the session name {session!r} gets no key-set record (1 to 247 bytes and no /, "
             f"{KEY_SET.record_name(session)!r} at most 256 bytes): an image of it takes no order")
+
+
+def holds_key_line(output):
+    """Whether the harvest's output holds the SUITE2_KEY:0051: line of one
+    key (KEY_SET.read_harvest gives a key)."""
+    return KEY_SET.read_harvest(output or "")[0] is not None
 
 
 def harvested_key(output):

@@ -170,7 +170,7 @@ def _ecld_init(tmp_path, network):
 def test_ecld_init_ends_at_a_mainnets_word_with_the_1x_package(tmp_path):
     run = _ecld_init(tmp_path, "BLOXBERG_MAINNET")
     assert run.returncode == 2
-    assert f"ERROR: 'BLOXBERG_MAINNET' is not a network of this release" in run.stdout
+    assert "ERROR: 'BLOXBERG_MAINNET' is not a network of this release" in run.stdout
     assert ONE_X_PACKAGE in run.stdout
     assert "BLOCKCHAIN_NETWORK" not in json.loads((tmp_path / ".config.json").read_text())
 

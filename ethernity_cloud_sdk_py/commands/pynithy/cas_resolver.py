@@ -17,10 +17,11 @@ active validator in registry order, unprobed: the node and the extraction
 service resolve a CAS again before they run the compose, and a rerun of the
 same publish renders the same compose while the validator set is unchanged.
 
-Multiaddrs advertise the ENCLAVE port; the REST port follows the pairing
-convention `rest = 9081 + (enclave - 19765)` (co-hosted validators stack as
-19765/9081, 19766/9082, ...). Enclave ports outside [19765, 19965) fall back
-to REST 9081.
+Multiaddrs advertise the ENCLAVE port; the REST port follows the members'
+rule for every enclave port (ethernity-cas cas_config.rs `rest_port_for`):
+`rest = 8081 + (enclave - 18765)`, the container pair 18765/8081 shifted
+alike (19785/9101, 19787/9103, ...), and none where that is below 1 or above
+65535; an endpoint without one is passed over.
 
 `ECLD_CAS_ADDR=host:port` overrides resolution, for a CAS that is not
 published on chain (a local instance under test).
@@ -48,8 +49,10 @@ STORE_ABI = [
      "inputs": [{"type": "address"}], "outputs": [{"type": "string[]"}]},
 ]
 
-ENCLAVE_PORT_BASE = 19765
-REST_PORT_BASE = 9081
+# A member's container pair of ports: its enclave port and the REST port
+# paired with it.
+ENCLAVE_PORT = 18765
+REST_PORT = 8081
 
 
 def parse_multiaddr(ma):
@@ -66,9 +69,10 @@ def parse_multiaddr(ma):
 
 
 def rest_port_for(enclave_port):
-    if ENCLAVE_PORT_BASE <= enclave_port < ENCLAVE_PORT_BASE + 200:
-        return REST_PORT_BASE + (enclave_port - ENCLAVE_PORT_BASE)
-    return REST_PORT_BASE
+    """The REST port paired with a published enclave port, or None where the
+    offset leaves the port range."""
+    rest = REST_PORT + (enclave_port - ENCLAVE_PORT)
+    return rest if 1 <= rest <= 65535 else None
 
 
 def identity_answers(host, rest_port, timeout):
@@ -112,7 +116,8 @@ def resolve_cas(provider_url, registry_address, probe_timeout=10, start_at=None)
     offset = random.randrange(total) if start_at is None else start_at % total
     for step in range(total):
         for host, port in _endpoints_of(reg, store, (offset + step) % total):
-            if identity_answers(host, rest_port_for(port), probe_timeout):
+            rest_port = rest_port_for(port)
+            if rest_port is not None and identity_answers(host, rest_port, probe_timeout):
                 return f"{host}:{port}"
     return None
 
