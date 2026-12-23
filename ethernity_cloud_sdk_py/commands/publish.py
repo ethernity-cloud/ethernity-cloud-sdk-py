@@ -5,7 +5,9 @@ import getpass
 from dotenv import load_dotenv
 from pathlib import Path
 from ethernity_cloud_sdk_py.commands.config import Config, config
-from ethernity_cloud_sdk_py.commands import execution, pox_check
+from web3 import Web3
+
+from ethernity_cloud_sdk_py.commands import execution, fees, pox_check
 from ethernity_cloud_sdk_py.commands.cli_env import die
 from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
 from ethernity_cloud_sdk_py.commands.private_key import PrivateKeyManager
@@ -236,29 +238,21 @@ def main():
         print(f"\t\u2714  Error checking gas balance: {e}")
         exit(1)
 
-    if float(result) < 0.001:
-        print("\t\u2718  Insufficient gas. Please make sure you have enough gas to deploy the service.")
-        if BLOCKCHAIN_NETWORK=="Bloxberg_Testnet" or BLOCKCHAIN_NETWORK=="Bloxberg_Mainnet":
-            print ("""
-        Please use the faucet here to fill your wallet with BERGs:
-                                    
-        https://faucet.bloxberg.org
-""")
-        if BLOCKCHAIN_NETWORK=="Polygon_Amoy" or BLOCKCHAIN_NETWORK=="Polygon_Mainnet":
-            print ("""
-        Please fill the wallet with at least 0.001 POL.
-
-        On Polygon Amoy testnet, get free POL here:
-        https://faucet.polygon.technology  (select Amoy)
-""")
-        exit(1)
-
     # On an EIP-1559 network the fee per gas is checked against its ceiling
     # (commands/fees.py) here, before the session is posted, anything is
     # pinned or a transaction is sent; each send checks it again, at the base
     # fee of the block that is the latest then. The spinner prints the refusal.
     if NETWORK_CONFIG.is_eip1559 and not spinner.spin_till_done(
             "Checking the fee per gas", image_registry.check_fee_per_gas):
+        exit(1)
+
+    # The balance covers the publish's gas (fees.PUBLISH_GAS) at the fee
+    # ceiling, before anything is sent.
+    cost = Web3.from_wei(fees.publish_cost(NETWORK_CONFIG), "ether")
+    if result < cost:
+        print(f"\t\u2718  Insufficient gas: the wallet {WALLET_ADDRESS} holds {result} of the network's coin, and the "
+              f"publish's {fees.PUBLISH_GAS:,} gas at the fee ceiling of "
+              f"{Web3.from_wei(fees.fee_ceiling(NETWORK_CONFIG), 'gwei')} gwei costs up to {cost}.")
         exit(1)
 
     if not spinner.spin_till_done("Checking enclave ownership", image_registry.check_image_permissions):

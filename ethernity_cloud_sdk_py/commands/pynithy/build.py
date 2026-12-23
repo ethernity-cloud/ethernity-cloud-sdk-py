@@ -276,8 +276,41 @@ def start_local_registry():
     return True
 
 
-# The securelock as this build pushes it to the local registry.
+# The securelock and the trustedzone as this build pushes them to the local
+# registry.
 SECURELOCK_IMAGE = "localhost:5000/etny-securelock"
+TRUSTEDZONE_IMAGE = "localhost:5000/etny-trustedzone"
+# What a build records of itself beside its images, for ecld-publish to
+# refuse a publish for another network or template than the build's; a
+# build clears them at its start (commands/build.py) and writes them at its
+# end (record_build).
+BUILD_RECORD = ("BUILD_NETWORK", "BUILD_TEMPLATE", "BUILD_STATE_REGISTRY", "TRUSTEDZONE_IMAGE_REF",
+                "TRUSTEDZONE_IMAGE_DIGEST", "MRENCLAVE_TRUSTEDZONE_SIGNED")
+
+
+def _pushed_digest(image):
+    """The digest of the manifest of `image` as pushed (`sha256:...`,
+    docker's RepoDigest of the local registry's tag); the build fails where
+    docker records none."""
+    prefix = f"{image}@"
+    digests = get_command_output(
+        f'docker inspect {image} --format "{{{{range .RepoDigests}}}}{{{{println .}}}}{{{{end}}}}"') or ""
+    digest = next((line.strip()[len(prefix):] for line in digests.splitlines() if line.strip().startswith(prefix)), "")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        print(f"ERROR: docker records no digest of {image} after the push (got '{digests.strip()}').")
+        sys.exit(1)
+    return digest
+
+
+def _signed_mrenclave(image, what):
+    """The 64 hex digits of `image`'s /signed_mrenclave.txt, the measurement
+    it is signed with; the build fails where the image holds none."""
+    signed = get_command_output(f"docker run --rm --entrypoint cat {image} /signed_mrenclave.txt") or ""
+    match = re.search(r"\b[a-fA-F0-9]{64}\b", signed)
+    if not match:
+        print(f"ERROR: the {what} image holds no signed MRENCLAVE in /signed_mrenclave.txt (got '{signed.strip()}').")
+        sys.exit(1)
+    return match.group(0)
 
 
 def record_securelock_image():
@@ -288,20 +321,35 @@ def record_securelock_image():
     MRENCLAVE_SECURELOCK_SIGNED, the /signed_mrenclave.txt the Dockerfile
     wrote from the signature, 64 hex digits. The build fails when either
     cannot be read: a publish of a build without them is refused."""
-    prefix = f"{SECURELOCK_IMAGE}@"
-    digests = get_command_output(
-        f'docker inspect {SECURELOCK_IMAGE} --format "{{{{range .RepoDigests}}}}{{{{println .}}}}{{{{end}}}}"') or ""
-    digest = next((line.strip()[len(prefix):] for line in digests.splitlines() if line.strip().startswith(prefix)), "")
-    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
-        print(f"ERROR: docker records no digest of {SECURELOCK_IMAGE} after the push (got '{digests.strip()}').")
-        sys.exit(1)
-    signed = get_command_output("docker run --rm --entrypoint cat etny-securelock:latest /signed_mrenclave.txt") or ""
-    match = re.search(r"\b[a-fA-F0-9]{64}\b", signed)
-    if not match:
-        print(f"ERROR: the securelock image holds no signed MRENCLAVE in /signed_mrenclave.txt (got '{signed.strip()}').")
-        sys.exit(1)
+    digest = _pushed_digest(SECURELOCK_IMAGE)
+    signed = _signed_mrenclave("etny-securelock:latest", "securelock")
     config.write("SECURELOCK_IMAGE_DIGEST", digest)
-    config.write("MRENCLAVE_SECURELOCK_SIGNED", match.group(0))
+    config.write("MRENCLAVE_SECURELOCK_SIGNED", signed)
+    return True
+
+
+def record_trustedzone_image(reference):
+    """Record in .config.json which trustedzone this build pushed into its
+    tree: TRUSTEDZONE_IMAGE_REF, `reference`, the SDK registry's tag it was
+    pulled by; TRUSTEDZONE_IMAGE_DIGEST, the digest of the manifest pushed to
+    the local registry; MRENCLAVE_TRUSTEDZONE_SIGNED, the image's
+    /signed_mrenclave.txt, the measurement its pipeline signed and registered
+    it with. The build fails when either cannot be read."""
+    digest = _pushed_digest(TRUSTEDZONE_IMAGE)
+    signed = _signed_mrenclave(reference, "trustedzone")
+    config.write("TRUSTEDZONE_IMAGE_REF", reference)
+    config.write("TRUSTEDZONE_IMAGE_DIGEST", digest)
+    config.write("MRENCLAVE_TRUSTEDZONE_SIGNED", signed)
+    return True
+
+
+def record_build(network, template, esr):
+    """Record in .config.json, at the end of a build, the network and the
+    template it was made for and the state registry baked into it (empty
+    with saved state off)."""
+    config.write("BUILD_NETWORK", network)
+    config.write("BUILD_TEMPLATE", template)
+    config.write("BUILD_STATE_REGISTRY", esr["contract_address"] if esr.get("enabled") else "")
     return True
 
 
@@ -343,37 +391,39 @@ def validate_esr_config():
     an unresolved registry address — inside the sealed image it would read as
     empty and every task would fail after gas is spent.
 
-    Address resolution, in order:
-      1. an explicitly configured contract_address (BYO / private registry), else
-      2. the canonical deployment for this network, shipped with the SDK.
-
-    Shipping the canonical address is the point: hand-wiring it is exactly the
-    gap that produced the empty-result bug. A network with no deployment fails
-    the build here rather than sealing an empty value into the image.
+    The address is the state registry of the network's PoX 2.0
+    (BlockchainNetworks.get_esr_contract_address), the one the trustedzone
+    bakes and the members hold an order's state in. A configured
+    contract_address is taken where it is that address; any other, and a
+    network with no state registry, fail the build here rather than sealing
+    a value into the image that no order of the network reads.
     """
     esr = config.read_esr()
     if not esr.get("enabled"):
         return esr
 
     network = config.read("BLOCKCHAIN_NETWORK")
-    addr = (esr.get("contract_address") or "").strip()
-    source = "configured"
-    if not addr:
-        addr = (BlockchainNetworks.get_esr_contract_address(network) or "").strip()
-        source = "canonical (shipped with the SDK)"
+    configured = (esr.get("contract_address") or "").strip()
+    addr = (BlockchainNetworks.get_esr_contract_address(network) or "").strip()
+    source = "the state registry of the network's PoX 2.0"
 
-    if not re.fullmatch(r"0x[0-9a-fA-F]{40}", addr):
-        if not addr:
-            print(f"ERROR: ESR is enabled but no ESR registry is deployed on {network}.")
-            print("       The enclave is sealed: an empty address bakes in and every task")
-            print("       fails at runtime after gas is spent. Either build for a network")
-            print("       that has one, or set an explicit address (ECLD_ESR_CONTRACT /")
-            print("       .config.json ESR.contract_address) pointing at your own registry.")
-        else:
-            print("ERROR: ESR is enabled but the ESR contract_address is not a valid"
-                  f" address (got {addr!r}).")
-            print("       Set it with ecld-init (ESR step), ECLD_ESR_CONTRACT, or")
-            print("       .config.json ESR.contract_address")
+    if configured and not re.fullmatch(r"0x[0-9a-fA-F]{40}", configured):
+        print("ERROR: ESR is enabled but the ESR contract_address is not a valid"
+              f" address (got {configured!r}).")
+        print("       Set it with ecld-init (ESR step), ECLD_ESR_CONTRACT, or")
+        print("       .config.json ESR.contract_address")
+        sys.exit(1)
+    if not addr:
+        print(f"ERROR: ESR is enabled but no ESR registry is deployed on {network}.")
+        print("       The enclave is sealed: an empty address bakes in and every task")
+        print("       fails at runtime after gas is spent. Build for a network")
+        print("       that has one.")
+        sys.exit(1)
+    if configured and configured.lower() != addr.lower():
+        print(f"ERROR: ESR is enabled with the registry {configured}, and the state registry of")
+        print(f"       {network}'s PoX 2.0 is {addr}, the one its trustedzone and its members")
+        print("       read an order's state from. Set ECLD_ESR_CONTRACT to it, or leave")
+        print("       .config.json ESR.contract_address empty.")
         sys.exit(1)
 
     # Persist the resolved address so publish/runtime see the same value the
@@ -646,7 +696,11 @@ def main():
     print(f"\u276f\u276f Pushing trustedzone image to local registry")
     print()
 
-    run_command("docker push localhost:5000/etny-trustedzone")
+    run_command(f"docker push {TRUSTEDZONE_IMAGE}")
+
+    record_trustedzone_image(trustedzone_ref)
+    print(f"\t✔  Trustedzone image {config.read('TRUSTEDZONE_IMAGE_DIGEST')}, "
+          f"signed MRENCLAVE {config.read('MRENCLAVE_TRUSTEDZONE_SIGNED')}")
 
     # # Build etny-validator
     # print("Building validator")
@@ -666,3 +720,5 @@ def main():
 
     dest_dir = os.path.join(build_dir, "securelock", "src", "serverless")
     shutil.rmtree(dest_dir, ignore_errors=True)
+
+    record_build(BLOCKCHAIN_NETWORK, DAPP_TYPE, ESR)

@@ -161,6 +161,21 @@ release's.
   "How the image reaches the network"). A project built by an SDK older than
   these records is refused with a message to run `ecld-build` with the
   current SDK.
+  The build records the network and the template it was made for, the
+  state registry it bakes, and the trustedzone it bundles (the SDK
+  registry's tag, the digest pushed into the tree and the measurement the
+  image is signed with); the publish refuses a project set to another
+  network or template, or with saved state to another state registry. Before
+  its first send it also measures the bundled trustedzone as it measures the
+  securelock, under the composes' heap of 512M, and finds the measurement
+  among the rules of the trustedzone's session in the SessionRegistry (on an
+  `-unsafe` network, in the measurement the trustedzone's newest certificate
+  records); reads the latest version of the securelock's session name, and
+  stops where it holds another body ("this session name is in use, run
+  ecld-build again"); refuses an image registry that holds no key sets; and
+  holds the wallet's balance to the publish's 4,000,000 gas at the fee
+  ceiling. `ecld-init` run again keeps `VERSION` and every file of `src/`
+  that stands, and says so.
   `DEVELOPER_FEE` in `.config.json` is your fee as the image's publisher, in
   percent of each task's base price (the node's price): the network adds it to
   what the dApp user pays and pays it to the image's reward address when the

@@ -262,6 +262,27 @@ def configure_execution():
           f"{relays} relays/hour expected; ecld-run --help lists the flags that override it per run.")
 
 
+def copy_template_files(template_dir, dest_dir):
+    """Copies each file under `template_dir` to the same path under
+    `dest_dir` where no file stands there; a file that stands is kept as it
+    is. Answers (written, kept): the paths below `dest_dir`, in order."""
+    written, kept = [], []
+    template_dir = Path(template_dir)
+    for root, dirs, files in os.walk(template_dir):
+        dirs[:] = sorted(name for name in dirs if name != "__pycache__")
+        for name in sorted(files):
+            source = Path(root) / name
+            relative = source.relative_to(template_dir)
+            target = Path(dest_dir) / relative
+            if target.exists():
+                kept.append(relative.as_posix())
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+            written.append(relative.as_posix())
+    return written, kept
+
+
 def print_intro():
     intro = """
     ╔───────────────────────────────────────────────────────────────────────────────────────────────────────────────╗
@@ -460,17 +481,13 @@ def main():
 
     if use_app_template == "yes":
         print("Bringing Cli/Backend templates...")
-        print("  src/serverless/backend.py (Hello World function)")
-        print("  src/ethernity_task.py (Hello World function call - Cli)")
-        # Copy the 'src' and 'public' directories from the package to the current directory
-        # We need to use package resources for this
         package_name = "ethernity_cloud_sdk_py"
-        # Copy 'src' directory
         with resources_path(f"{package_name}.templates", "src") as src_path:
-            shutil.copytree(
-                src_path, os.path.join(os.getcwd(), "src"), dirs_exist_ok=True
-            )
-       
+            written, kept = copy_template_files(src_path, Path.cwd() / "src")
+        for path in written:
+            print(f"  src/{path} written")
+        for path in kept:
+            print(f"  src/{path} kept: the file stands, init leaves it as it is")
     else:
         print(
             "Define backend functions in src/serverless to be available for cli interaction."
@@ -478,7 +495,14 @@ def main():
 
     config.write("IPFS_ENDPOINT", custom_url)
     config.write("IPFS_TOKEN", ipfs_token or "")
-    config.write("VERSION", 0)
+    # A VERSION that stands is kept: it names the securelock's session, and
+    # a version made again would register another body under a name the
+    # running image holds.
+    version = config.read("VERSION")
+    if version is None:
+        config.write("VERSION", 0)
+    else:
+        print(f"VERSION {version} kept: ecld-build counts on from it")
 
     configure_esr()
     configure_execution()

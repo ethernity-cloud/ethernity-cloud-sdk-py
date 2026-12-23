@@ -269,7 +269,7 @@ def test_without_the_harvest_s_key_no_key_set_and_no_certificate_is_written(monk
 
 
 class _V1Registry(_TwoStepRegistry):
-    def is_v2(self):
+    def holds_key_sets(self):
         return False
 
 

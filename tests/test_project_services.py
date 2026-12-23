@@ -91,6 +91,7 @@ def test_ecld_publish_of_a_project_with_src_serverless_svc_prints_the_notice_onc
         monkeypatch.setattr(publish, "get_docker_server_info", lambda: True)
         monkeypatch.setattr(publish, "pull_build_images", lambda: True)
         monkeypatch.setattr(publish, "extract_scone_hash", lambda service: SIGNED)
+        monkeypatch.setattr(publish, "extract_signed_mrenclave", lambda service: SIGNED)
         monkeypatch.setattr(publish, "served_securelock_digest", lambda image: DIGEST)
         monkeypatch.setattr(publish, "image_registry", _NoChain())
         capsys.readouterr()
@@ -123,6 +124,8 @@ def _build(monkeypatch, root):
     monkeypatch.setattr(build, "get_docker_server_info", lambda: True)
     monkeypatch.setattr(build, "clean_up_registry", lambda: True)
     monkeypatch.setattr(build, "record_securelock_image", lambda: cfg.write("SECURELOCK_IMAGE_DIGEST", DIGEST))
+    monkeypatch.setattr(build, "record_trustedzone_image",
+                        lambda reference: cfg.write("TRUSTEDZONE_IMAGE_DIGEST", DIGEST))
     build.main()
     return commands
 

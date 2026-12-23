@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 from ethernity_cloud_sdk_py.commands import pox_check
 from ethernity_cloud_sdk_py.commands.config import Config, config
+from ethernity_cloud_sdk_py.commands.pynithy.build import BUILD_RECORD
 
 config = Config(Path(".config.json").resolve())
 config.load()
@@ -24,6 +25,10 @@ def main():
 
     config.write("VERSION", version)
     config.write("IPFS_HASH", "")
+    # A build that ends part-way leaves no record a publish could take for
+    # its own (pynithy/build.py BUILD_RECORD).
+    for key in BUILD_RECORD:
+        config.write(key, "")
     dapp_type = config.read("DAPP_TYPE")
     print(f"""\u276f\u276f Initializing build process
    Project name: {project_name}

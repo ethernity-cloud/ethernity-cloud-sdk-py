@@ -250,7 +250,22 @@ same commands with and without it.
 the command runner replaced: `SECURELOCK_IMAGE_DIGEST` is the local
 registry's RepoDigest of the pushed securelock and `MRENCLAVE_SECURELOCK_SIGNED`
 the image's `/signed_mrenclave.txt`, and a build that can read neither
-fails. `test_build_las.py` runs `build.push_las_image` with the command
+fails; `build.record_trustedzone_image` records the trustedzone's tag,
+pushed digest and `/signed_mrenclave.txt` alike, `build.record_build` the
+network, the template and the state registry baked, and
+`build.validate_esr_config` takes the state registry of the network's PoX
+2.0 alone. `test_publish_checks.py` holds what a publish holds a build to
+before its first send: the compose naming `SCONE_HEAP=512M` for
+`etny-trustedzone` in both branches; a build of another network, template
+or state registry, or without a trustedzone record, ending `main` before
+anything starts; the trustedzone of the tree held to its pushed digest and
+to the measurement it is signed with, found among the rules of its session
+(on an -unsafe network in the measurement its newest certificate records);
+a session name whose latest version holds another body; a registry without
+key sets; the balance against 4,000,000 gas at the fee ceiling; each
+refusal with nothing registered. The session body the publish renders is
+read by `secret-kinds.json` `form` with no refusal, and `ecld-init` run again
+keeps `VERSION` and each file of `src/` that stands. `test_build_las.py` runs `build.push_las_image` with the command
 runner replaced: on every -unsafe network it runs no command, so the tree
 carries no LAS, and on every other network (the CAS networks among them) it
 pulls the SCONE 6.0.7 LAS, tags it `localhost:5000/etny-las` and pushes it;

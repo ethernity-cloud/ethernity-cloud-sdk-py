@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 from eth_utils.address import to_checksum_address
 from web3 import Web3
 #from web3.middleware.geth_poa import geth_poa_middleware
-from web3.exceptions import ContractLogicError
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 from web3.middleware import ExtraDataToPOAMiddleware
 from eth_account import Account
 
@@ -442,16 +442,27 @@ class ImageRegistry:
         return public
 
 
-    def is_v2(self):
-        """Whether the network's registry is an ECImageRegistryV2 or later,
-        which records an image before its certificate exists (registerImage,
-        then setImageCert). A V1 registry has no pendingImages() and reverts;
-        a node that does not answer raises."""
+    def holds_key_sets(self):
+        """Whether the network's registry holds suite-2 key sets:
+        imageKeySet("", 2) answers (ECImageRegistryV4 answers empty bytes for
+        a hash it does not hold); a registry before it has no such view and
+        reverts or answers no data. A node that does not answer raises."""
         try:
-            self.image_registry_contract.functions.pendingImages().call()
+            self._key_set_contract().functions.imageKeySet("", KEY_SET_SUITE).call()
             return True
-        except ContractLogicError:
+        except (ContractLogicError, BadFunctionCallOutput):
             return False
+
+    def get_trusted_zone_certificate(self, trusted_zone_image):
+        """The certificate of the newest certified image of
+        `trusted_zone_image` (the second string
+        getLatestTrustedZoneImageCertPublicKey(name, "v3") answers); "" where
+        the name has none."""
+        try:
+            return self.image_registry_contract.functions.getLatestTrustedZoneImageCertPublicKey(
+                trusted_zone_image, self.trustedzone_version).call()[1]
+        except ContractLogicError:
+            return ""
 
     def seeding_open(self):
         """Whether the network's registry is seeding its securelock name
@@ -508,10 +519,11 @@ class ImageRegistry:
     def image_key_set(self, ipfs_hash):
         """The suite-2 key set the registry holds for the securelock image
         `ipfs_hash` (empty for none); None for a registry without key sets,
-        whose imageKeySet reverts. A node that does not answer raises."""
+        whose imageKeySet reverts or answers no data. A node that does not
+        answer raises."""
         try:
             return bytes(self._key_set_contract().functions.imageKeySet(ipfs_hash, KEY_SET_SUITE).call())
-        except ContractLogicError:
+        except (ContractLogicError, BadFunctionCallOutput):
             return None
 
     def image_session(self, ipfs_hash):

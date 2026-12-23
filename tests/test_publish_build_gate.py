@@ -14,6 +14,7 @@ import pytest
 import yaml
 
 from ethernity_cloud_sdk_py.commands.config import Config
+from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
 from ethernity_cloud_sdk_py.commands.spinner import Spinner
 
 DIGEST = "sha256:" + "ab" * 32
@@ -30,13 +31,19 @@ COMPOSE_CID = "QmCompose" + "b" * 37
 def _publish_module(monkeypatch, tmp_path, **changes):
     """The publish module with its config over a .config.json in tmp_path,
     the CWD: a build for IOTEX_TESTNET, a self-signing network with a LAS,
-    recorded as DIGEST and SIGNED. A key set to None is left out."""
+    its securelock and its trustedzone recorded as DIGEST and SIGNED, made
+    for the network it names (BUILD_NETWORK, BUILD_TEMPLATE). A key set to
+    None is left out."""
     stored = {
         "PROJECT_NAME": "demo", "BLOCKCHAIN_NETWORK": "IOTEX_TESTNET", "DAPP_TYPE": "Pynithy", "VERSION": 1,
         "SECURELOCK_SESSION": "demo_SECURELOCK_V3_testnet_1", "MEMORY_TO_ALLOCATE": "1G",
         "SECURELOCK_IMAGE_DIGEST": DIGEST, "MRENCLAVE_SECURELOCK_SIGNED": SIGNED, "MRENCLAVE_SECURELOCK": SIGNED,
+        "TRUSTEDZONE_IMAGE_DIGEST": DIGEST, "MRENCLAVE_TRUSTEDZONE_SIGNED": SIGNED, "BUILD_TEMPLATE": "Pynithy",
     }
     stored.update(changes)
+    stored.setdefault("BUILD_NETWORK", stored["BLOCKCHAIN_NETWORK"])
+    stored.setdefault("TRUSTED_ZONE_IMAGE",
+                      BlockchainNetworks[stored["BLOCKCHAIN_NETWORK"]].template_image["Pynithy"].trusted_zone_image)
     stored = {key: value for key, value in stored.items() if value is not None}
     (tmp_path / ".config.json").write_text(json.dumps(stored), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
@@ -105,6 +112,24 @@ class _Kubo:
         self.released += 1
 
 
+def measured_certificate(measurement):
+    """A self-signed certificate recording `measurement` in the extension
+    1.3.6.1.4.1.99999.1 as the Python trustedzone writes it: the hex text's
+    bytes as the value of an unrecognized extension."""
+    import datetime
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    key = ec.generate_private_key(ec.SECP384R1())
+    name = x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, "trustedzone")])
+    start = datetime.datetime(2026, 12, 23)
+    extension = x509.UnrecognizedExtension(x509.ObjectIdentifier("1.3.6.1.4.1.99999.1"), measurement.encode("ascii"))
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(1).not_valid_before(start).not_valid_after(start + datetime.timedelta(days=1))
+            .add_extension(extension, critical=False).sign(key, hashes.SHA256()))
+    return cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
+
+
 class _NoChain:
     """An image registry that is not seeding, whose next read ends the run.
     With `seeding` its seeding_open answers it, an exception raised."""
@@ -122,7 +147,10 @@ class _NoChain:
             raise self.seeding
         return self.seeding
 
-    def is_v2(self):
+    def get_trusted_zone_certificate(self, name):
+        return measured_certificate(SIGNED)
+
+    def holds_key_sets(self):
         raise Exception("no chain in this test")
 
 
@@ -144,10 +172,15 @@ class _TwoStepRegistry:
     def newest_key_set(self, image_name):
         return self.newest
 
+    image_registry_address = "0x" + "aa" * 20
+
     def set_private_key(self, private_key):
         pass
 
-    def is_v2(self):
+    def get_trusted_zone_certificate(self, name):
+        return measured_certificate(SIGNED)
+
+    def holds_key_sets(self):
         return True
 
     def register_image(self, ipfs_hash, docker_compose_hash, ipfs_peer):
@@ -205,6 +238,7 @@ def _docker(monkeypatch, publish, measured, served):
     monkeypatch.setattr(publish, "update_docker_compose_files", lambda dest, host: True)
     monkeypatch.setattr(publish, "pull_build_images", lambda: True)
     monkeypatch.setattr(publish, "extract_scone_hash", lambda service: measured)
+    monkeypatch.setattr(publish, "extract_signed_mrenclave", lambda service: SIGNED)
     monkeypatch.setattr(publish, "served_securelock_digest", lambda image: inspected.append(image) or served)
     monkeypatch.setattr(publish, "image_registry", _NoChain())
     return inspected

@@ -62,15 +62,20 @@ def abi_of(form):
     name a version by its record key: a record id (keccak256(abi.encode(name,
     sessionHash))), or the body's hash on the registries that key records by
     it. The record holds the body's hash on both. The calls of `latest`,
-    `record`, `linkImage` and `RULES_FORM` are the same in both forms."""
-    rules = {"name": "rulesIn", "type": "tuple", "components": [
+    `record`, `linkImage` and `RULES_FORM` are the same in both forms;
+    `rules` answers the struct `register` takes."""
+    components = [
         {"name": "tolerate", "type": "string[]"},
         {"name": "ignoreAdvisories", "type": "string[]"},
         _MEASUREMENTS[form],
         {"name": "minIsvSvn", "type": "uint16"},
         {"name": "debugAllowed", "type": "bool"},
-        {"name": "skipQuoteVerification", "type": "bool"}]}
+        {"name": "skipQuoteVerification", "type": "bool"}]
+    rules = {"name": "rulesIn", "type": "tuple", "components": components}
     return [
+        {"type": "function", "name": "rules", "stateMutability": "view",
+         "inputs": [{"name": "id", "type": "bytes32"}],
+         "outputs": [{"name": "r", "type": "tuple", "components": components}]},
         {"type": "function", "name": "register", "stateMutability": "nonpayable",
          "inputs": [{"name": "sessionHash", "type": "bytes32"}, {"name": "name", "type": "string"},
                     {"name": "bodyCid", "type": "string"}, {"name": "imageCid", "type": "string"},
@@ -354,6 +359,33 @@ def register(network, registry_address, rules_form, key, body, ipfs_api_url, ima
     if rcpt.status != 1:
         raise SystemExit(f"SessionRegistry.register reverted for {name} (tx {txh.hex()})")
     return name, digest.hex(), cid, True
+
+
+def body_in_use(network, registry_address, name, body):
+    """Whether the latest version of `name` in the SessionRegistry of
+    `network` holds another body than `body` (its record's sessionHash is
+    not the SHA-256 of these bytes). False where the name has no version."""
+    w3 = _web3(network.rpc_url)
+    reg = w3.eth.contract(address=Web3.to_checksum_address(registry_address), abi=abi_of(FLAT_FORM))
+    latest = latest_record(reg, name)
+    return latest is not None and bytes(latest[1]) != session_hash(body)
+
+
+def admitted_measurements(network, registry_address, rules_form, name, service):
+    """The measurements the rules of the latest version of `name` admit for
+    `service`: in the per-service form that service's list (empty where the
+    rules name no such service), in the flat form the session's one list.
+    None where the name has no version."""
+    form = form_of(rules_form)
+    w3 = _web3(network.rpc_url)
+    reg = w3.eth.contract(address=Web3.to_checksum_address(registry_address), abi=abi_of(form))
+    latest = latest_record(reg, name)
+    if latest is None:
+        return None
+    measurements = reg.functions.rules(latest[0]).call()[2]
+    if form == FLAT_FORM:
+        return list(measurements)
+    return next((list(mrenclaves) for entry_name, mrenclaves in measurements if entry_name == service), [])
 
 
 def link_image(network, registry_address, key, name, image_cid, wait_secs=600):

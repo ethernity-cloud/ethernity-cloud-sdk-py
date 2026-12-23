@@ -133,6 +133,47 @@ def recorded_securelock_build():
     return digest, signed
 
 
+def recorded_trustedzone_build():
+    """The trustedzone ecld-build bundled, as it recorded it in .config.json:
+    the digest of the manifest it pushed into the tree
+    (TRUSTEDZONE_IMAGE_DIGEST) and the measurement the image is signed with
+    (MRENCLAVE_TRUSTEDZONE_SIGNED). A build without them ends the publish."""
+    digest = str(config.read("TRUSTEDZONE_IMAGE_DIGEST") or "").strip()
+    signed = str(config.read("MRENCLAVE_TRUSTEDZONE_SIGNED") or "").strip()
+    if not digest or not signed:
+        print("Error: this build records no TRUSTEDZONE_IMAGE_DIGEST and MRENCLAVE_TRUSTEDZONE_SIGNED.")
+        print("       Run ecld-build, then publish again.")
+        exit(1)
+    return digest, signed
+
+
+def recorded_build_target():
+    """Ends the publish, before anything is started, where the build was made
+    for another network or template than the project is set to, or with
+    saved state on bakes another state registry than the network's, or
+    records none of them (BUILD_NETWORK, BUILD_TEMPLATE,
+    BUILD_STATE_REGISTRY: pynithy/build.py record_build)."""
+    network, template = config.read("BLOCKCHAIN_NETWORK"), config.read("DAPP_TYPE")
+    built = (config.read("BUILD_NETWORK") or "", config.read("BUILD_TEMPLATE") or "")
+    if not all(built):
+        print("Error: this build records no network and template it was made for.")
+        print("       Run ecld-build, then publish again.")
+        exit(1)
+    if built != (network, template):
+        print(f"Error: this build was made for {built[0]} ({built[1]}), and the project is set to "
+              f"{network} ({template}).")
+        print("       Refusing to publish; run ecld-build again.")
+        exit(1)
+    esr = config.read_esr()
+    baked = str(config.read("BUILD_STATE_REGISTRY") or "")
+    state_registry = BlockchainNetworks.get_esr_contract_address(network)
+    if esr.get("enabled") and baked.lower() != state_registry.lower():
+        print(f"Error: this build bakes the state registry {baked or 'none'}, and the state registry of "
+              f"{network} is {state_registry}.")
+        print("       Refusing to publish; run ecld-build again.")
+        exit(1)
+
+
 def pull_build_images():
     """Pull the local compose's images from the registry serving this build's
     tree, so that the measurement and the harvest run the tree's images and
@@ -201,6 +242,78 @@ def extract_signed_mrenclave(service):
         return sha256_match.group(0) if sha256_match else ""
     except subprocess.CalledProcessError:
         return ""
+
+
+# The heap the trustedzone of a PoX 2.0 network is signed and registered
+# with by its pipeline (--heap=512M), which the composes name for
+# etny-trustedzone: SCONE measures the enclave with the heap it is started
+# with, and another heap is another enclave than the registered one.
+TRUSTEDZONE_HEAP = "512M"
+# The extension an -unsafe trustedzone's self-signed certificate records its
+# MR_ENCLAVE in, as hex text.
+MEASUREMENT_EXTENSION = "1.3.6.1.4.1.99999.1"
+
+
+def certificate_measurement(certificate):
+    """The MR_ENCLAVE an -unsafe enclave's certificate (PEM text) records in
+    MEASUREMENT_EXTENSION, as 64 lower-case hex digits; None where it records
+    none of that form or the text is no certificate."""
+    from cryptography import x509
+    try:
+        cert = x509.load_pem_x509_certificate(str(certificate).encode("ascii"))
+        value = cert.extensions.get_extension_for_oid(x509.ObjectIdentifier(MEASUREMENT_EXTENSION)).value.value
+        recorded = value.decode("ascii").strip().lower()
+    except (ValueError, UnicodeError, x509.ExtensionNotFound, AttributeError):
+        return None
+    return recorded if re.fullmatch(r"[0-9a-f]{64}", recorded) else None
+
+
+def _normalised(measurement):
+    """A measurement as the members compare one: trimmed, without a leading
+    0x, in lower case."""
+    text = str(measurement).strip().lower()
+    return text[2:] if text.startswith("0x") else text
+
+
+def trustedzone_session_of(trustedzone_name):
+    """The session of the newest certified image of `trustedzone_name`
+    (getTrustedZoneImageSession of the hash
+    getLatestTrustedZoneImageCertPublicKey(name, "v3") answers). Raises
+    RuntimeError where the registry records none."""
+    session = None
+    trustedzone_hash = image_registry.get_trusted_zone_hash(trustedzone_name, "v3")
+    if trustedzone_hash:
+        session = image_registry.get_trustezone_image_session(trustedzone_hash)
+    if not session:
+        raise RuntimeError(f"the image registry records no trustedzone session for {trustedzone_name}")
+    return session
+
+
+def trustedzone_admission_refusal(blockchain_config, measured):
+    """Why the trustedzone this build's tree bundles, which measures
+    `measured`, is refused: on a CAS-attested network where the rules of the
+    latest version of its session in the SessionRegistry do not list it for
+    the service `application`, on an -unsafe network where the newest
+    certificate of the trustedzone's name records another measurement. None
+    where it is admitted, and on any other network."""
+    name = config.read("TRUSTED_ZONE_IMAGE")
+    network = blockchain_config.name
+    if blockchain_config.cas_provisioned:
+        session = trustedzone_session_of(name)
+        admitted = session_registry.admitted_measurements(
+            blockchain_config, BlockchainNetworks.get_session_registry_address(network),
+            BlockchainNetworks.get_session_rules_form(network), session, "application")
+        if admitted is None:
+            return f"the SessionRegistry holds no version of the trustedzone's session {session}"
+        if _normalised(measured) not in {_normalised(m) for m in admitted}:
+            return (f"the trustedzone of this build's tree measures {measured}, which the rules of its session "
+                    f"{session} do not list")
+    elif blockchain_config.is_unsafe:
+        recorded = certificate_measurement(image_registry.get_trusted_zone_certificate(name))
+        if recorded != _normalised(measured):
+            return (f"the trustedzone of this build's tree measures {measured}, and the newest certificate of "
+                    f"{name} records {recorded or 'no measurement'}")
+    return None
 
 
 def process_yaml_template(template_file, output_file):
@@ -294,14 +407,7 @@ def update_docker_compose_files(dest_dir: Path, local_registry_host: str) -> boo
         # trustedzone is registered without a session.
         trustedzone = None
         if BLOCKCHAIN_CONFIG.cas_provisioned:
-            trustedzone_hash = image_registry.get_trusted_zone_hash(
-                config.read("TRUSTED_ZONE_IMAGE"), "v3"
-            )
-            if trustedzone_hash:
-                trustedzone = image_registry.get_trustezone_image_session(trustedzone_hash)
-            if not trustedzone:
-                raise RuntimeError(
-                    f"the image registry records no trustedzone session for {config.read('TRUSTED_ZONE_IMAGE')}")
+            trustedzone = trustedzone_session_of(config.read("TRUSTED_ZONE_IMAGE"))
         memory = config.read("MEMORY_TO_ALLOCATE")
 
         # The CAS each compose names on a CAS-attested network: the local
@@ -401,7 +507,7 @@ def update_docker_compose_files(dest_dir: Path, local_registry_host: str) -> boo
                     'SCONE_CAS_ADDR': cas_addr,
                     'SCONE_LAS_ADDR': 'las',
                     'SCONE_CONFIG_ID': f"{trustedzone}/application",
-                    'SCONE_HEAP': '256M',
+                    'SCONE_HEAP': TRUSTEDZONE_HEAP,
                     'SCONE_QUEUES': '${ETNY_SCONE_QUEUES:-4}',
                     'SCONE_LOG': 'FATAL',
                     'SCONE_ALLOW_DLOPEN': '1',
@@ -418,16 +524,11 @@ def update_docker_compose_files(dest_dir: Path, local_registry_host: str) -> boo
                     'SCONE_LOG': 'FATAL',
                 }
                 trustedzone_env = {
-                    # SCONE_HEAP is baked into the enclave measurement (MRENCLAVE),
-                    # so it MUST match the heap the trustedzone cert was harvested
-                    # and registered with by the etny-* build pipeline -- which uses
-                    # 256M (v3/run/docker-compose{,-final}.yml). Using a different
-                    # heap here (e.g. 128M) produces a DIFFERENT trustedzone enclave
-                    # with a different self-signed testnet key, so it cannot decrypt
-                    # the client challenge (encrypted for the REGISTERED key) and
-                    # dies with "MAC check failed" on every task. Keep this at 256M
-                    # to match the on-chain-registered trustedzone identity.
-                    'SCONE_HEAP': '256M',
+                    # SCONE_HEAP is baked into the enclave measurement (MRENCLAVE):
+                    # TRUSTEDZONE_HEAP, the heap the trustedzone is signed and
+                    # registered with, so that the enclave started is the
+                    # registered one, whose key the client challenge is sealed to.
+                    'SCONE_HEAP': TRUSTEDZONE_HEAP,
                     'SCONE_QUEUES': '${ETNY_SCONE_QUEUES:-4}',
                     'SCONE_ALLOW_DLOPEN': '1',
                     'SCONE_EXTENSIONS_PATH': '/lib/libbinary-fs.so',
@@ -669,6 +770,8 @@ def main(private_key):
     exit_on_interrupt()
     spinner = Spinner()
     recorded_build = recorded_securelock_build()
+    recorded_trustedzone_build()
+    recorded_build_target()
     image_registry.set_private_key(private_key)
     # A registry seeding its securelock name owners (ECImageRegistryV4 while
     # seedingOpen() answers true) refuses the securelock's registration with
@@ -877,6 +980,40 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
             exit(1)
         print("\t✔  MRENCLAVE match-gate passed: runtime enclave matches the --production-signed MRENCLAVE")
 
+    # ----- The bundled trustedzone is this build's and is admitted -----
+    # Measured as the securelock is, under the local compose (its heap
+    # TRUSTEDZONE_HEAP), it is the image ecld-build pushed into the tree, the
+    # measurement it is signed with, and one its network admits: listed by
+    # the rules of its session, on an -unsafe network recorded by the newest
+    # certificate of its name.
+    trustedzone_digest, trustedzone_signed = recorded_trustedzone_build()
+    served_trustedzone = served_securelock_digest(local_registry.image("etny-trustedzone"))
+    if served_trustedzone != trustedzone_digest:
+        print(f"Error: the trustedzone served by this build's image tree has digest {served_trustedzone or 'none'}, "
+              f"not the TRUSTEDZONE_IMAGE_DIGEST recorded at build ({trustedzone_digest}).")
+        print("       Refusing to publish; run ecld-build again.")
+        exit(1)
+    mrenclave_trustedzone = spinner.spin_till_done(
+        "Calculating the trustedzone's enclave hash", extract_scone_hash, "etny-trustedzone")
+    if not mrenclave_trustedzone:
+        exit(1)
+    signed_trustedzone = extract_signed_mrenclave("etny-trustedzone")
+    if not (mrenclave_trustedzone.lower() == signed_trustedzone.lower() == trustedzone_signed.lower()):
+        print(f"Error: trustedzone runtime MRENCLAVE ({mrenclave_trustedzone}) != the MRENCLAVE it is signed with "
+              f"({signed_trustedzone or 'none'}; recorded at build {trustedzone_signed}).")
+        print("       Refusing to publish; run ecld-build again.")
+        exit(1)
+    try:
+        refusal = trustedzone_admission_refusal(BLOCKCHAIN_CONFIG, mrenclave_trustedzone)
+    except Exception as e:
+        print(f"\t✖  Could not read what the network admits of the trustedzone: {e}")
+        exit(1)
+    if refusal is not None:
+        print(f"Error: {refusal}.")
+        print("       Refusing to publish; run ecld-build again.")
+        exit(1)
+    print(f"\t✔  The bundled trustedzone is this build's and is admitted ({mrenclave_trustedzone})")
+
     if mrenclave_securelock != config.read("MRENCLAVE_SECURELOCK"):
 
         config.write("MRENCLAVE_SECURELOCK", mrenclave_securelock)
@@ -905,6 +1042,24 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
         # directory.
         if BLOCKCHAIN_CONFIG.cas_provisioned:
             render_session_file("etny-securelock-test.yaml.tpl", "etny-securelock-test.yaml")
+
+    # A session name whose latest version holds another body than this
+    # publish's is another build's: registered again, this body would become
+    # the name's next version, which the members install in the place of the
+    # running image's.
+    if BLOCKCHAIN_CONFIG.cas_provisioned:
+        with open("etny-securelock-test.yaml", "rb") as f:
+            session_body = f.read()
+        try:
+            in_use = session_registry.body_in_use(
+                BLOCKCHAIN_CONFIG, BlockchainNetworks.get_session_registry_address(BLOCKCHAIN_NETWORK),
+                config.read("SECURELOCK_SESSION"), session_body)
+        except Exception as e:
+            print(f"\t✖  Could not read the session's latest version: {e}")
+            exit(1)
+        if in_use:
+            print(f"\t✖  {config.read('SECURELOCK_SESSION')}: this session name is in use, run ecld-build again")
+            exit(1)
 
     # The IPFS hashes point at THIS build's image + compose before the
     # certificate extraction, whichever extraction path (local SGX or the
@@ -942,16 +1097,16 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
     # is made first, under the CIDs the upload gives, hashed before anything
     # is stored: that binds the image name to this wallet before the upload,
     # the session registration or anything else discloses it. A registry
-    # that records an image only with its certificate holds no key sets and
-    # is refused.
+    # that holds no suite-2 key sets (imageKeySet("", 2) reverts or answers
+    # no data: every registry before ECImageRegistryV4) is refused.
     try:
-        registry_v2 = image_registry.is_v2()
+        holds_key_sets = image_registry.holds_key_sets()
     except Exception as e:
         print(f"\t✖  Could not read the image registry: {e}")
         exit(1)
-    if not registry_v2:
-        print("\t✖  This network's image registry records an image only with its certificate and holds no "
-              "suite-2 key sets: an image with no key set takes no order. Nothing is registered.")
+    if not holds_key_sets:
+        print(f"\t✖  The image registry {image_registry.image_registry_address} holds no suite-2 key sets "
+              "(imageKeySet reverts): an image with no key set takes no order. Nothing is registered.")
         exit(1)
     if reuse_upload:
         IPFS_HASH = stored_ipfs_hash

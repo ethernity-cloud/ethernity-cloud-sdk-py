@@ -18,6 +18,11 @@ import re
 from web3 import Web3
 
 MAX_FEE_VARIABLE = "ECLD_MAX_FEE_PER_GAS"
+# The gas of a publish's sends: the image's registration and EPC need, the
+# session, the key set, the certificate and the link, counted for the
+# bloxberg testnet. One figure for every publish: a publish that goes on
+# where one stopped sends less.
+PUBLISH_GAS = 4_000_000
 
 
 class FeeCeilingError(Exception):
@@ -72,3 +77,18 @@ def eip1559_fee_fields(w3, network):
             f"{network.display_name}: a base fee of {_gwei(base_fee)} gwei puts the fee per gas "
             f"at {_gwei(max_fee)} gwei, above {limit}")
     return {"type": 2, "maxFeePerGas": max_fee, "maxPriorityFeePerGas": priority}
+
+
+def fee_ceiling(network):
+    """The most a gas of a transaction on `network` costs, in wei: the
+    ceiling of maxFeePerGas (max_fee_ceiling) on an EIP-1559 network, the
+    network's gas price on one of legacy transactions."""
+    if network.is_eip1559:
+        return max_fee_ceiling(network)[0]
+    return Web3.to_wei(network.gas_price, "gwei")
+
+
+def publish_cost(network):
+    """The most the sends of a publish on `network` cost, in wei:
+    PUBLISH_GAS at the fee ceiling."""
+    return PUBLISH_GAS * fee_ceiling(network)
