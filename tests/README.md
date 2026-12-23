@@ -143,6 +143,17 @@ exit status of each end of the process, a beat the store does not take, the
 chain's provider over a loopback server (one request, ended at its deadline
 whether its answer drips or never comes) and the store's client (one
 attempt, `Connection: close`, its idle bound).
+`test_securelock_program_end.py` holds `etny_exec.program_end`, the one
+function of a task's end, a session's first run's and a step's: a result is
+what `ecld_result` makes alone, and every other exit and error (a
+`sys.exit` of any text, a `quit` of a code and a text, an exception whose
+arguments look like a result) is the program's failure under its class's
+code, in a task and in a step alike; `ecld.result(x)` in a handler answers
+what `return x` answers; a session's first run ends as a task's (28, 32);
+NaN and the infinities are null; a text with a lone surrogate leaves as its
+backslash escape; the task's binding is attached to a result alone;
+`esr_fetch` raises what its reads raise while `ecld.result`'s attachment
+stays best effort.
 `securelock_main.py` runs the template as its `__main__` block over one
 order with a store that plays the trustedzone's end of the hand-over;
 `test_f_log_confidentiality.py` and `test_f_securelock_mark.py` run through

@@ -174,7 +174,7 @@ def s2(monkeypatch):
     """The securelock's suite-2 modules and answered loaded anew, answered's
     sleeps kept in `clock` (a _Time)."""
     monkeypatch.syspath_prepend(str(SRC))
-    names = ("suite2_key_set", "suite2_kem", "suite2_hpke", "suite2_handover", "log_text", "answered")
+    names = ("suite2_key_set", "suite2_kem", "suite2_hpke", "suite2_handover", "log_text", "answered", "etny_exec")
     for name in names:
         monkeypatch.delitem(sys.modules, name, raising=False)
     modules = SimpleNamespace(**{name: importlib.import_module(name) for name in names})
@@ -189,7 +189,7 @@ METHODS = ["write_ready", "read_trustedzone_bytes", "read_trustedzone_object", "
 
 def _app(s2, swift, **fields):
     cls = _compile(METHODS, namespace={"suite2_handover": s2.suite2_handover, "NAMES": s2.suite2_handover.NAMES,
-                                       "answered": s2.answered})
+                                       "answered": s2.answered, "text_bytes": s2.etny_exec.text_bytes})
     app = cls.__new__(cls)
     app.etny_bucket = "b"
     app.swift_stream_service = swift
@@ -512,7 +512,7 @@ def _marker(s2, store, names=None, kf=KF, kb=KB, order_id=4101):
     h = s2.suite2_handover
     cls = _compile(["mark_start", "__held_bytes", "__put", "__back", "save_result", "push_to_trustedzone"],
                    namespace={"suite2_handover": h, "NAMES": names or h.NAMES, "answered": s2.answered,
-                              "error_class": s2.log_text.error_class})
+                              "error_class": s2.log_text.error_class, "text_bytes": s2.etny_exec.text_bytes})
     app = cls.__new__(cls)
     app.etny_bucket, app.swift_stream_service = "b", store
     app.directions = h.Directions(kf, kb)
@@ -701,7 +701,7 @@ def _executor(s2, monkeypatch, mark_end=None, session=False, config=("five secon
                                  "def mark_start(self):\n    self.events.append(('mark',))\n    return self.mark_end\n",
                                  "def session_config(self):\n    self.events.append(('config',))\n"
                                  "    return self.config\n"],
-                   namespace={"TaskStatus": SimpleNamespace(SECURITY_VIOLATION=35),
+                   namespace={"TaskStatus": SimpleNamespace(SUCCESS=0, SECURITY_VIOLATION=35),
                               "NAMES": s2.suite2_handover.NAMES, "execute_task_v3": program, "json": json,
                               "securelock_probe": SimpleNamespace(PHASE_TASK="T"),
                               "result_digest": lambda result: "a digest"})

@@ -85,12 +85,6 @@ CONTROLS = ("close", "transfer")
 TRANSFER = "transfer"
 
 
-def _render(value):
-    if value is None:
-        return ""
-    return value if isinstance(value, str) else json.dumps(value, default=str)
-
-
 def _resolve_handler(base_globals):
     """The session input handler, from EITHER the namespaced `ecld.on_input`
     or the legacy bare `___etny_on_input___`. `ecld.on_input` wins if both are
@@ -140,19 +134,20 @@ class SecureLockSession:
 
     def _initial_run(self):
         """Mark the program's start (app.mark_start), then create the payload
-        context. Its own result is not a session output -- setup code runs,
-        a handler may get defined, state gets created. Its commits are held
-        until the first output's envelope. A clock the mark refuses ends the
-        session with the app's end of it, its code and text, as a payload
-        that cannot set up ends it: nothing runs and no session.ready is
-        written."""
+        context, a run of the payload as a task's (etny_exec.execute_task_v3,
+        its ends a task's) in the session's globals. Its own result is not a
+        session output -- setup code runs, a handler may get defined, state
+        gets created. Its commits are held until the first output's
+        envelope. A clock the mark refuses ends the session with the app's
+        end of it, its code and text, as a payload that cannot set up ends
+        it: nothing runs and no session.ready is written."""
         end = self.app.mark_start()
         if end is not None:
             return end
         if self.esr:
             ecld_state.begin_step()
         self._busy()
-        code, result = etny_exec.Exec(
+        code, result = etny_exec.execute_task_v3(
             self.app.payload_data, self.app.input_data, globals=self.globals)
         self._idle()
         logging.info(f"session: payload context created (code {code})")
@@ -163,9 +158,11 @@ class SecureLockSession:
         return None
 
     def _handle(self, seq, data):
-        """Deliver one input; returns (code, output), None for a handler that
-        hung past its budget, or TRANSFER when the transfer control arrived
-        while the handler ran. The handler runs on a worker thread, joined in
+        """Deliver one input; returns (code, output), the step's end as a task
+        of the same program would end (etny_exec.program_end), None for a
+        handler that hung past its budget, or TRANSFER when the transfer
+        control arrived while the handler ran. The handler runs on a worker
+        thread, joined in
         TICK_SECONDS slices with the control read between them, so a hung
         payload cannot outlive the timeout guard and a transfer stops the
         step. The worker itself cannot be interrupted: it is abandoned, the
@@ -185,10 +182,7 @@ class SecureLockSession:
         box = {}
 
         def work():
-            try:
-                box["out"] = (int(TaskStatus.SUCCESS), _render(handler(data)))
-            except Exception as e:
-                box["out"] = (int(TaskStatus.SYSTEM_ERROR), f"SESSION HANDLER ERROR: {e}")
+            box["out"] = etny_exec.program_end(lambda: handler(data), step=True)
 
         self._busy()
         worker = threading.Thread(target=work, daemon=True)

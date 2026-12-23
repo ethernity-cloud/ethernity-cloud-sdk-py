@@ -8,12 +8,11 @@ stderr (capsys) and every record the logging module receives, at any level,
 while the template's securelock runs as its __main__ block:
 
   - a plain task that succeeds;
-  - a payload that raises an error quoting its input, a SystemExit without
-    [code, data], and a SystemError without and with a chained SystemExit;
-  - the top-level error handler: a payload's code that is not an integer,
-    and a result str() refuses, whose failure report fails as well;
+  - a payload that raises an error quoting its input, a SystemExit, and a
+    SystemError without and with a chained result;
+  - a code of the program's own, and a result whose str() raises;
   - a session's input, output and summary, a session input that does not
-    decrypt as UTF-8, a session code that is not an integer, a
+    decrypt as UTF-8, a session code of the program's own, a
     session.config the store takes from a session input, globals whose
     handle raises at the readiness handshake, and a handler that raises a
     BaseException on its thread;
@@ -102,12 +101,12 @@ def test_a_payload_error_quoting_its_input_is_logged_by_class_and_stays_in_the_r
     assert _result_line(4, run.result) in run.messages
 
 
-def test_a_system_exit_without_code_and_data_is_logged_by_class(monkeypatch, capsys, tmp_path):
+def test_a_system_exit_is_logged_by_class(monkeypatch, capsys, tmp_path):
     run = _run(monkeypatch, capsys, tmp_path, f"'{PAYLOAD_MARK}'\nquit([ecld.input])\n")
-    _assert_nothing_of(run, _secrets_of(run), "a SystemExit without [code, data]")
+    _assert_nothing_of(run, _secrets_of(run), "a SystemExit")
     assert run.code == "1"
     assert run.result.startswith(f"SYSTEM_ERROR: SystemExit(['{INPUT}'])\nTraceback")
-    assert "SystemExit without a [code, data] result payload: SystemExit" in run.messages
+    assert "SystemExit in payload execution: SystemExit" in run.messages
 
 
 def test_a_system_error_is_logged_by_class(monkeypatch, capsys, tmp_path):
@@ -121,55 +120,43 @@ def test_a_system_error_is_logged_by_class(monkeypatch, capsys, tmp_path):
 
 RECOVERED = """'{mark}'
 try:
-    quit([{code}, '{result}'])
-except SystemExit:
+    ecld.result('{result}')
+except BaseException:
     raise SystemError('native fault over ' + ecld.input)
 """
 
 
-def test_a_system_error_over_a_chained_result_is_logged_by_class_without_the_code(monkeypatch, capsys, tmp_path):
-    run = _run(monkeypatch, capsys, tmp_path, RECOVERED.format(mark=PAYLOAD_MARK, code=0, result=RESULT))
-    _assert_nothing_of(run, _secrets_of(run), "a SystemError over a chained SystemExit")
-    assert (run.code, run.result) == ("0", RESULT)
-    assert ("SystemError raised during result unwind; recovered task result from chained "
-            "SystemExit. Native error: SystemError") in run.messages
+def test_a_system_error_over_a_chained_result_is_logged_by_class(monkeypatch, capsys, tmp_path):
+    run = _run(monkeypatch, capsys, tmp_path, RECOVERED.format(mark=PAYLOAD_MARK, result=RESULT))
+    _assert_nothing_of(run, _secrets_of(run), "a SystemError over a chained result")
+    assert run.code == "0" and json.loads(run.result)["data"] == RESULT
+    assert ("SystemError raised during result unwind; recovered task result from the chained "
+            "result. Native error: SystemError") in run.messages
 
 
-def test_a_chained_code_that_is_not_an_integer_is_logged_neither_by_the_recovery_nor_by_the_top_level_handler(
-        monkeypatch, capsys, tmp_path):
-    run = _run(monkeypatch, capsys, tmp_path, RECOVERED.format(mark=PAYLOAD_MARK, code=f"'{CODE}'", result=RESULT))
-    _assert_nothing_of(run, _secrets_of(run), "a chained code that is not an integer")
-    assert run.exit_code == 0 and run.code == "1"
-    assert run.result == f"ENCLAVE ERROR: invalid literal for int() with base 10: '{CODE}'"
-    assert ("SystemError raised during result unwind; recovered task result from chained "
-            "SystemExit. Native error: SystemError") in run.messages
-    assert "Error: ValueError" in run.messages
-
-
-def test_the_top_level_handler_logs_a_code_that_is_not_an_integer_by_class(monkeypatch, capsys, tmp_path):
+def test_a_code_of_the_program_s_own_is_the_program_s_failure_logged_by_class(monkeypatch, capsys, tmp_path):
     run = _run(monkeypatch, capsys, tmp_path, f"'{PAYLOAD_MARK}'\nquit(['{CODE}', '{RESULT}'])\n")
-    _assert_nothing_of(run, _secrets_of(run), "a code that is not an integer")
-    assert run.exit_code == 0 and run.code == "1"
-    assert run.result == f"ENCLAVE ERROR: invalid literal for int() with base 10: '{CODE}'"
-    assert "Error: ValueError" in run.messages
-    assert "failure reported (task_code=1)" in run.messages
+    _assert_nothing_of(run, _secrets_of(run), "a code of the program's own")
+    assert run.exit_code is None and run.code == "1"
+    assert run.result.startswith(f"SYSTEM_ERROR: SystemExit(['{CODE}', '{RESULT}'])\nTraceback")
+    assert "SystemExit in payload execution: SystemExit" in run.messages
 
 
 OPAQUE = """'{mark}'
 class _Opaque:
     def __str__(self):
         raise ValueError('{result}')
-quit([0, _Opaque()])
+ecld.result(_Opaque())
 """
 
 
-def test_a_result_str_refuses_is_logged_as_not_text_and_its_errors_by_class(monkeypatch, capsys, tmp_path):
+def test_a_result_whose_str_raises_is_the_program_s_failure_logged_by_class(monkeypatch, capsys, tmp_path):
     run = _run(monkeypatch, capsys, tmp_path, OPAQUE.format(mark=PAYLOAD_MARK, result=RESULT))
-    _assert_nothing_of(run, _secrets_of(run), "a result str() refuses")
-    assert run.exit_code == 0 and run.result is None
-    assert "TASK RESULT: code 0, not text" in run.messages
-    assert "Error: ValueError" in run.messages
-    assert "could not report the failure result: ValueError" in run.messages
+    _assert_nothing_of(run, _secrets_of(run), "a result whose str() raises")
+    assert run.exit_code is None and run.code == "4"
+    assert run.result.startswith(f"BASE_EXCEPTION: ValueError('{RESULT}')\nTraceback")
+    assert "BaseException in payload execution: ValueError" in run.messages
+    assert _result_line(4, run.result) in run.messages
 
 
 SESSION_PAYLOAD = f"""'{PAYLOAD_MARK}'
@@ -202,12 +189,12 @@ def test_a_session_input_that_does_not_decrypt_as_utf8_is_logged_by_class(monkey
     assert json.loads(run.result)["seen"] == 0
 
 
-def test_a_session_code_that_is_not_an_integer_is_logged_by_class(monkeypatch, capsys, tmp_path):
+def test_a_session_code_of_the_program_s_own_is_its_failure_logged_by_class(monkeypatch, capsys, tmp_path):
     run = _run(monkeypatch, capsys, tmp_path, f"'{PAYLOAD_MARK}'\nquit(['{CODE}', 'x'])\n", session=SESSION_CONFIG)
-    _assert_nothing_of(run, _secrets_of(run), "a session code that is not an integer")
+    _assert_nothing_of(run, _secrets_of(run), "a session code of the program's own")
     assert run.code == "1"
-    assert run.result == f"SESSION EXECUTOR ERROR: invalid literal for int() with base 10: '{CODE}'"
-    assert "session executor failed: ValueError" in run.messages
+    assert run.result.startswith(f"SYSTEM_ERROR: SystemExit(['{CODE}', 'x'])\nTraceback")
+    assert "SystemExit in payload execution: SystemExit" in run.messages
 
 
 def test_a_session_config_taken_from_a_session_input_is_refused_and_nothing_of_it_logged(monkeypatch, capsys,
@@ -245,8 +232,9 @@ ecld.on_input = _reply
 def test_a_handler_raising_a_base_exception_on_its_thread_is_logged_by_class(monkeypatch, capsys, tmp_path):
     run = _run(monkeypatch, capsys, tmp_path, THREAD_REFUSAL, session=SESSION_CONFIG, inputs=[SESSION_INPUT])
     _assert_nothing_of(run, _secrets_of(run), "a handler's BaseException")
-    assert "uncaught exception in a thread: _Refusal" in run.messages
-    assert json.loads(run.opened("session.output.0"))["data"] == "SESSION HANDLER LOST"
+    assert "BaseException in payload execution: _Refusal" in run.messages
+    output = json.loads(run.opened("session.output.0"))
+    assert output["code"] == 4 and output["data"].startswith(f"BASE_EXCEPTION: _Refusal('refused {SESSION_INPUT}')")
 
 
 def test_the_uncaught_exception_hooks_log_the_class_alone(monkeypatch, capsys, tmp_path):

@@ -57,7 +57,7 @@ def mods(monkeypatch):
     suite-2 modules loaded anew; answered's sleeps kept in `clock`."""
     monkeypatch.syspath_prepend(str(SRC))
     names = ("log_text", "answered", "bounded_http", "chain_rpc", "swift_stream_service", "suite2_key_set",
-             "suite2_kem", "suite2_hpke", "suite2_handover", "securelock_probe", "esr_local")
+             "suite2_kem", "suite2_hpke", "suite2_handover", "securelock_probe", "esr_local", "etny_exec")
     for name in names:
         monkeypatch.delitem(sys.modules, name, raising=False)
     modules = SimpleNamespace(**{name: importlib.import_module(name) for name in names})
@@ -184,7 +184,8 @@ def test_a_host_the_resolver_does_not_know_is_told_from_every_other_failure(mods
 def _store_app(mods, store, methods, **fields):
     h = mods.suite2_handover
     cls = _compile(methods + ["__held_bytes", "__get_file_bytes", "__put", "__back", "present"],
-                   namespace={"suite2_handover": h, "NAMES": h.NAMES, "answered": mods.answered, "time": mods.clock})
+                   namespace={"suite2_handover": h, "NAMES": h.NAMES, "answered": mods.answered, "time": mods.clock,
+                              "text_bytes": mods.etny_exec.text_bytes})
     app = cls.__new__(cls)
     app.etny_bucket, app.swift_stream_service, app.sealed_back = BUCKET, store, {}
     app.directions = h.Directions(KF, KB)

@@ -27,7 +27,7 @@ from cryptography.x509.extensions import UnrecognizedExtension
 from web3 import Web3
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 from web3.middleware import ExtraDataToPOAMiddleware
-from etny_exec import execute_task_v3, TaskStatus
+from etny_exec import execute_task_v3, TaskStatus, text_bytes
 from models import *
 from swift_stream_service import SwiftStreamService
 # Static import so PyInstaller's dependency analysis bundles it into binary-fs
@@ -573,10 +573,11 @@ class EtnySecureLock:
         return self.read_trustedzone_bytes(object_name).decode('utf-8')
 
     def push_to_trustedzone(self, text: str, object_name: str):
-        """`text` written for the trustedzone under `object_name`, a back
-        ECH2 object under Kb (__back), its bytes put until the store takes
-        them (__put)."""
-        self.__put(object_name, self.__back(object_name, text.encode('utf-8')))
+        """`text` written for the trustedzone under `object_name`, as the
+        bytes a text leaves the securelock as (text_bytes), a back ECH2
+        object under Kb (__back), its bytes put until the store takes them
+        (__put)."""
+        self.__put(object_name, self.__back(object_name, text_bytes(text)))
 
     def __back(self, object_name: str, plaintext: bytes) -> bytes:
         """The back object `object_name` of the run: `plaintext` sealed
@@ -1141,8 +1142,8 @@ class EtnySecureLock:
         result is written."""
         if self.directions is None:
             raise RuntimeError('the hand-over gave no back key: no result is written')
-        self.push_to_trustedzone(str(self.task_result), NAMES.result)
-        self.push_to_trustedzone(str(self.task_code), NAMES.result_code)
+        self.push_to_trustedzone(self.task_result, NAMES.result)
+        self.push_to_trustedzone(self.task_code, NAMES.result_code)
     def save_pub_cert(self):
         """The certificate put as cert.pem (__put, which makes the bucket
         first); where the enclave holds none, the bucket made alone, made
@@ -1215,8 +1216,11 @@ class EtnySecureLock:
             attestation = ecld_state.ledger_attestation()
         except Exception as e:
             logging.error(f"ESR ledger re-stamp skipped: {e}")
-        self.task_result = self._attach_task_attestation(
-            self.task_result, attestation, getattr(self, "task_binding", None))
+        # A result is what ecld_result makes, code 0 alone: the program's
+        # failure carries no binding, whatever its text.
+        if self.task_code == str(TaskStatus.SUCCESS):
+            self.task_result = self._attach_task_attestation(
+                self.task_result, attestation, getattr(self, "task_binding", None))
         # The code, and the result as the length and the SHA-256 of the text
         # save_result hands to the trustedzone; the result is encrypted for
         # the trustedzone and the data owner and is not logged.
