@@ -103,33 +103,49 @@ def bytes_of(value):
     return value.encode("utf-8") if isinstance(value, str) else value
 
 
-def _web3_modules(answers, events):
-    """web3 and web3.middleware: Web3(...).eth.contract(address=, abi=)
-    answers the calls of `answers[address]` through caller() and holds
-    `events[address]` as its events."""
+def web3_modules(answers, events, block_number=CLOCK_BLOCK):
+    """web3 and the modules of it the securelock imports, by name:
+    Web3(provider).eth.contract(address=, abi=) answers the calls of
+    `answers[address]` through caller(block_identifier=...) and holds
+    `events[address]` as its events, and eth.block_number is
+    `block_number`; web3.exceptions holds ContractLogicError and
+    BadFunctionCallOutput, web3.providers.base a JSONBaseProvider."""
     class _Contract:
         def __init__(self, functions, contract_events):
             self._functions = functions
             self.events = contract_events
 
-        def caller(self):
+        def caller(self, block_identifier=None):
             return SimpleNamespace(**self._functions)
 
     class Web3:
-        class HTTPProvider:
-            def __init__(self, url):
-                self.url = url
-
         def __init__(self, provider):
+            self.provider = provider
             self.middleware_onion = SimpleNamespace(inject=lambda *a, **k: None)
-            self.eth = SimpleNamespace(contract=lambda address, abi: _Contract(answers[address], events.get(address)))
+            self.eth = SimpleNamespace(contract=lambda address, abi: _Contract(answers[address], events.get(address)),
+                                       block_number=block_number)
+
+        @staticmethod
+        def to_checksum_address(address):
+            return address
+
+    class JSONBaseProvider:
+        pass
 
     web3 = types.ModuleType("web3")
     middleware = types.ModuleType("web3.middleware")
     middleware.ExtraDataToPOAMiddleware = object()
+    exceptions = types.ModuleType("web3.exceptions")
+    exceptions.ContractLogicError = type("ContractLogicError", (Exception,), {})
+    exceptions.BadFunctionCallOutput = type("BadFunctionCallOutput", (Exception,), {})
+    providers = types.ModuleType("web3.providers")
+    base = types.ModuleType("web3.providers.base")
+    base.JSONBaseProvider = JSONBaseProvider
+    providers.base = base
     web3.Web3 = Web3
-    web3.middleware = middleware
-    return web3, middleware
+    web3.middleware, web3.exceptions, web3.providers = middleware, exceptions, providers
+    return {"web3": web3, "web3.middleware": middleware, "web3.exceptions": exceptions, "web3.providers": providers,
+            "web3.providers.base": base}
 
 
 class _Records(logging.Handler):
@@ -168,7 +184,8 @@ def captured(capsys):
 
 
 def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, inputs=(), config_text=None,
-             fence=None, clock=CLOCK, flip=(), checksums=None, later=None, refuse=None, failing_checks=()):
+             fence=None, clock=CLOCK, flip=(), checksums=None, later=None, refuse=None, failing_checks=None,
+             chain=None, validator_registry="", environment=None):
     """The template's securelock run as __main__ over one order: `payload`
     and `input_data` sealed under Kf as the trustedzone hands them over once
     the securelock's ready object opened, the order's metadata their
@@ -180,8 +197,12 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     in `flip` are sealed with one bit of their last byte changed; `later`
     maps a back object's name to the forward objects (name, plaintext)
     sealed once the store took it; `refuse` maps a name to the number of its
-    first puts the store refuses; a presence check of a name in
-    `failing_checks` raises ConnectionError.
+    first puts the store refuses; `failing_checks` maps a name to the
+    number of its first presence checks that raise ConnectionError. `chain`
+    maps a contract's address to calls (name: function) that stand beside
+    or in the place of the order's; `validator_registry` is the
+    ValidatorRegistry the template bakes, none where empty; `environment`
+    holds variables of the process environment of the run.
 
     Returns what was written (text, and messages: the logging module's), the
     exit code, the keys of the hand-over, the store (its puts in order as
@@ -194,7 +215,7 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     kem, handover, key_set = mods["suite2_kem"].KEM, mods["suite2_handover"], mods["suite2_key_set"]
     _, sl_public = kem.key_pair(SL_SEED)
     tz_private, tz_public = kem.key_pair(TZ_SEED)
-    for name in ("models", "log_text"):
+    for name in ("models", "log_text", "answered", "bounded_http", "chain_rpc"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     monkeypatch.setattr(mods["etny_session_exec"], "TICK_SECONDS", 0.02)
     monkeypatch.setattr(mods["securelock_probe"], "HEARTBEAT_PERIOD_SECONDS", 0.02)
@@ -206,6 +227,8 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     for name in ("ESR_CONTRACT_ADDRESS", "ECAS_CAS_QUOTE", "ECAS_ATTEST_SESSION", "ECAS_ENCLAVE_NONCE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("ETNY_ORDER_ID", str(ORDER_ID))
+    for name, value in (environment or {}).items():
+        monkeypatch.setenv(name, value)
 
     sha = lambda text: hashlib.sha256(bytes_of(text)).hexdigest()
     task_text = json.dumps({"order_id": ORDER_ID, "challenge": CHALLENGE, "caller": OWNER, "handover": 3},
@@ -226,6 +249,7 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     forward += [(f"session.input.{seq}.securelock", data) for seq, data in enumerate(inputs)]
     later = dict(later or {})
     refused = dict(refuse or {})
+    unanswered = dict(failing_checks or {})
 
     class _Trustedzone(mods["esr_local"].MemSwift):
         """The store, and the trustedzone's end of the hand-over: once the
@@ -269,7 +293,8 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
             return super().get_file_content_bytes(bucket, object_name)
 
         def is_object_in_bucket(self, bucket, object_name):
-            if object_name in failing_checks:
+            if unanswered.get(object_name, 0) > 0:
+                unanswered[object_name] -= 1
                 raise ConnectionError(f"the store did not answer for {object_name}")
             return super().is_object_in_bucket(bucket, object_name)
 
@@ -300,16 +325,17 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
             "trustedZoneImageKeySet": lambda image_hash, suite: key_set.build_value(tz_public, 1),
         },
     }
+    for address, calls in (chain or {}).items():
+        answers[address] = dict(answers.get(address, {}), **calls)
 
     def request_logs(from_block, to_block, argument_filters):
         held = (from_block, to_block, argument_filters) == (REQUEST_BLOCK, REQUEST_BLOCK, {"doRequestId": DO_REQUEST})
         return [{"args": dict(strings, doRequestId=DO_REQUEST)}] if held else []
 
     events = {POX: SimpleNamespace(DORequestData=SimpleNamespace(get_logs=request_logs))}
-    web3, middleware = _web3_modules(answers, events)
     swift = types.ModuleType("swift_stream_service")
     swift.SwiftStreamService = lambda *args, **kwargs: store
-    for name, module in (("web3", web3), ("web3.middleware", middleware), ("swift_stream_service", swift)):
+    for name, module in dict(web3_modules(answers, events), swift_stream_service=swift).items():
         monkeypatch.setitem(sys.modules, name, module)
 
     files = {KEY_FILE: tmp_path / "key.pem", CERT_FILE: tmp_path / "cert.pem", SEED_FILE: tmp_path / "SUITE2_KEY"}
@@ -326,7 +352,7 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
         raise SystemExit(code)
 
     source = TEMPLATE.read_text(encoding="utf-8")
-    for token, value in RENDERED.items():
+    for token, value in dict(RENDERED, __VALIDATOR_REGISTRY_ADDRESS__=validator_registry).items():
         source = source.replace(token, value)
     assert not re.search(r"__[A-Z][A-Z0-9_]*__", source), "every token of the template is rendered"
     namespace = {"__name__": "__main__", "__file__": str(SRC / "securelock.py"),

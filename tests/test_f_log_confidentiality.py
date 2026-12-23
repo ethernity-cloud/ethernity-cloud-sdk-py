@@ -139,7 +139,7 @@ def test_a_chained_code_that_is_not_an_integer_is_logged_neither_by_the_recovery
         monkeypatch, capsys, tmp_path):
     run = _run(monkeypatch, capsys, tmp_path, RECOVERED.format(mark=PAYLOAD_MARK, code=f"'{CODE}'", result=RESULT))
     _assert_nothing_of(run, _secrets_of(run), "a chained code that is not an integer")
-    assert run.exit_code == 1 and run.code == "1"
+    assert run.exit_code == 0 and run.code == "1"
     assert run.result == f"ENCLAVE ERROR: invalid literal for int() with base 10: '{CODE}'"
     assert ("SystemError raised during result unwind; recovered task result from chained "
             "SystemExit. Native error: SystemError") in run.messages
@@ -149,7 +149,7 @@ def test_a_chained_code_that_is_not_an_integer_is_logged_neither_by_the_recovery
 def test_the_top_level_handler_logs_a_code_that_is_not_an_integer_by_class(monkeypatch, capsys, tmp_path):
     run = _run(monkeypatch, capsys, tmp_path, f"'{PAYLOAD_MARK}'\nquit(['{CODE}', '{RESULT}'])\n")
     _assert_nothing_of(run, _secrets_of(run), "a code that is not an integer")
-    assert run.exit_code == 1 and run.code == "1"
+    assert run.exit_code == 0 and run.code == "1"
     assert run.result == f"ENCLAVE ERROR: invalid literal for int() with base 10: '{CODE}'"
     assert "Error: ValueError" in run.messages
     assert "failure reported (task_code=1)" in run.messages
@@ -166,7 +166,7 @@ quit([0, _Opaque()])
 def test_a_result_str_refuses_is_logged_as_not_text_and_its_errors_by_class(monkeypatch, capsys, tmp_path):
     run = _run(monkeypatch, capsys, tmp_path, OPAQUE.format(mark=PAYLOAD_MARK, result=RESULT))
     _assert_nothing_of(run, _secrets_of(run), "a result str() refuses")
-    assert run.exit_code == 1 and run.result is None
+    assert run.exit_code == 0 and run.result is None
     assert "TASK RESULT: code 0, not text" in run.messages
     assert "Error: ValueError" in run.messages
     assert "could not report the failure result: ValueError" in run.messages

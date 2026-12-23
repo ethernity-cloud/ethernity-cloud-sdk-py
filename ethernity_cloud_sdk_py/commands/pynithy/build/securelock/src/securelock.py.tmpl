@@ -4,7 +4,6 @@ import binascii
 import hashlib
 import hmac
 import os
-import io
 import time
 import datetime
 from datetime import timedelta
@@ -19,7 +18,6 @@ import json
 import secrets  # CAS attestation challenge nonce
 import sys
 import threading
-import urllib.request  # enclave-initiated CAS attestation endpoint
 from cryptography import x509
 from cryptography.x509.oid import NameOID
 from cryptography.hazmat.primitives import serialization, hashes
@@ -27,6 +25,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.backends import default_backend
 from cryptography.x509.extensions import UnrecognizedExtension
 from web3 import Web3
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 from web3.middleware import ExtraDataToPOAMiddleware
 from etny_exec import execute_task_v3, TaskStatus
 from models import *
@@ -34,6 +33,9 @@ from swift_stream_service import SwiftStreamService
 # Static import so PyInstaller's dependency analysis bundles it into binary-fs
 # (a lazy import inside a function is invisible to the freeze and would fail
 # only at runtime, inside the enclave, where it cannot be diagnosed).
+import answered
+import bounded_http
+import chain_rpc
 import esr_wallet
 import securelock_probe
 import suite2_handover
@@ -63,6 +65,19 @@ def _log_uncaught_thread_exception(args):
 
 sys.excepthook = _log_uncaught_exception
 threading.excepthook = _log_uncaught_thread_exception
+
+
+class CasRefused(ValueError):
+    """The CAS check's end on an answer that refuses the CAS that provisioned
+    this enclave: the process ends before the ready object, nothing
+    written."""
+
+
+class CasUnanswered(Exception):
+    """The CAS check's end where a read of the registry, of the CAS's
+    endpoints, or every endpoint's challenge got no answer: the process ends
+    with status 1 before the ready object, so that its next start attests
+    anew."""
 
 
 class EtnySecureLock:
@@ -104,8 +119,6 @@ class EtnySecureLock:
         self.print_env()
     def __set_initializers(self):
         self.is_valid_client_data = False
-        self.result_file = '/app/result.txt'
-        self.transaction_file = '/app/transaction.txt'
         # Chain identity, substituted at BUILD by pyfreeze.sh from the selected
         # network. These were bloxberg literals, which the sed calls could not
         # replace, so every enclave shipped pointing at bloxberg's protocol and
@@ -133,6 +146,12 @@ class EtnySecureLock:
         self.psk = None
         self.psk_id = None
         self.directions = None
+        # The back objects sealed in this run, by name: each is sealed once
+        # and its bytes put until the store takes them.
+        self.sealed_back = {}
+        # The block the first answer of the order's facts was read at; every
+        # later read of them names a block not below it.
+        self.facts_block = None
         # The ready object and heartbeat (securelock_probe), started once the
         # trustedzone bound the task; None without a binding.
         self.probe = None
@@ -420,18 +439,33 @@ class EtnySecureLock:
             if key not in os.environ:
                 os.environ[key] = value
 
-    def load_order_metadata(self, max_retries: int = 5):
-        """The order and its DO request from the PoX contract, in up to
-        max_retries attempts; the last failure is the task's SYSTEM_ERROR."""
-        for attempt in range(max_retries):
-            try:
-                self.get_do_request_metadata()
-                return
-            except Exception as e:
-                if attempt == max_retries - 1:
-                    self.task_code = TaskStatus.SYSTEM_ERROR
-                    self.task_result = f'Failed to fetch metadata after {max_retries} attempts: {str(e)}'
-                    raise ValueError(self.task_result)
+    def load_order_metadata(self):
+        """The order (_getOrder) and its DO request's strings
+        (request_strings) with the order's data owner, each read through
+        __fact. Strings the request's reading refuses (models: a payload or
+        input string that is not of suite 2) raise ValueError."""
+        order = Order(self.__fact('_getOrder', lambda block: self.etny.caller(block_identifier=block)
+                                  ._getOrder(self.order_id)), self.order_id)
+        strings = self.__fact("the DO request's strings", lambda block: self.request_strings(order.do_req, block))
+        self._metadata = DOReqMetadata((order.do_owner,) + strings, order.do_req)
+        self.order_metadata = order
+
+    def __fact(self, label, read):
+        """read(block), a read of the order's facts made again until it
+        answers (answered.until_answered; spec handover.json start.reads):
+        each attempt names a block not below the one the first answer was
+        read at, the newest block the RPC numbers or facts_block where that
+        is higher. An attempt that raises, a revert of a read of an order or
+        a request the answering replica does not know among them, is no
+        answer."""
+        def attempt():
+            newest = int(self.w3.eth.block_number)
+            block = newest if self.facts_block is None else max(newest, self.facts_block)
+            answer = read(block)
+            if self.facts_block is None:
+                self.facts_block = block
+            return answer
+        return answered.until_answered(attempt, label)
 
     def prepare_task(self):
         """Before the payload wait, the first steps of the hand-over of suite
@@ -440,7 +474,7 @@ class EtnySecureLock:
         read and checked. A step that fails raises: no ready object is
         written and nothing runs."""
         self.load_order_metadata()
-        self.wait_for_trustedzone(self.etny_bucket, NAMES.task)
+        self.wait_for_trustedzone(NAMES.task)
         self.__open_task()
         self.__read_trustedzone_key()
 
@@ -466,25 +500,48 @@ class EtnySecureLock:
         the baked ValidatorRegistry's keyStore()."""
         return not self.validator_registry_address or self.validator_registry_address.startswith('__')
 
+    @staticmethod
+    def __view(label, call):
+        """call(), a view of the key set's reads made again until it answers
+        (answered.until_answered); a call that reverts, or answers no data
+        (a contract without the view), answers None."""
+        def read():
+            try:
+                return call()
+            except (ContractLogicError, BadFunctionCallOutput):
+                return None
+        return answered.until_answered(read, label)
+
     def __read_trustedzone_key(self):
         """The trustedzone's suite-2 key: the key set of the newest
         certified entry of the trustedzone's name (field 2 of the request's
         image string) in the Image Registry, checked by K1 to K7, or K1 to K5
-        on the -unsafe road. Raises on a value that fails."""
+        on the -unsafe road, each view read through __view: no entry (a
+        revert) is an empty key set, no session name the empty name, no key
+        store and no record of it the record of version 0. Raises on a value
+        that fails."""
         name = self._metadata.trustedzone_image_name
-        tz_hash = self.image_registry.caller().getLatestTrustedZoneImageCertPublicKey(name, 'v3')[0]
+        newest = self.__view("the newest entry of the trustedzone's name",
+                             lambda: self.image_registry.caller().getLatestTrustedZoneImageCertPublicKey(name, 'v3'))
+        tz_hash = None if newest is None else newest[0]
         registry = self.w3.eth.contract(address=self.image_registry_address, abi=self.KEY_SET_ABI).caller()
-        value = bytes(registry.trustedZoneImageKeySet(tz_hash, self.SUITE))
-        if self.unsafe_road():
-            why = suite2_key_set.value_refusal(value)
-        else:
-            session = registry.getTrustedZoneImageSession(tz_hash)
-            validator_registry = self.w3.eth.contract(
-                address=self.w3.to_checksum_address(self.validator_registry_address), abi=self.KEY_STORE_ABI)
-            store = self.w3.eth.contract(address=validator_registry.caller().keyStore(),
-                                         abi=self.KEY_STORE_ABI).caller()
-            why = suite2_key_set.attested_refusal(
-                value, session, lambda record: tuple(store.identityKey(record)[:2]))
+        value = b'' if tz_hash is None else bytes(self.__view(
+            "the trustedzone's key set", lambda: registry.trustedZoneImageKeySet(tz_hash, self.SUITE)) or b'')
+        why = suite2_key_set.value_refusal(value)
+        if why is None and not self.unsafe_road():
+            session = self.__view("the trustedzone's session name",
+                                  lambda: registry.getTrustedZoneImageSession(tz_hash)) or ''
+
+            def record_of(record):
+                validator_registry = self.w3.eth.contract(
+                    address=self.w3.to_checksum_address(self.validator_registry_address), abi=self.KEY_STORE_ABI)
+                address = self.__view('the key store', lambda: validator_registry.caller().keyStore())
+                store = None if address is None else self.w3.eth.contract(address=address,
+                                                                          abi=self.KEY_STORE_ABI).caller()
+                answer = None if store is None else self.__view(
+                    f'the key-set record {record}', lambda: store.identityKey(record))
+                return (0, b'') if answer is None else tuple(answer[:2])
+            why = suite2_key_set.attested_refusal(value, session, record_of)
         if why is not None:
             raise ValueError(f"the key set of trustedzone image {tz_hash} ({name}) is refused ({why})")
         self.trustedzone_key = suite2_key_set.public_key(value)
@@ -492,10 +549,11 @@ class EtnySecureLock:
         logging.info(f"trustedzone key set taken: {tz_hash}, keyVersion {self.trustedzone_key_version}")
 
     def write_ready(self, plaintext: str):
-        """The hand-over's ready object: `plaintext` sealed as an envelope of
-        kind 0x06 in mode PSK to the trustedzone's key, with fresh
-        encapsulation randomness, and written under its store name; Kf and
-        Kb kept for the run. A refused put raises."""
+        """The hand-over's ready object: `plaintext` sealed once as an
+        envelope of kind 0x06 in mode PSK to the trustedzone's key, with
+        fresh encapsulation randomness, and its bytes put under its store
+        name until the store takes them (__put); Kf and Kb kept for the
+        run."""
         envelope, kf, kb = suite2_handover.seal_ready(
             self.trustedzone_key, self.trustedzone_key_version, self.order_id, plaintext.encode('utf-8'),
             self.psk, self.psk_id, self.chain_id, self.smart_contract_address)
@@ -516,8 +574,18 @@ class EtnySecureLock:
 
     def push_to_trustedzone(self, text: str, object_name: str):
         """`text` written for the trustedzone under `object_name`, a back
-        ECH2 object sealed under Kb. A refused put raises."""
-        self.__put(object_name, self.directions.write(object_name, text.encode('utf-8')))
+        ECH2 object under Kb (__back), its bytes put until the store takes
+        them (__put)."""
+        self.__put(object_name, self.__back(object_name, text.encode('utf-8')))
+
+    def __back(self, object_name: str, plaintext: bytes) -> bytes:
+        """The back object `object_name` of the run: `plaintext` sealed
+        under Kb under the run's next counter at its first write, the bytes
+        of that first sealing at every later one (spec handover.json
+        objects.backSealed)."""
+        if object_name not in self.sealed_back:
+            self.sealed_back[object_name] = self.directions.write(object_name, plaintext)
+        return self.sealed_back[object_name]
 
     def start_probe(self):
         """The ready object and the heartbeat of the task. The probe is kept
@@ -669,70 +737,45 @@ class EtnySecureLock:
         except ValueError as refused:
             logging.error(str(refused))
             return self.CLOCK_END
-        mark = self.directions.write(NAMES.started, clock)
-        while True:
-            try:
-                self.__put(NAMES.started, mark)
-                break
-            except Exception as error:
-                logging.error(f'{NAMES.started} not taken by the store ({error_class(error)}); put again in 1 s')
-                time.sleep(1)
+        self.__put(NAMES.started, self.__back(NAMES.started, clock))
         logging.info(f'the program starts at block {block}')
         return None
 
     def __held_bytes(self, object_name: str):
         """The bytes the store holds under `object_name`; None where its
-        answer is that it holds none (a refusal with no error, or with an
-        error of code NoSuchKey). A read the store does not answer, one
-        that raises or answers another error, is made again every
-        second."""
-        while True:
-            try:
-                status, answer = self.swift_stream_service.get_file_content_bytes(self.etny_bucket, object_name)
-            except Exception as error:
-                status, answer = None, error
-            if status:
-                return answer
-            if status is False and getattr(answer, 'code', None) in (None, 'NoSuchKey'):
-                return None
-            logging.error(f'the store did not answer the read of {object_name} ({error_class(answer)}); '
-                          'read again in 1 s')
-            time.sleep(1)
+        answer is that it holds none (answered.stored). The read is made
+        again until answered."""
+        return answered.until_answered(
+            lambda: answered.stored(self.swift_stream_service, self.etny_bucket, object_name),
+            f'the read of {object_name}')
+
+    def present(self, object_name: str) -> bool:
+        """Whether the store holds `object_name` (answered.present), the
+        check made again until answered."""
+        return answered.until_answered(
+            lambda: answered.present(self.swift_stream_service, self.etny_bucket, object_name),
+            f'the presence check of {object_name}')
 
     def wait_for_payload_and_input(self):
         logging.info('Waiting for payload and input')
-        self.wait_for_trustedzone(self.etny_bucket, NAMES.payload)
-        self.wait_for_trustedzone(self.etny_bucket, NAMES.input)
+        self.wait_for_trustedzone(NAMES.payload)
+        self.wait_for_trustedzone(NAMES.input)
 
-    def wait_for_trustedzone(self, bucket_name: str, object_name: str):
-        """Waits until the store holds `object_name`, checking once a second
-        with no end of its own: the node agent stops the run of an order
-        that ended. A presence check the store does not answer, one that
-        raises or answers an error, is an absent object at that second."""
-        logging.info(f'Checking if object {object_name} exists in bucket {bucket_name}')
-        while True:
-            time.sleep(1)
-            try:
-                status, _ = self.swift_stream_service.is_object_in_bucket(bucket_name, object_name)
-            except Exception:
-                status = False
-            if status:
-                break
+    def wait_for_trustedzone(self, object_name: str):
+        """Waits until the store holds `object_name`, one presence check
+        (present) every answered.INTERVAL_SECONDS, with no end of its own:
+        the node agent stops the run of an order that ended."""
+        logging.info(f'Checking if object {object_name} exists in bucket {self.etny_bucket}')
+        while not self.present(object_name):
+            time.sleep(answered.INTERVAL_SECONDS)
         logging.info('trusted zone finished the upload')
-    def get_do_request_metadata(self):
-        """The order (_getOrder) and its DO request's strings
-        (request_strings) with the order's data owner."""
-        order = Order(self.etny.caller()._getOrder(self.order_id), self.order_id)
-        self._metadata = DOReqMetadata((order.do_owner,) + self.request_strings(order.do_req), order.do_req)
-        self.order_metadata = order
-
-    def request_strings(self, do_req):
+    def request_strings(self, do_req, block):
         """The four strings of DO request `do_req` (metadata1 to metadata4)
         as a tuple: those of the one DORequestData log of the request in the
-        block its getDORequestStamp names (createdBlock; spec
-        abi-selectors.json removed, _getDORequestMetadata). Raises
+        block its getDORequestStamp, read at `block`, names (createdBlock;
+        spec abi-selectors.json removed, _getDORequestMetadata). Raises
         ValueError where that block holds no such log or more than one."""
-        created = int(self.etny.caller().getDORequestStamp(int(do_req))[7])
+        created = int(self.etny.caller(block_identifier=int(block)).getDORequestStamp(int(do_req))[7])
         logs = self.etny.events.DORequestData.get_logs(
             from_block=created, to_block=created, argument_filters={"doRequestId": int(do_req)})
         if len(logs) != 1:
@@ -750,24 +793,41 @@ class EtnySecureLock:
         logging.info(f'web3 provider: {self.web3_provider}')
         logging.info(f'order id: {self.order_id}')
     def init_web3(self):
-        self.w3 = Web3(Web3.HTTPProvider(self.web3_provider))
+        """web3 over chain_rpc's provider: each request made once, ended
+        chain_rpc.CHAIN_CALL_SECONDS after it was made."""
+        self.w3 = Web3(chain_rpc.ChainProvider(self.web3_provider))
         self.w3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
         self.etny = self.w3.eth.contract(address=self.smart_contract_address,
                                          abi=self.contract_abi)
         self.image_registry = self.w3.eth.contract(address=self.image_registry_address,
                                                    abi=self.image_registry_abi)
 
-    def _cas_endpoints_from_chain(self, cas_address):
-        """Endpoints for a CAS, read FROM CHAIN -- never from the environment.
+    # The attempts of a read of the CAS check (__cas_read) and the seconds
+    # between two; the seconds of one endpoint's challenge and the most bytes
+    # of its answer.
+    CAS_READ_ATTEMPTS = 3
+    CAS_READ_PAUSE_SECONDS = 5
+    CAS_CHALLENGE_SECONDS = 20
+    CAS_ANSWER_MAX_BYTES = 1048576
 
-        The node operator controls the host and everything the enclave is
-        handed, so the address to dial must come from the ValidatorRegistry
-        itself. /onion3 is preferred, then the rest, matching the node-side
-        resolver. Returns REST base URLs.
-        """
-        # Endpoints live in the CasKeyStore the registry names via keyStore();
-        # the registry's own forwarders were removed when it reached the
-        # EIP-170 size limit.
+    def __cas_read(self, label, read):
+        """read() of the CAS check in CAS_READ_ATTEMPTS attempts
+        CAS_READ_PAUSE_SECONDS apart (answered.until_answered): its first
+        answer; CasUnanswered once no attempt answered."""
+        try:
+            return answered.until_answered(read, label, attempts=self.CAS_READ_ATTEMPTS,
+                                           pause=self.CAS_READ_PAUSE_SECONDS)
+        except answered.Unanswered:
+            raise CasUnanswered(label) from None
+
+    def _cas_endpoints_from_chain(self, cas_address):
+        """The REST origins of a CAS, read FROM CHAIN -- never from the
+        environment: the multiaddrs of `cas_address` in the CasKeyStore the
+        baked ValidatorRegistry names (keyStore(), multiaddrsOf), read
+        through __cas_read. A multiaddr /<kind>/<host>/tcp/<enclave port>
+        gives http://<host>:<8081 + (enclave port - 18765)>; the dns4, dns6,
+        dns, ip4 and ip6 entries come first, in their order, then the onion3
+        entries."""
         registry_abi = [
             {"name": "keyStore", "type": "function", "stateMutability": "view",
              "inputs": [], "outputs": [{"type": "address"}]},
@@ -776,15 +836,14 @@ class EtnySecureLock:
             {"name": "multiaddrsOf", "type": "function", "stateMutability": "view",
              "inputs": [{"type": "address"}], "outputs": [{"type": "string[]"}]},
         ]
-        try:
+
+        def read():
             vr = self.w3.eth.contract(
                 address=self.w3.to_checksum_address(self.validator_registry_address),
                 abi=registry_abi)
             store = self.w3.eth.contract(address=vr.caller().keyStore(), abi=store_abi)
-            mas = store.caller().multiaddrsOf(self.w3.to_checksum_address(cas_address))
-        except Exception as e:
-            logging.warning(f'CAS attestation: reading the CAS endpoints from chain failed: {e}')
-            return []
+            return store.caller().multiaddrsOf(self.w3.to_checksum_address(cas_address))
+        mas = self.__cas_read(f'the endpoints of the CAS {cas_address}', read)
         onion, rest = [], []
         for ma in mas:
             parts = [p for p in str(ma).split('/') if p]
@@ -795,9 +854,8 @@ class EtnySecureLock:
                 port = int(port)
             except ValueError:
                 continue
-            # REST pairing convention: a CAS publishes its enclave port only,
-            # and its REST port sits at the same offset from the in-container
-            # pair 18765/8081 (19768 -> 9084).
+            # A CAS publishes its enclave port only, and its REST port sits at
+            # the same offset from the in-container pair 18765/8081.
             rest_port = 8081 + (port - 18765)
             if not 1 <= rest_port <= 65535:
                 continue
@@ -806,7 +864,29 @@ class EtnySecureLock:
                 onion.append(f'http://{host}:{rest_port}')
             elif kind in ('dns4', 'dns6', 'dns', 'ip4', 'ip6'):
                 rest.append(f'http://{host}:{rest_port}')
-        return onion + rest
+        return rest + onion
+
+    # The answer of an endpoint to the challenge: a 200 whose body is a JSON
+    # object holding `quote`, a string of hex digits.
+    QUOTE_FORM = re.compile(r'(?:[0-9a-fA-F]{2})*')
+
+    def _challenge_answer(self, url, payload):
+        """The quote of one endpoint's answer to the challenge `payload`
+        (bounded_http, CAS_CHALLENGE_SECONDS, at most CAS_ANSWER_MAX_BYTES):
+        its bytes, None for no answer, an answer of another status or a
+        body out of the form of QUOTE_FORM's."""
+        try:
+            status, body = bounded_http.exchange(url, 'POST', {'Content-Type': 'application/json'}, payload,
+                                                 self.CAS_CHALLENGE_SECONDS, max_body_bytes=self.CAS_ANSWER_MAX_BYTES)
+            doc = json.loads(body.decode('utf-8')) if status == 200 else None
+        except (bounded_http.CallError, ValueError) as e:
+            logging.warning(f'CAS check: {url} gave no answer ({e.__class__.__name__})')
+            return None
+        if not isinstance(doc, dict) or not isinstance(doc.get('quote'), str) \
+                or not self.QUOTE_FORM.fullmatch(doc['quote']):
+            logging.warning(f'CAS check: {url} gave no answer of the form (status {status})')
+            return None
+        return bytes.fromhex(doc['quote'])
 
     def challenge_cas(self, cas_address, registered_mrenclave, registered_cert):
         """
@@ -820,7 +900,9 @@ class EtnySecureLock:
         sha256(session || nonce || cas_addr || cert_hash). A captured
         environment stops working when its session closes; a captured
         RESPONSE cannot match a different nonce. Returns None on success,
-        else the failure reason.
+        else the reason of a refusing answer. An endpoint that gives no
+        answer of the form (_challenge_answer) is passed over for the next;
+        with none left that answered, raises CasUnanswered.
         """
         session_id = os.environ.get('ECAS_ATTEST_SESSION', '')
         if not session_id:
@@ -833,27 +915,14 @@ class EtnySecureLock:
         env_nonce_hex = os.environ.get('ECAS_ENCLAVE_NONCE', '')
         payload = json.dumps({'session': session_id, 'nonce': nonce.hex(),
                               'env_nonce': env_nonce_hex}).encode()
-
-
-
         endpoints = self._cas_endpoints_from_chain(cas_address)
         if not endpoints:
             return 'the CAS publishes no dialable endpoint on chain'
-        last = 'no endpoint answered'
         for base in endpoints:
             url = f'{base}/attest/session'
-            try:
-                req = urllib.request.Request(
-                    url, data=payload, headers={'Content-Type': 'application/json'})
-                with urllib.request.urlopen(req, timeout=20) as r:
-                    doc = json.loads(r.read().decode('utf-8', 'replace'))
-            except Exception as e:
-                last = f'{url}: {e}'
+            quote = self._challenge_answer(url, payload)
+            if quote is None:
                 continue
-            try:
-                quote = bytes.fromhex(doc.get('quote', ''))
-            except ValueError:
-                return f'{url}: challenge quote is not hex'
             if len(quote) < 48 + 384:
                 return f'{url}: challenge quote too short ({len(quote)} bytes)'
             rd = quote[368:432]
@@ -893,12 +962,14 @@ class EtnySecureLock:
                 f'CAS CHALLENGE PASSED: {base} signed our session+nonce with a '
                 f'fresh quote (MRENCLAVE {qmr[:16]}...)')
             return None
-        return f'CAS challenge failed: {last}'
+        logging.warning(f'CAS check: no endpoint of the CAS {cas_address} answered the challenge')
+        raise CasUnanswered(f'the attestation challenge of the CAS {cas_address}')
 
     def verify_cas_attestation(self):
         """
         Verify the CAS that provisioned this enclave (the OUTBOUND half of
-        trust; the CAS attesting us is the inbound half).
+        trust; the CAS attesting us is the inbound half), where the build
+        bakes a ValidatorRegistry.
 
         The CAS injects ECAS_CAS_QUOTE into the session environment -- a DCAP
         quote whose report_data binds its EGETKEY validator address (bytes
@@ -909,27 +980,21 @@ class EtnySecureLock:
         equal the registered certHash. Evicting a CAS on-chain therefore
         revokes it HERE on the next task, without redeploying enclaves.
 
-        STRICT: a missing quote, an invalid one, and an unreachable
-        registry (after retries) are all the same terminal fault (refund);
-        there is no softening knob -- the session env comes from the CAS
-        itself. Debug-signed CAS quotes are tolerated on testnet builds
-        only. The quote's ECDSA/PCK signature
+        STRICT: a missing quote, an invalid one and a debug-signed CAS are
+        refusing answers: CasRefused, before the ready object, nothing
+        written. A read of the registry or of the CAS's endpoints no attempt
+        answers (__cas_read), or a challenge no endpoint answers, raises
+        CasUnanswered. The quote's ECDSA/PCK signature
         chain is NOT yet verified in-enclave; what this binds is
         quote-contents <-> on-chain record, which is the revocation path.
         """
         registry = self.validator_registry_address
-        self.cas_attestation_fault = None
 
         def fault(reason):
-            # TERMINAL: registry present -> a CAS quote is MANDATORY, so a
-            # MISSING quote is as damning as a wrong one. Recorded here and
-            # adjudicated in execute() before the payload runs -- the task
-            # then ends with CAS_ATTESTATION_FAULT (40). The trustedzone
-            # adopts no refund code from the securelock (its SECURELOCK_CODES
-            # exclude 40), so the order ends as a dApp fault,
-            # SECURITY_VIOLATION (35), without a refund.
+            # A registry is baked: a CAS quote is MANDATORY, so a MISSING
+            # quote is as damning as a wrong one.
             logging.error(f'CAS ATTESTATION INVALID: {reason}')
-            self.cas_attestation_fault = reason
+            raise CasRefused(reason)
 
         if not registry or registry.startswith('__'):
             logging.info('CAS attestation: no ValidatorRegistry for this network; skipping')
@@ -978,34 +1043,17 @@ class EtnySecureLock:
                          {"name": "teeType", "type": "uint16"},
                          {"name": "operator", "type": "address"}]},
         ]
-        last_err = None
-        cas_address, bound_cert, active, record = None, None, False, None
-        for _attempt in range(3):
-            try:
-                vr = self.w3.eth.contract(address=self.w3.to_checksum_address(registry),
-                                          abi=vr_abi)
-                # Whichever layout names an ACTIVE validator is the real one.
-                for cand_addr, cand_cert in cas_candidates:
-                    if vr.caller().isValidator(cand_addr):
-                        cas_address, bound_cert = cand_addr, cand_cert
-                        active = True
-                        record = vr.caller().validators(cand_addr)
-                        break
-                if not active:
-                    # Both layouts resolved to non-validators: report the
-                    # fresh-layout address, which is what a current CAS sends.
-                    cas_address, bound_cert = cas_candidates[0]
-                last_err = None
-                break
-            except Exception as e:
-                last_err = e
-                time.sleep(5)
-        if last_err is not None:
-            # The enclave already depends on this chain for its order
-            # metadata, so an unreachable registry is not a new fragility --
-            # and treating it softly would let an operator bypass the check
-            # by firewalling the RPC.
-            return fault(f'ValidatorRegistry {registry} unreachable after 3 attempts: {last_err}')
+        def registry_answer():
+            vr = self.w3.eth.contract(address=self.w3.to_checksum_address(registry), abi=vr_abi)
+            # Whichever layout names an ACTIVE validator is the real one.
+            for cand_addr, cand_cert in cas_candidates:
+                if vr.caller().isValidator(cand_addr):
+                    return cand_addr, cand_cert, True, vr.caller().validators(cand_addr)
+            # Both layouts resolved to non-validators: report the
+            # fresh-layout address, which is what a current CAS sends.
+            return cas_candidates[0][0], cas_candidates[0][1], False, None
+        cas_address, bound_cert, active, record = self.__cas_read(f'the ValidatorRegistry {registry}',
+                                                                  registry_answer)
         if not active:
             return fault(f'CAS {cas_address} is NOT an active validator')
         registered_mr = record[0].hex()
@@ -1063,9 +1111,9 @@ class EtnySecureLock:
                     f'{report_data[0:32].hex()[:16]}...)')
             logging.info('CAS environment binding OK: quote commits to '
                          f'attestation session {session_id[:16]}...')
-        # SGX ATTRIBUTES.FLAGS bit 1 = DEBUG. A debug CAS protects nothing;
-        # testnet builds tolerate it (the whole testnet chain is debug).
-        if (attributes[0] & 0x02) and '__NETWORK_TYPE__' != 'testnet':
+        # SGX ATTRIBUTES.FLAGS bit 1 = DEBUG. A debug CAS protects nothing:
+        # its memory is readable from outside the enclave.
+        if attributes[0] & 0x02:
             return fault('CAS enclave runs in SGX DEBUG mode')
         logging.info(f'CAS ATTESTATION VERIFIED: validator {cas_address}, '
                      f'MRENCLAVE {quote_mrenclave[:16]}..., certificate bound on-chain')
@@ -1073,8 +1121,7 @@ class EtnySecureLock:
         # LIVENESS. Everything above proves the injected quote matches an
         # on-chain record -- but the environment was handed to us by the node.
         # Challenge the CAS ourselves over an endpoint resolved FROM CHAIN,
-        # with a nonce we pick, so nothing replayed can pass. Same terminal
-        # fault (refund) as any other CAS-attestation failure.
+        # with a nonce we pick, so nothing replayed can pass.
         challenge_error = self.challenge_cas(
             cas_address, registered_mr, registered_cert)
         if challenge_error is not None:
@@ -1106,44 +1153,22 @@ class EtnySecureLock:
         self.push_to_trustedzone(str(self.task_result), NAMES.result)
         self.push_to_trustedzone(str(self.task_code), NAMES.result_code)
     def save_pub_cert(self):
-        self.swift_stream_service.create_bucket(self.etny_bucket)
+        """The certificate put as cert.pem (__put, which makes the bucket
+        first); where the enclave holds none, the bucket made alone, made
+        again until answered."""
         if self.cert_pem:
-            data = io.BytesIO(self.cert_pem)
-            self.swift_stream_service.put_file_content(self.etny_bucket,
-                                                       "cert.pem",
-                                                       "",
-                                                       data)
-    def save_transaction(self):
-        self.swift_stream_service.create_bucket(self.etny_bucket)
-        transaction = io.BytesIO(self.signed_tx_as_bytes)
-        self.swift_stream_service.put_file_content(self.etny_bucket,
-                                                   "transaction.txt",
-                                                   self.transaction_file,
-                                                   transaction)
+            self.__put("cert.pem", bytes(self.cert_pem))
+        else:
+            answered.until_answered(lambda: answered.bucket_made(self.swift_stream_service, self.etny_bucket),
+                                    f'the creation of the bucket {self.etny_bucket}')
     def execute(self):
-        # ADJUDICATE the CAS attestation verdict recorded at startup. An
-        # INVALID CAS quote terminates the task before the payload runs; the
-        # failure reporter writes the CAS_ATTESTATION_FAULT (40) result, which
-        # the trustedzone ends as a dApp fault (SECURITY_VIOLATION 35): a
-        # securelock code is never a refund code.
-        if getattr(self, 'cas_attestation_fault', None):
-            self.task_code = TaskStatus.CAS_ATTESTATION_FAULT
-            self.task_result = (
-                f'CAS_ATTESTATION_FAULT: {self.cas_attestation_fault} -- the '
-                f'CAS this task was provisioned through failed the securelock\'s '
-                f'attestation check against ValidatorRegistry '
-                f'{self.validator_registry_address}; the trustedzone ends the '
-                f'order as a dApp fault.')
-            raise ValueError(self.task_result)
         self.configure_state_registry()
         # Interactive session: the trustedzone stages session.config when the
         # request asked for one; the executor marks the program's start
         # (mark_start) before its first run, keeps the payload context alive,
         # streams inputs/outputs, and finalizes with a SUCCESS summary when
         # the running period completes (see etny_session_exec).
-        status, _ = self.swift_stream_service.is_object_in_bucket(
-            self.etny_bucket, NAMES.session_config)
-        if status:
+        if self.present(NAMES.session_config):
             from etny_session_exec import run_session
             logging.info('Interactive session mode')
             task_result = run_session(self)
@@ -1271,19 +1296,20 @@ class EtnySecureLock:
             logging.error(f"ESR_STATE_ERROR: could not configure StateRegistry: {e}")
 
     def __get_file_bytes(self, object_name: str) -> bytes:
-        """The bytes the store holds under `object_name`."""
-        status, content = self.swift_stream_service.get_file_content_bytes(self.etny_bucket, object_name)
-        if not status:
-            raise ValueError(f'Failed to get {object_name} file')
+        """The bytes the store holds under `object_name` (__held_bytes);
+        raises ValueError where its answer is that it holds none."""
+        content = self.__held_bytes(object_name)
+        if content is None:
+            raise ValueError(f'the store holds no {object_name}')
         return content
 
     def __put(self, object_name: str, data: bytes):
-        """`data` written under `object_name`; a refused put raises."""
-        self.swift_stream_service.create_bucket(self.etny_bucket)
-        status, message = self.swift_stream_service.put_file_content(
-            self.etny_bucket, object_name, "", io.BytesIO(data))
-        if not status:
-            raise RuntimeError(f'could not write {object_name} to the bucket: {message}')
+        """`data` put as the object `object_name`, the bucket made first
+        (answered.taken), made again with the same bytes until the store
+        takes them."""
+        answered.until_answered(
+            lambda: answered.taken(self.swift_stream_service, self.etny_bucket, object_name, data),
+            f'the put of {object_name}')
         logging.info(f'{object_name} written to the bucket')
 
 
@@ -1292,13 +1318,12 @@ def _report_failure(app, exc):
 
     Securelock only publishes the result (and its code); the trustedzone reads
     those and builds the signed transaction. Guarded throughout -- this runs
-    while already handling a failure, so it must never raise or hang. If the
-    enclave died before it had enough state (no app, no keys), there is nothing
-    publishable and we exit quietly. The heartbeat's idle tail follows the
-    result, as on every exit path.
+    while already handling a failure, so it must never raise or hang. Before
+    the ready object (no app, or no back key) nothing is written. The
+    heartbeat's idle tail follows the result, as on every exit path.
     """
-    if app is None:
-        logging.error("cannot report failure: enclave died before initialization")
+    if app is None or app.directions is None:
+        logging.error("no failure is reported: the ready object was not written")
         return
     try:
         # Preserve a specific code if one was already set (checksum mismatch,
@@ -1395,20 +1420,28 @@ if __name__ == '__main__':
             # other enclave-side config problem is reported.
             logging.error(f"ESR_WALLET_ERROR: {e}")
 
-    # Cert-harvest (public-key extraction) mode: the extraction service runs
-    # securelock with NO SwiftStream and NO task, purely to read the PUBLIC_CERT
-    # printed above. In that environment the .env fetch below fails (no MinIO).
-    # The cert is already out, so EXIT(0) cleanly instead of proceeding to
-    # wait_for_payload_and_input() -- which would block forever waiting for a task
-    # that never comes, hanging the extractor until its 20-minute timeout. (The
-    # extractor captures the cert from stdout when this process exits.)
-    try:
-        swiftStreamClient = SwiftStreamService("etny-swift-stream:9000", "swiftstreamadmin", "swiftstreamadmin")
-        status, env_content = swiftStreamClient.get_file_content_bytes("__BUCKET_NAME__", ".env")
-    except Exception as e:
-        logging.info(f"SwiftStream unavailable ({e}); public key emitted, exiting (cert-harvest mode)")
+    # The bucket's .env, read until the store answers (answered.stored). The
+    # certificate harvest (the publish's local run and the extraction
+    # service) runs the securelock with no store on its network: a store
+    # whose host name the resolver does not know ends the start here, the
+    # certificate printed above, exit code 0, as a store that holds no .env
+    # does. The extractor captures the certificate when this process exits.
+    swiftStreamClient = SwiftStreamService("etny-swift-stream:9000", "swiftstreamadmin", "swiftstreamadmin")
+    no_store = object()
+
+    def read_bucket_env():
+        try:
+            return answered.stored(swiftStreamClient, "__BUCKET_NAME__", ".env")
+        except Exception as error:
+            if answered.unresolved_host(error):
+                return no_store
+            raise
+
+    env_content = answered.until_answered(read_bucket_env, 'the read of the bucket .env')
+    if env_content is no_store:
+        logging.info("No SwiftStream on this network; public key emitted, exiting (cert-harvest mode)")
         exit(0)
-    if not status:
+    if env_content is None:
         logging.info("No .env in SwiftStream; public key emitted, exiting (cert-harvest mode)")
         exit(0)
     # A refused .env, or a value of the environment outside its form, ends
@@ -1462,11 +1495,11 @@ if __name__ == '__main__':
         # report below writes it into the result when no result is set.
         logging.error(f"Error: {error_class(e)}")
         logging.info(f"PUBLIC_CERT: {cert_pem.decode('utf-8')}")
-        # Publish a failure result rather than exiting silently. The trustedzone
-        # blocks waiting for this enclave's result; without it that wait runs to
-        # its timeout and the whole order stalls with no diagnosis. Note the
-        # validation path above RAISES on invalid client data, so without this
-        # even a checksum mismatch -- which sets task_code/task_result -- was
-        # never reported.
+        # A CAS check no endpoint answered ends with status 1, before the
+        # ready object: the container is started again and attests anew.
+        # Every other end is status 0: before the ready object nothing is
+        # written, after it the failure report holds the end.
+        if isinstance(e, CasUnanswered):
+            exit(1)
         _report_failure(locals().get('app'), e)
-        exit(1)
+        exit(0)

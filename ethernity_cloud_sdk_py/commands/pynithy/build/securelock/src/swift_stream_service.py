@@ -7,30 +7,37 @@ from __future__ import annotations
 
 import os
 
+import urllib3
 from minio import Minio
 from minio.error import S3Error
+
+# One request to the store ends once this long passed without a byte of it,
+# connecting or reading.
+STORE_IDLE_SECONDS = 30
+
+
+class OneConnectionPerRequest(urllib3.PoolManager):
+    """The client's pool, every request of it on a connection of its own
+    (Connection: close, a header minio does not sign)."""
+
+    def urlopen(self, method, url, redirect=True, **kw):
+        kw["headers"] = {**(kw.get("headers") or {}), "Connection": "close"}
+        return super().urlopen(method, url, redirect=redirect, **kw)
 
 
 class SwiftStreamService:
 
     def __init__(self, endpoint: str, access_key: str, secret_key: str):
-        # Bound the HTTP timeouts. In the public-key extraction environment there
-        # is NO etny-swift-stream (MinIO) container, so the first .env fetch would
-        # otherwise block on a TCP connect to a non-existent host indefinitely
-        # (MinIO's default client has effectively unbounded connect/read timeouts),
-        # hanging the enclave after it has already emitted its PUBLIC_CERT. A short
-        # timeout makes that call fail fast so securelock can exit cleanly in
-        # cert-harvest mode. Real task runs reach SwiftStream in well under this.
-        import urllib3
-        http_client = urllib3.PoolManager(
-            timeout=urllib3.Timeout(connect=10.0, read=30.0),
-            retries=urllib3.Retry(total=2, backoff_factor=0.5),
-        )
+        """The MinIO client at `endpoint`: one attempt a request, on a
+        connection of its own, ended once STORE_IDLE_SECONDS pass without a
+        byte. The securelock makes a call again (answered.until_answered);
+        the client repeats none."""
+        idle = urllib3.Timeout(connect=STORE_IDLE_SECONDS, read=STORE_IDLE_SECONDS)
         self.client = Minio(endpoint=endpoint,
                             access_key=access_key,
                             secret_key=secret_key,
                             secure=False,
-                            http_client=http_client)
+                            http_client=OneConnectionPerRequest(timeout=idle, retries=False))
 
     def create_bucket(self, bucket_name: str) -> (bool, str):
         try:

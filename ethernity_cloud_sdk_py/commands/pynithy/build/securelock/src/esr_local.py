@@ -111,8 +111,17 @@ def _decode_event_data(data):
 
 # ---- storage ---------------------------------------------------------------
 
+class NoSuchKey(Exception):
+    """The answer of SwiftStreamService for an object the store does not
+    hold: an S3 error of the code NoSuchKey."""
+
+    code = "NoSuchKey"
+
+
 class MemSwift:
-    """SwiftStream stand-in: (bucket, object) -> bytes, over a dict.
+    """SwiftStream stand-in: (bucket, object) -> bytes, over a dict, its
+    calls answered in the forms of SwiftStreamService's: an object it does
+    not hold is (False, NoSuchKey) to a read and to a presence check.
 
     Mirrors to `file` (base64 JSON) when given, so committed state persists
     across separate `ecld-test` invocations.
@@ -150,7 +159,7 @@ class MemSwift:
     def get_file_content_bytes(self, bucket, object_name):
         data = self._store.get("%s/%s" % (bucket, object_name))
         if data is None:
-            return False, None
+            return False, NoSuchKey(object_name)
         return True, data
 
     # Some code paths use the string variant; provide it too.
@@ -159,11 +168,12 @@ class MemSwift:
         return (ok, data.decode("utf-8") if ok else None)
 
     def is_object_in_bucket(self, bucket, object_name):
-        found = "%s/%s" % (bucket, object_name) in self._store
-        return found, "%s %s inside %s." % (object_name, "exists" if found else "doesn't exist", bucket)
+        if "%s/%s" % (bucket, object_name) in self._store:
+            return True, "%s exists inside %s." % (object_name, bucket)
+        return False, NoSuchKey(object_name)
 
-    def create_bucket(self, *a, **k):
-        return True
+    def create_bucket(self, bucket):
+        return True, "Bucket, %s successfully created!" % bucket
 
 
 # ---- registry --------------------------------------------------------------

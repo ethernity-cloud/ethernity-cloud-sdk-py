@@ -114,9 +114,10 @@ def recording_swift(mem_swift_class, put_delay=0.0, refuse=()):
 class FakeApp:
     """The securelock as etny_session_exec and securelock_probe use it:
     stage() places a trustedzone object (its plaintext) in the bucket, the
-    clock among them unless `clock` is False; read_trustedzone_object answers
-    it, refusing one staged with refused=True as an ECH2 object that does not
-    open; push_to_trustedzone, write_ready and mark_start record what the
+    clock among them unless `clock` is False; present answers whether the
+    bucket holds an object; read_trustedzone_object answers it, refusing one
+    staged with refused=True as an ECH2 object that does not open;
+    push_to_trustedzone, write_ready and mark_start record what the
     securelock writes and write it to the bucket, raising on a refused
     put."""
 
@@ -140,6 +141,12 @@ class FakeApp:
         if refused:
             self._refused.add(name)
         self.swift_stream_service.put_file_content(BUCKET, name, "", io.BytesIO(b"ECH2"))
+
+    def present(self, name):
+        """Whether the bucket holds `name`, as the securelock's present
+        answers it."""
+        status, _ = self.swift_stream_service.is_object_in_bucket(BUCKET, name)
+        return status is True
 
     def read_trustedzone_object(self, name):
         self.log.append(("read", name))

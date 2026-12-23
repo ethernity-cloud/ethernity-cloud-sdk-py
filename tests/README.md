@@ -138,6 +138,16 @@ Kb, no result written before the ready object, and the mark of the
 program's start (`mark_start`, the waits, `execute`'s order), the file's
 clock, mark, result and code and its first `beforeMark` pair through the
 mark's own path.
+`test_securelock_answers.py` holds `answered` (the one function, the
+store's answers, a host the resolver does not know), each caller over calls
+that give no answer twice and then one and over a refusing answer, a put
+taken at the third attempt with the same bytes, a back object sealed once,
+the key set's views (a revert or no data an answer), the CAS check (its
+reads, its endpoints' answers in the trustedzones' form, its two ends), the
+exit status of each end of the process, a beat the store does not take, the
+chain's provider over a loopback server (one request, ended at its deadline
+whether its answer drips or never comes) and the store's client (one
+attempt, `Connection: close`, its idle bound).
 `securelock_main.py` runs the template as its `__main__` block over one
 order with a store that plays the trustedzone's end of the hand-over;
 `test_f_log_confidentiality.py` and `test_f_securelock_mark.py` run through
@@ -149,8 +159,17 @@ session's mark through `etny_session_exec`).
 
 At run time the securelock waits for `task.securelock`, and after its ready
 object for the payload's and the input's objects, once a second with no end
-of its own (the node agent stops the run of an order that ended; a presence
-check the store does not answer is an absent object at that second). The
+of its own (the node agent stops the run of an order that ended). Every call
+it makes of the store and of the chain is made again every second until it
+is answered (`answered.until_answered`): of the store the one answer that is
+an absence is the S3 code `NoSuchKey`, and every other outcome is no answer;
+the chain's provider (`chain_rpc`) ends a request 10 s after it was made,
+whole or not, and the store's client one in which 30 s pass without a byte,
+neither making a request again. The CAS check reads the registry and the
+CAS's endpoints in three attempts 5 s apart; a refusing answer, a debug CAS
+among them, ends the process before the ready object with status 0 and
+nothing written, and a check no attempt answered with status 1. Every end
+from the ready object on is status 0. The
 trustedzone's objects are the clock (`task.clock.securelock`, the newest
 block's number and hash, `{"order_id":<n>,"block":<n>,"hash":"<64 hex>"}`,
 written before the payload), the payload, the input and, on a session,
@@ -184,8 +203,8 @@ PoX ABI to `abi/EthernityImplementationV2_2_0.json` at `SOURCE_COMMIT`.
 
 `test_securelock_env.py` runs the template's main block, rendered for a
 mainnet network without a ValidatorRegistry, to its exit over a store that
-holds the `.env` of a case, with web3 contracts that record each call and
-answer none: the files the node agent's releases write for an order (a
+holds the `.env` of a case, with web3 contracts that record the first call
+and stop the run there: the files the node agent's releases write for an order (a
 runner's challenge of each padding, with and without `ETNY_PROBE_FIRST`, the
 order ids 0 and 2^64 - 1, a release before 3f7af23) start the order, whose
 chain reads carry the file's order id as an int; the integration test's and
@@ -195,7 +214,10 @@ of etny-nodenithy and every file that breaks a clause of `read_env_file`
 lines or with white space round its key, an order id outside 1 to 20
 decimal digits, a file above 131072 bytes or not UTF-8, a value of the
 environment outside the form) end the start with the rule's line, exit code
-0, nothing read from the chain or stored. `load_node_env` and
+0, nothing read from the chain or stored. A read of the `.env` the store
+does not answer is made again; a store whose host name the resolver does
+not know ends the start as the certificate harvest's run, which has no
+store on its network, exit code 0. `load_node_env` and
 `read_env_file` are also run alone, and over `src/swift_stream_service.py`
 streaming the object in two chunks.
 

@@ -172,8 +172,9 @@ class SecureLockSession:
             self.probe.idle()
 
     def _present(self, name):
-        status, _ = self.app.swift_stream_service.is_object_in_bucket(self.app.etny_bucket, name)
-        return bool(status)
+        """Whether the store holds `name`, the check made again until
+        answered (the app's present)."""
+        return self.app.present(name)
 
     def _initial_run(self):
         """Mark the program's start (app.mark_start), then create the payload

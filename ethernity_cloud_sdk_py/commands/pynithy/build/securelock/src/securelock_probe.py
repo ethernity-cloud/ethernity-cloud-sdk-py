@@ -131,15 +131,18 @@ class SecurelockProbe:
             return self._seq, self._busy, self._runs, self._phase
 
     def beat(self):
-        """Writes the next beat and returns its seq. A refused put is logged:
-        a beat the trustedzone does not see is a stale heartbeat on its side,
-        and the task's own puts report the bucket's state."""
+        """Writes the next beat, one put, and returns its seq. A beat the
+        store does not take, a refused put or one that raises, is logged and
+        passed over: the next beat is the next attempt."""
         with self._lock:
             seq = self._seq
             body = encode_beat(self._key, seq, self._busy, self._runs, self._phase, self._aad)
             self._seq += 1
-        ok, message = self._app.swift_stream_service.put_file_content(
-            self._app.etny_bucket, HEARTBEAT_OBJECT, "", io.BytesIO(body.encode("ascii")))
+        try:
+            ok, message = self._app.swift_stream_service.put_file_content(
+                self._app.etny_bucket, HEARTBEAT_OBJECT, "", io.BytesIO(body.encode("ascii")))
+        except Exception as error:
+            ok, message = False, error.__class__.__name__
         if not ok:
             logging.error(f"heartbeat {seq} not written: {message}")
         return seq

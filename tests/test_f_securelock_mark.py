@@ -109,8 +109,6 @@ ENDS = {
     "an input that is no UTF-8": (dict(input_data=b"\xc3\x28"), "7", "INPUT DOES NOT DECRYPT TO UTF-8 TEXT"),
     "session.config does not open": (dict(session=SESSION, flip=("session.config.securelock",)), "1",
                                      "SESSION EXECUTOR ERROR: session.config.securelock does not open (aead)"),
-    "a failure of the securelock's own": (dict(failing_checks=("session.config.securelock",)), "1",
-                                          "ENCLAVE ERROR: the store did not answer for session.config.securelock"),
 }
 
 

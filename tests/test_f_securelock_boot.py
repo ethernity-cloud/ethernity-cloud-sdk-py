@@ -15,12 +15,13 @@ that path), puts them until the store takes them, again every second with
 the same bytes, reads a clock the store does not answer again every second
 and ends a clock absent, not opening or outside its form under CLOCK_END
 with nothing sealed; execute calls it after the state registry and before
-the busy flag and the program, and the CAS's end before it; the waits have
-no end of their own. The order's request on the release's PoX
-(load_order_metadata, request_strings): the strings of the one
-DORequestData log of the request in the block getDORequestStamp names, the
-data owner the order's, over a PoX that holds no _getDORequestMetadata; a
-block with no such log or two fails every attempt."""
+the busy flag and the program; the waits have no end of their own. The
+order's request on the release's PoX (load_order_metadata, request_strings):
+the strings of the one DORequestData log of the request in the block
+getDORequestStamp names, the data owner the order's, over a PoX that holds
+no _getDORequestMetadata; a block with no such log or two, and a read that
+reverts, are no answer and are read again, each read at a block not below
+the first answer's."""
 import ast
 import hashlib
 import importlib
@@ -126,7 +127,18 @@ def test_report_failure_ends_with_the_idle_tail():
     assert calls.index("save_result") < calls.index("end_probe")
 
 
+class _StoreError(Exception):
+    """An error the store answers, with its S3 code."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
 class _Swift:
+    """A store whose puts are taken where `ok` (else refused) and whose
+    reads answer `store` and NoSuchKey for any other object."""
+
     def __init__(self, ok, store=None):
         self.ok = ok
         self.puts = []
@@ -143,29 +155,46 @@ class _Swift:
         return True, ""
 
     def get_file_content_bytes(self, bucket, name):
-        return (True, self.store[name]) if name in self.store else (False, b"")
+        return (True, self.store[name]) if name in self.store else (False, _StoreError("NoSuchKey"))
+
+
+class _Time:
+    """time as the template and answered use it: sleep moves the clock of
+    the test, never the process's, and each duration asked is kept."""
+
+    def __init__(self):
+        self.sleeps = []
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
 
 
 @pytest.fixture
 def s2(monkeypatch):
-    """The securelock's suite-2 modules loaded anew."""
+    """The securelock's suite-2 modules and answered loaded anew, answered's
+    sleeps kept in `clock` (a _Time)."""
     monkeypatch.syspath_prepend(str(SRC))
-    names = ("suite2_key_set", "suite2_kem", "suite2_hpke", "suite2_handover", "log_text")
+    names = ("suite2_key_set", "suite2_kem", "suite2_hpke", "suite2_handover", "log_text", "answered")
     for name in names:
         monkeypatch.delitem(sys.modules, name, raising=False)
-    return SimpleNamespace(**{name: importlib.import_module(name) for name in names})
+    modules = SimpleNamespace(**{name: importlib.import_module(name) for name in names})
+    modules.clock = _Time()
+    monkeypatch.setattr(modules.answered, "time", modules.clock)
+    return modules
 
 
-METHODS = ["write_ready", "read_trustedzone_bytes", "read_trustedzone_object", "push_to_trustedzone",
-           "save_result", "__get_file_bytes", "__put"]
+METHODS = ["write_ready", "read_trustedzone_bytes", "read_trustedzone_object", "push_to_trustedzone", "__back",
+           "save_result", "__get_file_bytes", "__held_bytes", "__put"]
 
 
 def _app(s2, swift, **fields):
-    cls = _compile(METHODS, namespace={"suite2_handover": s2.suite2_handover, "NAMES": s2.suite2_handover.NAMES})
+    cls = _compile(METHODS, namespace={"suite2_handover": s2.suite2_handover, "NAMES": s2.suite2_handover.NAMES,
+                                       "answered": s2.answered})
     app = cls.__new__(cls)
     app.etny_bucket = "b"
     app.swift_stream_service = swift
     app.directions = None
+    app.sealed_back = {}
     for name, value in fields.items():
         setattr(app, name, value)
     return app
@@ -194,7 +223,7 @@ def test_the_ready_object_is_sealed_to_the_trustedzone_s_key_under_the_psk_and_g
     assert h.open_object(swift.store["result.trustedzone"], kb, h.BACK, "result.trustedzone") == (b"Hello, World!", 0)
 
 
-def test_back_objects_are_written_under_kb_and_a_refused_put_raises(s2):
+def test_back_objects_are_written_under_kb(s2):
     h = s2.suite2_handover
     kf, kb = bytes(32), bytes(range(32))
     swift = _Swift(ok=True)
@@ -203,9 +232,6 @@ def test_back_objects_are_written_under_kb_and_a_refused_put_raises(s2):
     assert swift.puts == ["result.trustedzone", "result_code.trustedzone"]
     assert h.open_object(swift.store["result.trustedzone"], kb, h.BACK, "result.trustedzone") == (b"done", 0)
     assert h.open_object(swift.store["result_code.trustedzone"], kb, h.BACK, "result_code.trustedzone") == (b"0", 1)
-    app.swift_stream_service = _Swift(ok=False)
-    with pytest.raises(RuntimeError, match="could not write session.ready"):
-        app.push_to_trustedzone('{"ready": true}', "session.ready")
 
 
 def test_no_result_is_written_before_the_ready_object(s2):
@@ -263,8 +289,18 @@ class _Chain:
         return SimpleNamespace(caller=lambda: caller)
 
 
+class _Revert(Exception):
+    """web3's ContractLogicError in the compiled methods' namespace."""
+
+
+class _NoData(Exception):
+    """web3's BadFunctionCallOutput in the compiled methods' namespace."""
+
+
 def _key_reader(s2, chain, validator_registry):
-    cls = _compile(["__read_trustedzone_key", "unsafe_road"], namespace={"suite2_key_set": s2.suite2_key_set})
+    cls = _compile(["__read_trustedzone_key", "unsafe_road", "__view"],
+                   namespace={"suite2_key_set": s2.suite2_key_set, "answered": s2.answered,
+                              "ContractLogicError": _Revert, "BadFunctionCallOutput": _NoData})
     app = cls.__new__(cls)
     app._metadata = SimpleNamespace(trustedzone_image_name="etny-pynithy-testnet")
     app.image_registry = chain.contract("0xREGISTRY", [{"name": "getLatestTrustedZoneImageCertPublicKey"}])
@@ -310,7 +346,8 @@ def test_task_securelock_gives_the_binding_and_the_task_caller(s2):
     pox = "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707"
     text = '{"order_id":4101,"challenge":"c1","caller":"0x' + "11" * 20 + '","handover":3}'
     task, context = h.seal_envelope(sl_public, h.KIND_TASK, 1, 4101, text.encode("utf-8"), 31337, pox)
-    cls = _compile(["__open_task", "__get_file_bytes"], namespace={"suite2_handover": h, "NAMES": h.NAMES})
+    cls = _compile(["__open_task", "__get_file_bytes", "__held_bytes"],
+                   namespace={"suite2_handover": h, "NAMES": h.NAMES, "answered": s2.answered})
     app = cls.__new__(cls)
     app.etny_bucket, app.swift_stream_service = "b", _Swift(ok=True, store={"task.securelock": task})
     app.suite2_key, app.order_id, app.chain_id, app.smart_contract_address = sl_private, 4101, 31337, pox
@@ -329,8 +366,8 @@ def test_task_securelock_gives_the_binding_and_the_task_caller(s2):
 def _validator(s2, store, payload_sum, input_sum):
     h = s2.suite2_handover
     cls = _compile(["__handed_object", "validate_client_payload", "read_trustedzone_bytes", "__get_file_bytes",
-                    "compute_sha256_checksum", "handed_text"],
-                   namespace={"suite2_handover": h, "NAMES": h.NAMES, "hashlib": hashlib,
+                    "__held_bytes", "compute_sha256_checksum", "handed_text"],
+                   namespace={"suite2_handover": h, "NAMES": h.NAMES, "hashlib": hashlib, "answered": s2.answered,
                               "TaskStatus": SimpleNamespace(SIGNATURE_ERROR=20, PAYLOAD_CHECKSUM_ERROR=6,
                                                             INPUT_CHECKSUM_ERROR=7)})
     app = cls.__new__(cls)
@@ -434,25 +471,6 @@ def test_the_clock_s_end_is_code_20_over_its_text_as_fakeapp_answers_it():
     assert _clock_end() == CLOCK_END == (20, "INVALID CLOCK SIGNATURE")
 
 
-class _Time:
-    """time as mark_start and the waits use it: sleep moves the clock of
-    the test, never the process's, and each duration asked is kept."""
-
-    def __init__(self):
-        self.sleeps = []
-
-    def sleep(self, seconds):
-        self.sleeps.append(seconds)
-
-
-class _StoreError(Exception):
-    """An error the store answers, with its S3 code."""
-
-    def __init__(self, code):
-        super().__init__(code)
-        self.code = code
-
-
 class _Store(_Swift):
     """_Swift with scripted answers: `reads` the first answers to the reads
     of a name, each an exception raised or a (status, value) pair; `raises`
@@ -489,19 +507,19 @@ class _Store(_Swift):
 def _marker(s2, store, names=None, kf=KF, kb=KB, order_id=4101):
     """EtnySecureLock with mark_start and the methods it calls, and
     save_result, over `store` (a _Store), the directions' keys `kf` and
-    `kb`, the store names `names` (NAMES unless given) and a _Time; returns
-    the app and its _Time."""
+    `kb` and the store names `names` (NAMES unless given); returns the app
+    and the _Time of answered's sleeps."""
     h = s2.suite2_handover
-    clock = _Time()
-    cls = _compile(["mark_start", "__held_bytes", "__put", "save_result", "push_to_trustedzone"],
-                   namespace={"suite2_handover": h, "NAMES": names or h.NAMES, "time": clock,
+    cls = _compile(["mark_start", "__held_bytes", "__put", "__back", "save_result", "push_to_trustedzone"],
+                   namespace={"suite2_handover": h, "NAMES": names or h.NAMES, "answered": s2.answered,
                               "error_class": s2.log_text.error_class})
     app = cls.__new__(cls)
     app.etny_bucket, app.swift_stream_service = "b", store
     app.directions = h.Directions(kf, kb)
+    app.sealed_back = {}
     app.order_id = order_id
     app.CLOCK_END = _clock_end()
-    return app, clock
+    return app, s2.clock
 
 
 def test_the_mark_is_the_clock_s_bytes_sealed_once_under_kb_at_counter_0(s2, caplog):
@@ -628,38 +646,41 @@ def test_a_mark_the_store_does_not_take_is_put_again_every_second_with_the_same_
 
 
 def test_a_clock_read_the_store_does_not_answer_is_made_again_every_second(s2):
-    unanswered = [ConnectionError("no answer"), (False, _StoreError("InternalError")), (None, None)]
+    unanswered = [ConnectionError("no answer"), (False, _StoreError("InternalError")), (None, None), (False, None),
+                  (False, b"")]
     store = _Store(store=_sealed_clock(s2, CLOCK), reads={"task.clock.securelock": unanswered})
     app, clock = _marker(s2, store)
     assert app.mark_start() is None
-    assert clock.sleeps == [1, 1, 1] and store.puts == ["run.started"]
-    for absent in ((False, None), (False, b""), (False, _StoreError("NoSuchKey"))):
-        store = _Store(store=_sealed_clock(s2, CLOCK), reads={"task.clock.securelock": [absent]})
-        app, clock = _marker(s2, store)
-        assert app.mark_start() == _clock_end()
-        assert clock.sleeps == [] and store.puts == []
+    assert clock.sleeps == [1] * 5 and store.puts == ["run.started"]
+    store = _Store(store=_sealed_clock(s2, CLOCK), reads={"task.clock.securelock": [(False, _StoreError("NoSuchKey"))]})
+    app, clock = _marker(s2, store)
+    assert app.mark_start() == _clock_end()
+    assert clock.sleeps == [1] * 5 and store.puts == []
 
 
-def test_a_wait_has_no_end_of_its_own_and_a_check_the_store_does_not_answer_is_an_absent_object():
-    clock = _Time()
-    cls = _compile(["wait_for_trustedzone"], namespace={"time": clock})
+def test_a_wait_has_no_end_of_its_own_and_a_check_the_store_does_not_answer_is_made_again(s2):
+    cls = _compile(["wait_for_trustedzone", "present"], namespace={"time": s2.clock, "answered": s2.answered})
     app = cls.__new__(cls)
-    answers = iter([(False, "")] * 3600 + [ConnectionError("no answer"), (False, _StoreError("SlowDown")),
-                                           (True, "")])
+    absent = (False, _StoreError("NoSuchKey"))
+    answers = iter([absent] * 3600 + [ConnectionError("no answer"), (False, _StoreError("SlowDown")),
+                                      (False, "no such object"), (True, "")])
+    checks = []
 
     def is_object_in_bucket(bucket, name):
+        checks.append((bucket, name))
         answer = next(answers)
         if isinstance(answer, Exception):
             raise answer
         return answer
 
+    app.etny_bucket = "b"
     app.swift_stream_service = SimpleNamespace(is_object_in_bucket=is_object_in_bucket)
-    app.wait_for_trustedzone("b", "payload.securelock")
-    assert clock.sleeps == [1] * 3603
-    assert [arg.arg for arg in _method("wait_for_trustedzone").args.args] == ["self", "bucket_name", "object_name"]
+    app.wait_for_trustedzone("payload.securelock")
+    assert s2.clock.sleeps == [1] * 3603 and len(checks) == 3604 and set(checks) == {("b", "payload.securelock")}
+    assert [arg.arg for arg in _method("wait_for_trustedzone").args.args] == ["self", "object_name"]
 
 
-def _executor(s2, monkeypatch, mark_end=None, session=False, fault=None):
+def _executor(s2, monkeypatch, mark_end=None, session=False):
     """EtnySecureLock's execute over stand-ins that record, in order, the
     state registry's configuration, the mark, the heartbeat's busy and idle
     edges, the program and the session's run; returns the app and the
@@ -676,15 +697,15 @@ def _executor(s2, monkeypatch, mark_end=None, session=False, fault=None):
 
     cls = _compile(["execute", "_attach_task_attestation"],
                    stub_methods=["def configure_state_registry(self):\n    self.events.append(('configure',))\n",
-                                 "def mark_start(self):\n    self.events.append(('mark',))\n    return self.mark_end\n"],
-                   namespace={"TaskStatus": SimpleNamespace(CAS_ATTESTATION_FAULT=40, SECURITY_VIOLATION=35),
+                                 "def mark_start(self):\n    self.events.append(('mark',))\n    return self.mark_end\n",
+                                 "def present(self, name):\n    return self.session\n"],
+                   namespace={"TaskStatus": SimpleNamespace(SECURITY_VIOLATION=35),
                               "NAMES": s2.suite2_handover.NAMES, "execute_task_v3": program, "json": json,
                               "securelock_probe": SimpleNamespace(PHASE_TASK="T"),
                               "result_digest": lambda result: "a digest"})
     app = cls.__new__(cls)
-    app.events, app.mark_end, app.cas_attestation_fault = events, mark_end, fault
+    app.events, app.mark_end, app.session = events, mark_end, session
     app.probe = SimpleNamespace(busy=lambda phase: events.append(("busy", phase)), idle=lambda: events.append(("idle",)))
-    app.swift_stream_service = SimpleNamespace(is_object_in_bucket=lambda bucket, name: (session, ""))
     app.etny_bucket, app.validator_registry_address = "b", "0xVR"
     app.payload_data, app.input_data, app.task_binding, app.task_caller = "payload", "input", None, None
     app.transferred = False
@@ -708,34 +729,37 @@ def test_execute_ends_a_clock_the_mark_refuses_before_the_busy_flag_and_the_prog
 
 class _Pox:
     """The release's PoX as the securelock reads an order's request: its
-    caller() answers _getOrder and getDORequestStamp (createdBlock the
-    eighth value), and events.DORequestData.get_logs the logs `logs` of the
-    block asked; it holds no _getDORequestMetadata. Each read is kept in
-    `reads`."""
+    caller(block_identifier) answers _getOrder and getDORequestStamp
+    (createdBlock the eighth value), and events.DORequestData.get_logs the
+    entries of `logs` in turn, each the logs of the block asked, the last
+    again once the others were answered; it holds no
+    _getDORequestMetadata. Each read is kept in `reads`, with the block it
+    named."""
 
     OWNER = "0x" + "aa" * 20
     DO_REQUEST = 12
     CREATED = 30001100
 
     def __init__(self, logs):
-        self.logs = logs
+        self.logs = list(logs)
         self.reads = []
         self.events = SimpleNamespace(DORequestData=SimpleNamespace(get_logs=self.get_logs))
 
-    def caller(self):
-        return SimpleNamespace(_getOrder=self.get_order, getDORequestStamp=self.stamp)
+    def caller(self, block_identifier=None):
+        return SimpleNamespace(_getOrder=lambda order_id: self.get_order(order_id, block_identifier),
+                               getDORequestStamp=lambda do_req: self.stamp(do_req, block_identifier))
 
-    def get_order(self, order_id):
-        self.reads.append(("_getOrder", order_id))
+    def get_order(self, order_id, block):
+        self.reads.append(("_getOrder", order_id, block))
         return [self.OWNER, "0x" + "bb" * 20, self.DO_REQUEST, 13, 1]
 
-    def stamp(self, do_req):
-        self.reads.append(("getDORequestStamp", do_req))
+    def stamp(self, do_req, block):
+        self.reads.append(("getDORequestStamp", do_req, block))
         return (2, 4, 8, 10, 3600, 1, 1700000000, self.CREATED, bytes(22), 1)
 
     def get_logs(self, from_block, to_block, argument_filters):
         self.reads.append(("DORequestData", from_block, to_block, argument_filters))
-        return self.logs
+        return self.logs.pop(0) if len(self.logs) > 1 else self.logs[0]
 
 
 STRINGS = {"metadata1": "v3:QmSecurelock:etny-pynithy-testnet:0:0:0x42", "metadata2": "v4:QmPayload:" + "ab" * 32,
@@ -743,24 +767,37 @@ STRINGS = {"metadata1": "v3:QmSecurelock:etny-pynithy-testnet:0:0:0x42", "metada
 LOG = {"args": dict(STRINGS, doRequestId=_Pox.DO_REQUEST)}
 
 
-def _request_reader(s2, pox):
+class _Head:
+    """eth as __fact reads it: block_number answers `numbers` in turn, the
+    last again."""
+
+    def __init__(self, *numbers):
+        self.numbers = list(numbers)
+
+    @property
+    def block_number(self):
+        return self.numbers.pop(0) if len(self.numbers) > 1 else self.numbers[0]
+
+
+def _request_reader(s2, pox, head=None):
     """EtnySecureLock with load_order_metadata and its reads, over `pox`
-    for order 4101."""
+    for order 4101 and the newest blocks `head` (a _Head)."""
     models = importlib.import_module("models")
-    cls = _compile(["load_order_metadata", "get_do_request_metadata", "request_strings"],
-                   namespace={"Order": models.Order, "DOReqMetadata": models.DOReqMetadata,
-                              "TaskStatus": SimpleNamespace(SYSTEM_ERROR=1)})
+    cls = _compile(["load_order_metadata", "__fact", "request_strings"],
+                   namespace={"Order": models.Order, "DOReqMetadata": models.DOReqMetadata, "answered": s2.answered})
     app = cls.__new__(cls)
-    app.etny, app.order_id = pox, 4101
+    app.etny, app.order_id, app.facts_block = pox, 4101, None
+    app.w3 = SimpleNamespace(eth=head or _Head(_Pox.CREATED + 10))
     return app
 
 
 def test_a_request_of_the_release_s_form_is_read_from_its_log_in_the_block_of_its_stamp(s2, monkeypatch):
     monkeypatch.delitem(sys.modules, "models", raising=False)
-    pox = _Pox([LOG])
+    pox = _Pox([[LOG]])
     app = _request_reader(s2, pox)
     app.load_order_metadata()
-    assert pox.reads == [("_getOrder", 4101), ("getDORequestStamp", _Pox.DO_REQUEST),
+    block = _Pox.CREATED + 10
+    assert pox.reads == [("_getOrder", 4101, block), ("getDORequestStamp", _Pox.DO_REQUEST, block),
                          ("DORequestData", _Pox.CREATED, _Pox.CREATED, {"doRequestId": _Pox.DO_REQUEST})]
     metadata = app._metadata
     assert (metadata.do_owner, metadata.image_metadata, metadata.payload_metadata, metadata.input_metadata,
@@ -772,24 +809,44 @@ def test_a_request_of_the_release_s_form_is_read_from_its_log_in_the_block_of_it
 
 
 @pytest.mark.parametrize("logs", [[], [LOG, LOG]], ids=["no log", "two logs"])
-def test_a_block_with_no_log_of_the_request_or_two_fails_every_attempt(s2, monkeypatch, logs):
+def test_a_block_with_no_log_of_the_request_or_two_is_no_answer_and_is_read_again(s2, monkeypatch, logs):
     monkeypatch.delitem(sys.modules, "models", raising=False)
-    pox = _Pox(logs)
+    pox = _Pox([logs, logs, [LOG]])
     app = _request_reader(s2, pox)
-    text = (f"Failed to fetch metadata after 5 attempts: block {_Pox.CREATED} holds {len(logs)} DORequestData "
-            f"logs of DO request {_Pox.DO_REQUEST}")
-    with pytest.raises(ValueError) as failed:
-        app.load_order_metadata()
-    assert str(failed.value) == text and (app.task_code, app.task_result) == (1, text)
-    assert [read[0] for read in pox.reads].count("DORequestData") == 5
-    assert not hasattr(app, "_metadata")
+    app.load_order_metadata()
+    assert [read[0] for read in pox.reads].count("DORequestData") == 3
+    assert s2.clock.sleeps == [1, 1] and app._metadata.do_req_id == _Pox.DO_REQUEST
 
 
-def test_the_cas_s_end_and_a_session_leave_the_mark_to_their_own_place(s2, monkeypatch):
-    app, events = _executor(s2, monkeypatch, fault="a quote that does not verify")
-    with pytest.raises(ValueError, match="^CAS_ATTESTATION_FAULT: "):
-        app.execute()
-    assert events == [] and app.task_code == 40
+def test_the_reads_of_the_order_s_facts_name_no_block_below_the_first_answer_s(s2, monkeypatch):
+    monkeypatch.delitem(sys.modules, "models", raising=False)
+    pox = _Pox([[], [LOG]])
+    first = _Pox.CREATED + 20
+    app = _request_reader(s2, pox, _Head(first, first - 5, first + 3))
+    app.load_order_metadata()
+    blocks = [read[2] for read in pox.reads if read[0] in ("_getOrder", "getDORequestStamp")]
+    assert blocks == [first, first, first + 3] and app.facts_block == first
+
+
+def test_a_revert_of_a_read_of_the_order_s_facts_is_no_answer_and_is_read_again(s2, monkeypatch):
+    monkeypatch.delitem(sys.modules, "models", raising=False)
+    pox = _Pox([[LOG]])
+    answers = [RuntimeError("execution reverted"), ConnectionError("no answer")]
+    real = pox.get_order
+
+    def get_order(order_id, block):
+        if answers:
+            raise answers.pop(0)
+        return real(order_id, block)
+
+    pox.get_order = get_order
+    app = _request_reader(s2, pox)
+    app.load_order_metadata()
+    assert s2.clock.sleeps == [1, 1] and app.order_metadata.do_owner == _Pox.OWNER
+
+
+def test_execute_holds_no_end_of_the_cas_and_a_session_leaves_the_mark_to_its_own_place(s2, monkeypatch):
+    assert "cas_attestation_fault" not in ast.unparse(_method("execute"))
     app, events = _executor(s2, monkeypatch, session=True)
     app.execute()
     assert events == [("configure",), ("session",)] and app.task_code == "0"

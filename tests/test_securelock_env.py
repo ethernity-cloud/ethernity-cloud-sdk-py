@@ -19,18 +19,20 @@ securelock.py.tmpl is rendered for a mainnet network with no
 ValidatorRegistry, so it loads the key and the certificate from the session
 paths, which the test maps to files of its own, and is executed with
 stand-ins for swift_stream_service (a store that answers the test's objects
-and no other and records what is put), web3 (contracts that record every
-call made of them and answer none, so an order that starts reads the chain
-with the order id it holds and ends without its metadata) and exit(). The
-other securelock modules are loaded from src/."""
+and no other and records what is put), web3 (contracts that record the first
+call made of them and stop the run there, so an order that starts is seen
+reading the chain with the order id it holds) and exit(). The other
+securelock modules are loaded from src/."""
 import base64
 import builtins
 import importlib.util
 import logging
 import os
 import re
+import socket
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -181,10 +183,20 @@ def store_with(network=None, integration=None):
     return Store(objects)
 
 
+class ChainReached(BaseException):
+    """The stand-in chain's answer to the first contract read: the run stops
+    there, a class no handler of the securelock catches."""
+
+
+# The code run_main answers for a run that reached the chain.
+CHAIN_REACHED = "the chain was read"
+
+
 def _web3_modules(chain):
-    """web3 and web3.middleware as the template uses them: each contract's
-    caller() records every call made of it in `chain` as (address, name,
-    args) and answers none."""
+    """web3 and the modules of it the template imports, by name: each
+    contract's caller() records the first call made of it in `chain` as
+    (address, name, args) and raises ChainReached; eth.block_number is a
+    block."""
     class _Caller:
         def __init__(self, address):
             self._address = address
@@ -192,24 +204,27 @@ def _web3_modules(chain):
         def __getattr__(self, name):
             def call(*args):
                 chain.append((self._address, name, args))
-                raise RuntimeError("the suite answers no chain read")
+                raise ChainReached(name)
             return call
 
     class Web3:
-        class HTTPProvider:
-            def __init__(self, url):
-                self.url = url
-
         def __init__(self, provider):
             self.middleware_onion = SimpleNamespace(inject=lambda *a, **k: None)
-            self.eth = SimpleNamespace(contract=lambda address, abi: SimpleNamespace(caller=lambda: _Caller(address)))
+            self.eth = SimpleNamespace(block_number=30001100, contract=lambda address, abi: SimpleNamespace(
+                caller=lambda block_identifier=None: _Caller(address)))
 
     web3 = types.ModuleType("web3")
     middleware = types.ModuleType("web3.middleware")
     middleware.ExtraDataToPOAMiddleware = object()
+    exceptions = types.ModuleType("web3.exceptions")
+    exceptions.ContractLogicError = type("ContractLogicError", (Exception,), {})
+    exceptions.BadFunctionCallOutput = type("BadFunctionCallOutput", (Exception,), {})
+    providers = types.ModuleType("web3.providers")
+    base = types.ModuleType("web3.providers.base")
+    base.JSONBaseProvider = type("JSONBaseProvider", (), {})
     web3.Web3 = Web3
-    web3.middleware = middleware
-    return web3, middleware
+    return {"web3": web3, "web3.middleware": middleware, "web3.exceptions": exceptions, "web3.providers": providers,
+            "web3.providers.base": base}
 
 
 @pytest.fixture(autouse=True)
@@ -237,14 +252,14 @@ def _stand_ins(monkeypatch, store, chain):
     swift_stream_service (whose SwiftStreamService answers `store`) in their
     place."""
     monkeypatch.syspath_prepend(str(SRC))
-    for name in ("models", "log_text", "etny_exec", "esr_wallet", "securelock_probe"):
+    for name in ("models", "log_text", "etny_exec", "esr_wallet", "securelock_probe", "answered", "bounded_http",
+                 "chain_rpc"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     monkeypatch.setattr(sys, "excepthook", sys.excepthook)
     monkeypatch.setattr(threading, "excepthook", threading.excepthook)
-    web3, middleware = _web3_modules(chain)
     swift = types.ModuleType("swift_stream_service")
     swift.SwiftStreamService = lambda *args, **kwargs: store
-    for name, module in (("web3", web3), ("web3.middleware", middleware), ("swift_stream_service", swift)):
+    for name, module in dict(_web3_modules(chain), swift_stream_service=swift).items():
         monkeypatch.setitem(sys.modules, name, module)
 
 
@@ -259,9 +274,10 @@ def securelock(monkeypatch):
 
 def run_main(monkeypatch, tmp_path, caplog, store, environment=None):
     """The template run as __main__ over `store`, with `environment` (key:
-    value) in the process environment, to its exit. Answers the exit code
-    (None for a run that ends without one), the messages logged, the chain
-    calls and the store."""
+    value) in the process environment, to its exit or to its first contract
+    read. Answers the exit code (None for a run that ends without one,
+    CHAIN_REACHED for a run stopped at the chain), the messages logged, the
+    chain calls and the store."""
     for key, value in (environment or {}).items():
         os.environ[key] = value
     chain = []
@@ -287,6 +303,8 @@ def run_main(monkeypatch, tmp_path, caplog, store, environment=None):
             code = None
         except SystemExit as stop:
             code = stop.code
+        except ChainReached:
+            code = CHAIN_REACHED
     return SimpleNamespace(code=code, messages=list(caplog.messages), chain=chain, store=store)
 
 
@@ -310,13 +328,13 @@ def assert_refused(run, rule, values=(), environment=None):
 
 def assert_order_started(run, order_id):
     """A start that takes the order: the enclave object made, its certificate
-    stored, the chain read with `order_id` (an int) and nothing else; the
-    stand-in answers no read, so the order ends without its metadata."""
+    stored, the chain read with `order_id` (an int); the stand-in stops the
+    run at that read."""
     assert run.store.puts[0] == (BUCKET, "cert.pem")
     assert f"order id: {order_id}" in run.messages
-    assert run.chain and all(call == (POX, "_getOrder", (order_id,)) for call in run.chain)
+    assert run.chain == [(POX, "_getOrder", (order_id,))]
     assert type(run.chain[0][2][0]) is int
-    assert run.code == 1
+    assert run.code == CHAIN_REACHED
 
 
 def file_values(challenge=CHALLENGE):
@@ -353,6 +371,47 @@ def test_without_a_env_in_the_bucket_the_start_ends_on_the_road_of_a_env_that_ca
         monkeypatch, tmp_path, caplog):
     run = run_main(monkeypatch, tmp_path, caplog, store_with(integration=written(integration_env())))
     assert_refused(run, "No .env in SwiftStream; public key emitted, exiting (cert-harvest mode)")
+
+
+def _unanswered_first(store, errors):
+    """`store` whose first reads raise or answer `errors` in turn (an
+    exception raised, a pair answered)."""
+    answers = list(errors)
+    read = store.get_file_content_bytes
+
+    def get_file_content_bytes(bucket, name):
+        if answers:
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return read(bucket, name)
+
+    store.get_file_content_bytes = get_file_content_bytes
+    return store
+
+
+def test_a_store_whose_host_the_resolver_does_not_know_ends_the_start_as_a_harvest_without_a_store(
+        monkeypatch, tmp_path, caplog):
+    error = ConnectionError("no connection")
+    error.__cause__ = socket.gaierror(11001, "getaddrinfo failed")
+    store = _unanswered_first(store_with(network=written(order_env())), [error])
+    run = run_main(monkeypatch, tmp_path, caplog, store)
+    assert_refused(run, "No SwiftStream on this network; public key emitted, exiting (cert-harvest mode)")
+
+
+def test_a_read_of_the_bucket_env_the_store_does_not_answer_is_made_again(monkeypatch, tmp_path, caplog):
+    sleeps = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    slow_down = S3Error(code="SlowDown", message="Please reduce your request rate.", resource=".env",
+                        request_id="", host_id="", response=None)
+    store = _unanswered_first(store_with(network=written(order_env())),
+                              [ConnectionRefusedError(111, "refused"), (False, slow_down)])
+    run = run_main(monkeypatch, tmp_path, caplog, store)
+    assert_order_started(run, ORDER_ID)
+    assert sleeps == [1, 1]
+    assert "the read of the bucket .env not answered (attempt 2): S3Error" not in run.messages
+    assert "the read of the bucket .env not answered (attempt 2): NoAnswer" in run.messages
 
 
 def test_the_chain_the_pox_and_the_web3_provider_are_build_constants(monkeypatch, tmp_path, caplog):
