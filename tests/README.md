@@ -297,9 +297,9 @@ takes that the build does not make named by digest, the SCONE Python base
 in `BASE_IMAGE_TAG`, the registry the agent's digest, the LAS by its tag and
 digest, the Kubo by digest unless `ECLD_KUBO_IMAGE` names another (read by
 an interpreter of its own), and `requirements.txt` the one list, copied into
-the build directory alone: 45 packages, one hash each, web3 at this
+the build directory alone: 46 packages, one hash each, web3 at this
 interpreter's version, web3, websockets and types-requests by the hashes of
-their wheels, and what those three need on Linux among the 45 at a version
+their wheels, and what those three need on Linux among the 46 at a version
 it admits; the digests and the other hashed lines are held to
 etny-pynithy's and the registry to mvp-pox-node's where a checkout of either
 stands beside this repository, and skip without one.

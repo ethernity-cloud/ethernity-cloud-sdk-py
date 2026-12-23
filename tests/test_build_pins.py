@@ -140,13 +140,13 @@ def _entries(text):
 
 def test_each_package_is_pinned_by_one_hash_and_all_but_three_as_etny_pynithy_pins_them():
     ours = _entries(_read(SECURELOCK / "requirements.txt"))
-    assert len(ours) == 45 and all(len(hashes) == 1 for _, hashes in ours.values())
+    assert len(ours) == 46 and all(len(hashes) == 1 for _, hashes in ours.values())
     for name in ("cryptography", "pycryptodome", "web3", "eth-account", "eth-hash", "eth-keys", "eth-abi", "minio",
                  "urllib3", "certifi"):
         assert name in ours, name
     theirs = _entries(_shown("etny-pynithy", "ETNY_PYNITHY", PYNITHY_COMMIT, "v3/build/trustedzone/requirements.txt"))
     others = {name: entry for name, entry in ours.items() if name not in WHEELS}
-    assert len(others) == 42 and {name: theirs.get(name) for name in others} == others
+    assert len(others) == 43 and {name: theirs.get(name) for name in others} == others
 
 
 def test_web3_websockets_and_types_requests_are_pinned_by_their_wheels_web3_at_this_interpreter_s_version():

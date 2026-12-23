@@ -141,7 +141,7 @@ release's.
   the SCONE Python base by digest; the build's registry as `registry:2` by
   the digest a node agent runs; the LAS by its tag and digest
   (`build.LAS_IMAGE`), and the publish's Kubo by digest
-  (`local_kubo.KUBO_IMAGE`); the securelock's 45 packages from wheels, each
+  (`local_kubo.KUBO_IMAGE`); the securelock's 46 packages from wheels, each
   by the SHA-256 of its file (`build/securelock/requirements.txt`, installed
   with `--require-hashes`), and your `requirements.txt` after them. The
   trustedzone is pulled by its network's tag, which the network's pipeline

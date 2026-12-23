@@ -359,7 +359,7 @@ def test_the_root_holds_no_pyinstaller_pip_or_static_interpreter_archive_and_no_
     listing = [line.strip() for line in _read(SECURELOCK / "requirements.txt").split("\n")]
     requirements = [line for line in listing if line and not line.startswith(("#", "--hash="))]
     packages = [line.split("==")[0] for line in requirements]
-    assert len(packages) == 45 == len(set(packages))
+    assert len(packages) == 46 == len(set(packages))
     # Every package's line names its version and is followed by its hash.
     assert all(re.fullmatch(r"[a-z0-9-]+==\S+ \\", line) for line in requirements), requirements
     assert all(re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", listing[listing.index(line) + 1]) for line in requirements)
