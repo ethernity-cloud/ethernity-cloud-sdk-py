@@ -7,13 +7,22 @@ EtnySecureLock.request_strings), and the reading of the request's payload
 and input strings (metadata2, metadata3). A PoX 2.0 network admits suite 2
 alone (spec reserved-prefixes.json suitePrefix): the factories take a string
 of suite 2, `v4:<ipfs hash>:<checksum>`, or `v4s:` and the same fields for
-an input that opens a session, and raise ValueError for every other.
+an input that opens a session, and raise ValueError for every other. The
+input string alone tells a session: the node cannot change it.
 """
+
+import re
 
 # The first bytes of a payload or input string of suite 2 (spec
 # reserved-prefixes.json suitePrefix: `v`, the digit 4, then `:`, or `s:` for
 # a session), compared as they are: case-sensitive, nothing trimmed.
 SUITE2_PREFIXES = ("v4:", "v4s:")
+# The first bytes of an input string that opens a session.
+SESSION_PREFIX = "v4s:"
+# The checksum of a suite-2 string (spec reserved-prefixes.json
+# requestStrings.checksum): its third field where it is 64 hex digits of
+# either case, 0x before them or not; nothing is trimmed.
+CHECKSUM_FORM = re.compile(r"(?:0x)?([0-9a-fA-F]{64})")
 
 
 class Order:
@@ -54,15 +63,18 @@ class MetadataBase:
 
 class Suite2Metadata(MetadataBase):
     """A payload or input string of suite 2: the IPFS hash of the file it
-    names (field 1) and its checksum (field 2). A checksum field that is
-    absent, empty or "0", white space removed, is None."""
+    names (field 1, empty for none or no such field) and its checksum (field
+    2 where it is CHECKSUM_FORM's, its 64 digits lower-cased; any other text,
+    a field that is not there among them, is no checksum, None); `session`
+    where the string opens a session (SESSION_PREFIX)."""
 
     def __init__(self, metadata):
         fields = metadata.split(':')
         super().__init__(metadata, fields[0])
-        checksum = fields[2].strip() if len(fields) > 2 else ''
-        self._checksum = None if checksum in ('', '0') else checksum
-        self._ipfs_hash = fields[1]
+        match = CHECKSUM_FORM.fullmatch(fields[2]) if len(fields) > 2 else None
+        self._checksum = None if match is None else match.group(1).lower()
+        self._ipfs_hash = fields[1] if len(fields) > 1 else ''
+        self.session = metadata.startswith(SESSION_PREFIX)
 
     @property
     def ipfs_hash(self):

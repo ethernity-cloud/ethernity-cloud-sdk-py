@@ -8,7 +8,10 @@ the clock's bytes under Kb at counter 0, the result at 1 and its code at 2;
 of the mark only the block's number logged; a clock absent, not opening or
 outside its form ends the task under code 20 over INVALID CLOCK SIGNATURE
 with no mark and nothing run, its result at counter 0 and its code at 1, on
-a plain task and on a session (no session.ready); every other end before
+a plain task and on a session (no session.ready); a session's config
+absent, not opening or outside its form (three members, compact) the same
+under INVALID CONFIG SIGNATURE, and a plain task, which the request's input
+string tells, reading no config; every other end before
 the program with the same counters and no mark; a program that does not
 load, raises, cannot set up its session or ends its session, after the
 mark, its result at counter 1 or above; the objects of the file's
@@ -30,7 +33,7 @@ from tests.securelock_main import CLOCK as MAIN_CLOCK, CLOCK_BLOCK, CLOCK_HASH, 
 RECORDING = "record_program_start()\necld.result('done')\n"
 HANDLER = "record_program_start()\necld.on_input = lambda data: 'answer:' + data\n"
 INPUT = "the input"
-SESSION = {"order_id": ORDER_ID, "close_after_seconds": 5, "input_cutoff_seconds": 5, "max_messages": 8}
+SESSION = {"order_id": ORDER_ID, "close_after_seconds": 5, "max_messages": 8}
 CONTROL = "session.control.securelock"
 # The objects the securelock writes that are none of the hand-over's ECH2
 # objects.
@@ -107,8 +110,8 @@ ENDS = {
                              "INPUT CHECKSUM DOESN'T MATCH"),
     "a payload that is no UTF-8": (dict(payload=b"\xff"), "6", "PAYLOAD DOES NOT DECRYPT TO UTF-8 TEXT"),
     "an input that is no UTF-8": (dict(input_data=b"\xc3\x28"), "7", "INPUT DOES NOT DECRYPT TO UTF-8 TEXT"),
-    "session.config does not open": (dict(session=SESSION, flip=("session.config.securelock",)), "1",
-                                     "SESSION EXECUTOR ERROR: session.config.securelock does not open (aead)"),
+    "session.config does not open": (dict(payload=HANDLER, session=SESSION, flip=("session.config.securelock",)),
+                                     "20", "INVALID CONFIG SIGNATURE"),
 }
 
 
@@ -126,8 +129,7 @@ AFTER_THE_MARK = {
     "a payload that raises": (dict(payload="record_program_start()\nraise ValueError('refused')\n"), "4"),
     "a session whose program cannot set up": (
         dict(payload="record_program_start()\nraise ValueError('no setup')\n", session=SESSION), "4"),
-    "a session that ends": (dict(payload=HANDLER, session=dict(SESSION, close_after_seconds=0.2,
-                                                              input_cutoff_seconds=0.2)), "0"),
+    "a session that ends": (dict(payload=HANDLER, session=dict(SESSION, close_after_seconds=0)), "0"),
 }
 
 
@@ -140,13 +142,13 @@ def test_an_end_of_a_program_that_started_comes_after_the_mark(monkeypatch, caps
     assert run.back("result_code.trustedzone")[1] == run.back("result.trustedzone")[1] + 1
 
 
-def _pynithy(names, fence, node_name):
+def _pynithy(names, node_name):
     """This stack's store name of an object of the file's runs, given by its
     Node stack's name."""
     fixed = {
         "task.clock.securelock": names.clock, "payload.etny.securelock": names.payload,
         "input.txt.securelock": names.input, "session.config.securelock": names.session_config,
-        "session.fence.securelock": fence, "session.control.securelock": names.session_control,
+        "session.control.securelock": names.session_control,
         "run.started.securelock": names.started, "session.ready.securelock": names.session_ready,
         "result.txt.securelock": names.result, "result_code.txt.securelock": names.result_code,
     }
@@ -156,14 +158,13 @@ def _pynithy(names, fence, node_name):
     return (names.session_input if kind == "input" else names.session_output).format(int(number))
 
 
-FENCE_NONE = f'{{"order_id":{ORDER_ID},"bound":0,"kind":"none"}}'
 CLOSE_AFTER_TWO = {"session.output.1": [(CONTROL, "close")]}
-# The run of each of the file's runs over the stand-ins, as its options.
+# The run of each of the file's runs over the stand-ins, as its options: a
+# reserved successor's run is a session's at the securelock.
 RUNS = {
     "plain-task": dict(),
     "session": dict(payload=HANDLER, session=SESSION, inputs=["a", "b"], later=CLOSE_AFTER_TWO),
-    "reserved-successor": dict(payload=HANDLER, session=dict(SESSION, reserved=True), fence=FENCE_NONE,
-                               inputs=["a", "b"], later=CLOSE_AFTER_TWO),
+    "reserved-successor": dict(payload=HANDLER, session=SESSION, inputs=["a", "b"], later=CLOSE_AFTER_TWO),
 }
 
 
@@ -173,25 +174,54 @@ def test_the_securelock_s_objects_of_each_run_of_the_file_are_at_its_counters(mo
     assert sorted(run["name"] for run in sequence["runs"]) == sorted(RUNS)
     expected = next(run for run in sequence["runs"] if run["name"] == name)["objects"]
     run = _run(monkeypatch, capsys, tmp_path, **RUNS[name])
-    mods = load_modules(monkeypatch)
-    names, fence = mods["suite2_handover"].NAMES, mods["etny_session_exec"].FENCE_OBJECT
+    names = load_modules(monkeypatch)["suite2_handover"].NAMES
     forward = [(sealed, 1, counter) for sealed, counter in run.store.sealed]
     back_names = {put for put, _, taken in run.store.puts if taken} - NOT_BACK
     back = sorted(((put, 2, run.back(put)[1]) for put in back_names), key=lambda entry: entry[2])
-    assert forward + back == [(_pynithy(names, fence, o["name"]), o["direction"], o["counter"]) for o in expected]
+    assert forward + back == [(_pynithy(names, o["name"]), o["direction"], o["counter"]) for o in expected]
     # The securelock read every object the trustedzone sealed.
     assert {sealed for sealed, _ in run.store.sealed} <= set(run.store.gets)
     assert run.code == "0"
 
 
+# The configs the securelock refuses, as the run's options (spec handover.json
+# objects.plaintexts.config: compact JSON of three members in their order).
+CONFIG_ENDS = {
+    "absent": dict(request_session=True),
+    "with a fourth member": dict(config_text=f'{{"order_id":{ORDER_ID},"close_after_seconds":5,'
+                                             f'"input_cutoff_seconds":5,"max_messages":8}}'),
+    "with white space": dict(config_text=json.dumps(SESSION)),
+    "another order's": dict(session=dict(SESSION, order_id=ORDER_ID + 1)),
+    "the members in another order": dict(config_text=f'{{"close_after_seconds":5,"order_id":{ORDER_ID},'
+                                                     f'"max_messages":8}}'),
+    "seconds that are no whole number": dict(session=dict(SESSION, close_after_seconds=0.5)),
+    "a number as a string": dict(session=dict(SESSION, max_messages="8")),
+    "five members and white space": dict(config_text=json.dumps(dict(
+        order_id=ORDER_ID, close_after_seconds=5, input_cutoff_seconds=5, max_messages=8, reserved=True))),
+}
+
+
+@pytest.mark.parametrize("case", sorted(CONFIG_ENDS))
+def test_a_config_the_securelock_refuses_ends_the_session_under_code_20_with_no_mark(monkeypatch, capsys, tmp_path,
+                                                                                    case):
+    run = _run(monkeypatch, capsys, tmp_path, payload=HANDLER, **CONFIG_ENDS[case])
+    _ended_before_the_program(run, "20", "INVALID CONFIG SIGNATURE")
+
+
+def test_a_plain_task_reads_no_config_its_store_holds(monkeypatch, capsys, tmp_path):
+    run = _run(monkeypatch, capsys, tmp_path, session=SESSION, request_session=False)
+    assert run.code == "0" and json.loads(run.result)["data"] == "done"
+    assert "session.config.securelock" not in run.store.gets and _puts(run, "session.ready") == []
+    assert run.back(MARK) == (MAIN_CLOCK, 0)
+
+
 def test_a_session_marks_its_start_once_before_its_first_run_and_before_session_ready(monkeypatch):
     env = session_env(monkeypatch)
     app = FakeApp(env.swift, payload=HANDLER)
-    app.stage("session.config.securelock", json.dumps(dict(SESSION, max_messages=2)))
     app.stage("session.input.0.securelock", "a")
     app.stage("session.input.1.securelock", "b")
     monkeypatch.setattr(builtins, "record_program_start", lambda: app.log.append(("program",)), raising=False)
-    code, result = env.exec_mod.SecureLockSession(app).run()
+    code, result = env.exec_mod.SecureLockSession(app, env.config(5, 2)).run()
     assert (int(code), json.loads(result)["processed"]) == (0, 2)
     log = app.log
     assert log.count(("push", MARK)) == 1 and log.count(("program",)) == 1
@@ -206,9 +236,8 @@ def test_a_session_whose_clock_fails_ends_before_any_run_and_before_session_read
     app = FakeApp(env.swift, payload=HANDLER, clock=False)
     if refused:
         app.stage(CLOCK, CLOCK_TEXT, refused=True)
-    app.stage("session.config.securelock", json.dumps(SESSION))
     monkeypatch.setattr(builtins, "record_program_start", lambda: app.log.append(("program",)), raising=False)
-    assert env.exec_mod.SecureLockSession(app).run() == CLOCK_END
+    assert env.exec_mod.SecureLockSession(app, env.config()).run() == CLOCK_END
     assert app.pushed == [] and ("program",) not in app.log
 
 

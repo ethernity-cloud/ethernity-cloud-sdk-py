@@ -57,7 +57,8 @@ def session_env(monkeypatch, tick=0.02, period=0.02, tail=0.04):
     """The securelock modules with the session tick, the heartbeat period
     and the idle tail shortened, a recording MemSwift, esr_local's registry
     and web3, and ecld_state configured for CALLER with the local commit
-    apply installed."""
+    apply installed; config(close_after_seconds, max_messages) gives a
+    session's config."""
     m = load_modules(monkeypatch)
     ecld_state, esr_local = m["ecld_state"], m["esr_local"]
     monkeypatch.setattr(m["etny_session_exec"], "TICK_SECONDS", tick)
@@ -71,7 +72,9 @@ def session_env(monkeypatch, tick=0.02, period=0.02, tail=0.04):
     ecld_state.set_local_commit_apply(
         lambda enclave, kh, cid, ev, nonce=0: reg.apply_commit(enclave, kh, cid, ev, nonce))
     return SimpleNamespace(ecld_state=ecld_state, exec_mod=m["etny_session_exec"],
-                           probe_mod=m["securelock_probe"], swift=swift, reg=reg, web3=web3)
+                           probe_mod=m["securelock_probe"], swift=swift, reg=reg, web3=web3,
+                           config=lambda close_after_seconds=5, max_messages=256: m["suite2_handover"].SessionConfig(
+                               close_after_seconds, max_messages))
 
 
 def wait_for(predicate, seconds=3.0):

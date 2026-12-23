@@ -112,7 +112,9 @@ def test_task_securelock_opens_at_the_securelock_with_its_psk_and_psk_id(s):
     private_key, _ = keys(s, "securelock")
     envelope = unhex(s.v["task"]["envelope"])
     binding, psk, psk_id = h.open_task(envelope, ORDER, private_key, CHAIN_ID, POX)
-    assert binding == h.TaskBinding(ORDER, s.v["enclaveChallenge"], s.v["caller"])
+    declared = json.loads(s.v["task"]["plaintext"])
+    assert binding == h.TaskBinding(ORDER, s.v["enclaveChallenge"], s.v["caller"], 3, 1)
+    assert (binding.commits, binding.new_keys) == (declared["commits"], declared["new_keys"])
     assert (psk, psk_id) == psk_of(s) and len(psk) == 48
     plaintext, _ = h.open_envelope(envelope, h.KIND_TASK, ORDER, private_key, CHAIN_ID, POX)
     assert plaintext.decode("utf-8") == s.v["task"]["plaintext"]
@@ -401,21 +403,44 @@ def test_task_securelock_is_refused_at_the_first_test_it_fails(s, mutation):
     assert refused.value.why == why
 
 
+def _task(text="", **members):
+    """A task plaintext of the vectors' members, `members` in the place of
+    theirs, with `text` after it where given."""
+    task = dict(order_id=7, challenge="c", caller="0x37df13749926d9d069beeb2c58bee59f3683c10f", handover=3,
+                commits=3, new_keys=1)
+    task.update(members)
+    return json.dumps(task, separators=(",", ":"))[:-1] + text + "}"
+
+
 TASKS = {
-    "handover-2": '{"order_id":7,"challenge":"c","caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":2}',
-    "other-order": '{"order_id":8,"challenge":"c","caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":3}',
-    "order-of-members":
-        '{"challenge":"c","order_id":7,"caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":3}',
-    "no-challenge": '{"order_id":7,"challenge":"","caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":3}',
-    "caller-upper-case":
-        '{"order_id":7,"challenge":"c","caller":"0x37DF13749926d9d069beeb2c58bee59f3683c10f","handover":3}',
-    "white-space": '{"order_id":7, "challenge":"c","caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":3}',
-    "order-id-text":
-        '{"order_id":"7","challenge":"c","caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":3}',
-    "fifth-member":
-        '{"order_id":7,"challenge":"c","caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":3,"x":1}',
+    "handover-2": _task(handover=2),
+    "other-order": _task(order_id=8),
+    "order-of-members": ('{"challenge":"c","order_id":7,"caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f",'
+                         '"handover":3,"commits":3,"new_keys":1}'),
+    "no-challenge": _task(challenge=""),
+    "caller-upper-case": _task(caller="0x37DF13749926d9d069beeb2c58bee59f3683c10f"),
+    "white-space": _task().replace('"challenge":', ' "challenge":'),
+    "order-id-text": _task(order_id="7"),
+    "seventh-member": _task(',"x":1'),
+    "the-four-members-of-hand-over-2":
+        '{"order_id":7,"challenge":"c","caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":3}',
+    "no-new-keys": '{"order_id":7,"challenge":"c","caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":3,'
+                   '"commits":3}',
+    "commits-257": _task(commits=257),
+    "new-keys-257": _task(new_keys=257),
+    "commits-below-0": _task(commits=-1),
+    "commits-text": _task(commits="3"),
+    "new-keys-true": _task(new_keys=True),
+    "commits-3.0": _task().replace('"commits":3', '"commits":3.0'),
+    "commits-in-exponent-form": _task().replace('"commits":3', '"commits":3e0'),
     "not-utf8": b'{"order_id":7,"challenge":"\xff"}',
 }
+
+
+def test_the_declared_counts_at_their_bounds_are_taken(s):
+    for commits, new_keys in ((0, 0), (256, 256), (0, 256)):
+        binding = s.h.read_task(_task(commits=commits, new_keys=new_keys).encode("utf-8"), 7)
+        assert (binding.commits, binding.new_keys) == (commits, new_keys)
 
 
 @pytest.mark.parametrize("name", sorted(TASKS))
@@ -424,3 +449,51 @@ def test_a_task_plaintext_outside_its_form_is_refused(s, name):
     with pytest.raises(s.h.TaskRefused):
         s.h.read_task(text if isinstance(text, bytes) else text.encode("utf-8"), 7)
     assert s.h.read_task(s.v["task"]["plaintext"].encode("utf-8"), 7).caller == s.v["caller"]
+
+
+def test_the_trustedzones_task_plaintext_is_the_file_s_form(s):
+    assert list(json.loads(s.v["task"]["plaintext"])) == s.h.TASK_KEYS
+    assert s.h.DECLARED_MAX == 256 and "0 to 256" in s.handover["task"]["rule"]
+
+
+CONFIG = b'{"order_id":7,"close_after_seconds":3300,"max_messages":256}'
+# The configs session_config refuses, each as the plaintext's bytes.
+CONFIGS = {
+    "a fourth member": b'{"order_id":7,"close_after_seconds":3300,"input_cutoff_seconds":3000,"max_messages":256}',
+    "the reserved member": b'{"order_id":7,"close_after_seconds":3300,"max_messages":256,"reserved":true}',
+    "white space after a colon": CONFIG.replace(b'"max_messages":', b'"max_messages": '),
+    "white space after a comma": CONFIG.replace(b',"max_messages"', b', "max_messages"'),
+    "another order's": CONFIG.replace(b":7,", b":8,"),
+    "the members in another order": b'{"close_after_seconds":3300,"order_id":7,"max_messages":256}',
+    "seconds of a fraction": CONFIG.replace(b"3300", b"3300.5"),
+    "a number of a leading zero": CONFIG.replace(b"256", b"0256"),
+    "a number as a string": CONFIG.replace(b"256", b'"256"'),
+    "a number below 0": CONFIG.replace(b"3300", b"-1"),
+    "a number above 2^53 - 1": CONFIG.replace(b"3300", b"9007199254740992"),
+    "a line end after it": CONFIG + b"\n",
+    "no JSON": b"close",
+}
+
+
+def test_a_config_of_the_file_s_form_is_taken(s):
+    assert s.h.session_config(CONFIG, 7) == s.h.SessionConfig(3300, 256)
+    assert s.h.session_config(CONFIG.replace(b"3300", b"0"), 7).close_after_seconds == 0
+    assert s.h.session_config(CONFIG.replace(b"3300", b"9007199254740991"), 7).close_after_seconds == 2 ** 53 - 1
+    assert '{"order_id":<n>,"close_after_seconds":<s>,"max_messages":<n>}' in s.handover["objects"]["plaintexts"][
+        "config"]
+
+
+@pytest.mark.parametrize("name", sorted(CONFIGS))
+def test_a_config_outside_its_form_is_refused(s, name):
+    with pytest.raises(s.h.ConfigRefused):
+        s.h.session_config(CONFIGS[name], 7)
+
+
+def test_the_store_names_are_the_python_stack_s_of_the_file(s):
+    names, pynithy = s.h.NAMES, s.handover["objects"]["names"]["pynithy"]
+    forward = [names.payload, names.input, names.session_config, names.session_input.format("<n>"),
+               names.session_control, names.clock]
+    back = [names.session_ready, names.session_output.format("<n>"), names.result, names.result_code, names.started]
+    assert (forward, back) == (pynithy["forward"], pynithy["back"])
+    assert names.ready == pynithy["ready"] == s.handover["ready"]["names"]["pynithy"]
+    assert names.task == s.handover["task"]["name"]

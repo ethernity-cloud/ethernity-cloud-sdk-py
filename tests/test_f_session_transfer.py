@@ -52,12 +52,9 @@ def env(monkeypatch):
 
     def start(payload=PAYLOAD, close_after=5):
         app = FakeApp(swift, caller=CALLER, payload=payload)
-        app.stage("session.config.securelock", json.dumps(
-            {"order_id": ORDER_ID, "close_after_seconds": close_after, "input_cutoff_seconds": close_after,
-             "max_messages": 256}))
         app.probe = probe_mod.SecurelockProbe(app, CHALLENGE, ORDER_ID)
         app.probe.start()
-        session = exec_mod.SecureLockSession(app)
+        session = exec_mod.SecureLockSession(app, m["suite2_handover"].SessionConfig(close_after, 256))
         box = []
         thread = threading.Thread(target=lambda: box.append(session.run()), daemon=True)
         return SimpleNamespace(app=app, session=session, box=box, thread=thread)
@@ -168,16 +165,3 @@ def test_a_handler_abandoned_at_its_deadline_leaves_no_held_commit(env, monkeypa
     assert (code, summary["unprocessed"], summary["emitted"]) == (0, [0], 0)
     assert names(env.swift, "session.commit.") == [] and names(env.swift, "esr.") == []
     assert env.ecld_state._task_relay_nonces == {}
-
-
-def test_the_fence_plaintext_is_parsed_strictly(env):
-    parse = env.exec_mod.parse_fence_signal
-    assert parse('{"order_id":4101,"bound":52646961,"kind":"toBlock"}', 4101) == ("toBlock", 52646961)
-    assert parse('{"order_id":4101,"bound":0,"kind":"none"}', 4101) == ("none", 0)
-    for bad in ('{"order_id":4101,"bound":5,"kind":"none"}', '{"order_id":4101,"bound":0,"kind":"toBlock"}',
-                '{"bound":5,"order_id":4101,"kind":"toBlock"}', '{"order_id":4100,"bound":5,"kind":"toBlock"}',
-                '{"order_id":"4101","bound":5,"kind":"toBlock"}', '{"order_id":4101,"bound":"5","kind":"toBlock"}',
-                '{"order_id":4101,"bound":5,"kind":"later"}', '{"order_id":4101,"bound":5,"kind":"toBlock","x":1}',
-                '[]', 'nope'):
-        with pytest.raises(ValueError):
-            parse(bad, 4101)

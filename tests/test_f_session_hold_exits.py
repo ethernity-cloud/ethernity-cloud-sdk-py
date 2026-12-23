@@ -1,25 +1,15 @@
 """The step hold on the session's exits (PHASE-D-PLAN.md A25, F.2): the
 boot commits held by the payload's initial run are staged as a plain
 task's esr.commit.<key16>.<relayNonce>.json, with the ledger rewritten,
-when the session ends with a result before any output on every path (a
-payload that could not set up, a fence signal that does not open, the
-fence window's expiry), the hold closed; discard_step_commits restores
+when the session ends with a result before any output (a payload that
+could not set up), the hold closed; discard_step_commits restores
 _task_ledger with the other memos, so ledger_snapshot reports no state of
 a discarded commit."""
 import json
 
-from tests.f_session_support import CALLER, FakeApp, ORDER_ID, content, names, session_env
+from tests.f_session_support import CALLER, FakeApp, content, names, session_env
 
 BOOT = 'from ecld_state import StateRegistry\nStateRegistry().commit("boot", lambda s: {"booted": True})\n'
-HANDLER = 'ecld.on_input = lambda data: "ok"\n'
-
-
-def _app(env, payload, reserved=False):
-    app = FakeApp(env.swift, caller=CALLER, payload=payload)
-    app.stage("session.config.securelock", json.dumps(
-        {"order_id": ORDER_ID, "close_after_seconds": 5, "input_cutoff_seconds": 5, "max_messages": 256,
-         "reserved": reserved}))
-    return app
 
 
 def _staged_boot_commit(env):
@@ -34,28 +24,11 @@ def _staged_boot_commit(env):
 
 def test_a_payload_that_cannot_set_up_leaves_its_boot_commits_staged(monkeypatch):
     env = session_env(monkeypatch)
-    session = env.exec_mod.SecureLockSession(_app(env, BOOT + 'raise RuntimeError("no handler today")\n'))
+    app = FakeApp(env.swift, caller=CALLER, payload=BOOT + 'raise RuntimeError("no handler today")\n')
+    session = env.exec_mod.SecureLockSession(app, env.config())
     code, result = session.run()
     assert int(code) == int(env.exec_mod.TaskStatus.BASE_EXCEPTION) and "no handler today" in result
     assert session.reason == "PAYLOAD_SETUP_FAILED"
-    _staged_boot_commit(env)
-
-
-def test_a_fence_that_does_not_open_ends_the_executor_with_the_boot_commits_staged(monkeypatch):
-    env = session_env(monkeypatch)
-    app = _app(env, BOOT + HANDLER, reserved=True)
-    app.stage("session.fence.securelock", '{"order_id":4101,"bound":7,"kind":"toBlock"}', refused=True)
-    code, result = env.exec_mod.SecureLockSession(app).run()
-    assert int(code) == int(env.exec_mod.TaskStatus.SYSTEM_ERROR)
-    assert result == "SESSION EXECUTOR ERROR: session.fence.securelock does not open (aead)"
-    _staged_boot_commit(env)
-
-
-def test_the_fence_windows_expiry_leaves_the_boot_commits_staged(monkeypatch):
-    env = session_env(monkeypatch)
-    monkeypatch.setattr(env.exec_mod, "READY_WINDOW_SECONDS", 0.05)
-    code, result = env.exec_mod.SecureLockSession(_app(env, BOOT + HANDLER, reserved=True)).run()
-    assert int(code) == int(env.exec_mod.TaskStatus.SYSTEM_ERROR) and result.startswith("SESSION FENCE ERROR")
     _staged_boot_commit(env)
 
 

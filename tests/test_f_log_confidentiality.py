@@ -55,7 +55,7 @@ def _assert_nothing_of(run, secrets, what):
         assert line not in run.text, f"{what}: the identity key is written"
 
 
-SESSION_CONFIG = {"order_id": ORDER_ID, "close_after_seconds": 1.0, "input_cutoff_seconds": 1.0, "max_messages": 8}
+SESSION_CONFIG = {"order_id": ORDER_ID, "close_after_seconds": 1, "max_messages": 8}
 
 
 def _run(monkeypatch, capsys, tmp_path, payload, input_data=INPUT, session=None, inputs=(), config_text=None):
@@ -196,8 +196,7 @@ def test_a_session_input_that_does_not_decrypt_as_utf8_is_logged_by_class(monkey
     plaintext = SESSION_INPUT.encode("utf-8") + b"\xc3\x28"
     with pytest.raises(UnicodeDecodeError) as refused:
         plaintext.decode("utf-8")
-    config = dict(SESSION_CONFIG, close_after_seconds=0.3, input_cutoff_seconds=0.3)
-    run = _run(monkeypatch, capsys, tmp_path, SESSION_PAYLOAD, session=config, inputs=[plaintext])
+    run = _run(monkeypatch, capsys, tmp_path, SESSION_PAYLOAD, session=SESSION_CONFIG, inputs=[plaintext])
     _assert_nothing_of(run, _secrets_of(run) + (str(refused.value),), "an input that is not UTF-8")
     assert "session: input 0 failed verification: UnicodeDecodeError" in run.messages
     assert json.loads(run.result)["seen"] == 0
@@ -211,12 +210,12 @@ def test_a_session_code_that_is_not_an_integer_is_logged_by_class(monkeypatch, c
     assert "session executor failed: ValueError" in run.messages
 
 
-def test_a_session_config_taken_from_a_session_input_is_logged_by_class(monkeypatch, capsys, tmp_path):
+def test_a_session_config_taken_from_a_session_input_is_refused_and_nothing_of_it_logged(monkeypatch, capsys,
+                                                                                       tmp_path):
     run = _run(monkeypatch, capsys, tmp_path, SESSION_PAYLOAD, config_text=json.dumps({"order_id": SESSION_INPUT}))
     _assert_nothing_of(run, _secrets_of(run), "a session input as the session.config")
-    assert run.code == "1"
-    assert run.result == f"SESSION EXECUTOR ERROR: invalid literal for int() with base 10: '{SESSION_INPUT}'"
-    assert "session executor failed: ValueError" in run.messages
+    assert (run.code, run.result) == ("20", "INVALID CONFIG SIGNATURE")
+    assert "the config is not of its form" in run.messages
 
 
 RAISING_HANDLE = f"""'{PAYLOAD_MARK}'
@@ -228,8 +227,7 @@ ecld = _Handle()
 
 
 def test_a_readiness_handshake_over_globals_that_raise_is_logged_by_class(monkeypatch, capsys, tmp_path):
-    config = dict(SESSION_CONFIG, close_after_seconds=0.3, input_cutoff_seconds=0.3)
-    run = _run(monkeypatch, capsys, tmp_path, RAISING_HANDLE, session=config)
+    run = _run(monkeypatch, capsys, tmp_path, RAISING_HANDLE, session=dict(SESSION_CONFIG, close_after_seconds=0))
     _assert_nothing_of(run, _secrets_of(run), "a readiness handshake that fails")
     assert "session: could not publish readiness: LookupError" in run.messages
     assert json.loads(run.result)["reason"] == "RUNNING_PERIOD_COMPLETE"

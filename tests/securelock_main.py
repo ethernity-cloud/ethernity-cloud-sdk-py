@@ -13,9 +13,9 @@ set), swift_stream_service (esr_local's MemSwift, which plays the
 trustedzone of the hand-over of suite 2: it holds task.securelock sealed to
 the securelock's key, opens the ready object the securelock writes and then
 seals the forward objects under Kf in the order of one run, numbered from
-0: on a session session.config and, on a reserved order,
-session.fence.securelock, then the clock, the payload, the input and the
-session inputs), exit() and time.sleep (capped at 0.02 s). A payload calls
+0: on a session session.config, then the clock, the payload, the input and
+each session input after a clock of its own), exit() and time.sleep (capped
+at 0.02 s). A payload calls
 record_program_start() (a builtin the harness installs) to record its
 start. The securelock modules are loaded anew from src/."""
 import builtins
@@ -74,7 +74,6 @@ CLOCK_HASH = hashlib.sha256(b"securelock main clock").hexdigest()
 CLOCK = f'{{"order_id":{ORDER_ID},"block":{CLOCK_BLOCK},"hash":"{CLOCK_HASH}"}}'
 # The store names of the forward objects as the Python stack writes them.
 CONFIG = "session.config.securelock"
-FENCE = "session.fence.securelock"
 CLOCK_OBJECT = "task.clock.securelock"
 PAYLOAD = "payload.securelock"
 INPUT = "input.securelock"
@@ -184,15 +183,17 @@ def captured(capsys):
 
 
 def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, inputs=(), config_text=None,
-             fence=None, clock=CLOCK, flip=(), checksums=None, later=None, refuse=None, failing_checks=None,
-             chain=None, validator_registry="", environment=None):
+             request_session=None, clock=CLOCK, flip=(), checksums=None, later=None, refuse=None,
+             failing_checks=None, chain=None, validator_registry="", environment=None):
     """The template's securelock run as __main__ over one order: `payload`
     and `input_data` sealed under Kf as the trustedzone hands them over once
     the securelock's ready object opened, the order's metadata their
     checksums (or `checksums`, the payload's and the input's); with
-    `session` (a session.config, or `config_text` as its plain text) a
-    session whose inputs are `inputs` (text, or bytes sealed as they are),
-    with `fence` the fence's plaintext after the config. `clock` is the
+    `session` (a session.config, compact JSON of it sealed, or `config_text`
+    as its plain text) a session whose inputs are `inputs` (text, or bytes
+    sealed as they are). The request's input string opens a session
+    (`v4s:`) where `request_session`, or where it is None and a config is
+    given. `clock` is the
     clock's plaintext, None for no clock object; the forward objects named
     in `flip` are sealed with one bit of their last byte changed; `later`
     maps a back object's name to the forward objects (name, plaintext)
@@ -231,22 +232,25 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
         monkeypatch.setenv(name, value)
 
     sha = lambda text: hashlib.sha256(bytes_of(text)).hexdigest()
-    task_text = json.dumps({"order_id": ORDER_ID, "challenge": CHALLENGE, "caller": OWNER, "handover": 3},
-                           separators=(",", ":"))
+    task_text = json.dumps({"order_id": ORDER_ID, "challenge": CHALLENGE, "caller": OWNER, "handover": 3,
+                            "commits": 0, "new_keys": 0}, separators=(",", ":"))
     task, task_context = handover.seal_envelope(sl_public, handover.KIND_TASK, 1, ORDER_ID, task_text.encode("utf-8"),
                                                 CHAIN_ID, POX)
     psk = mods["suite2_hpke"].export(task_context, handover.PSK_LABEL, handover.PSK_BYTES)
     psk_id = handover.HANDOVER_LABEL + hashlib.sha256(task).digest()
     keys = SimpleNamespace(kb=None, kf=None, psk=psk)
     forward = []
-    if session is not None or config_text is not None:
-        forward.append((CONFIG, config_text if config_text is not None else json.dumps(session)))
-    if fence is not None:
-        forward.append((FENCE, fence))
+    configured = session is not None or config_text is not None
+    if configured:
+        forward.append((CONFIG, config_text if config_text is not None
+                        else json.dumps(session, separators=(",", ":"))))
     if clock is not None:
         forward.append((CLOCK_OBJECT, clock))
     forward += [(PAYLOAD, payload), (INPUT, input_data)]
-    forward += [(f"session.input.{seq}.securelock", data) for seq, data in enumerate(inputs)]
+    for seq, data in enumerate(inputs):
+        if clock is not None:
+            forward.append((CLOCK_OBJECT, clock))
+        forward.append((f"session.input.{seq}.securelock", data))
     later = dict(later or {})
     refused = dict(refuse or {})
     unanswered = dict(failing_checks or {})
@@ -307,7 +311,7 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
                         raising=False)
 
     payload_sum, input_sum = checksums if checksums is not None else (sha(payload), sha(input_data))
-    input_suite = "v4s" if session is not None or config_text is not None else "v4"
+    input_suite = "v4s" if (configured if request_session is None else request_session) else "v4"
     strings = {"metadata1": "v3:QmSecurelock:etny-suite-trustedzone:0:0:0x42",
                "metadata2": f"v4:QmPayload:{payload_sum}", "metadata3": f"{input_suite}:QmInput:{input_sum}",
                "metadata4": NODE}

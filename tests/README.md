@@ -101,19 +101,13 @@ hand-over of suite 2 below). `test_f_session_commits.py` signs with
 registry computes by the fixture's `record.digestRule` (the CID's pointer
 kind and digest under the fixture's chain id and registry) and checks
 the step's `session.commit.<n>.<key16>.<relayNonce>.json` files, the output
-envelope and `esr.authorizations.json` byte for byte, the fence's file kept
-as `esr.commit.*.json`, and an `ecld-test` run unchanged.
+envelope and `esr.authorizations.json` byte for byte, and an `ecld-test` run
+unchanged.
 `test_f_session_transfer.py` stages the `transfer` and `close` controls
 around a blocking handler, the idle tail decoded after the cut.
-`test_f_ecld_state_fence.py` places commits on
-esr_local's chain around `session-fence.json`'s bound and runs the fence,
-with the signal a forward ECH2 object of the hand-over opened under Kf.
-`test_f_fence_window_expiry.py` runs the fence wait's window: a reserved
-order (`session.config` `reserved` true) ends with a `SYSTEM_ERROR` result
-when no fence arrives within `READY_WINDOW_SECONDS`, an unreserved one
-waits for nothing. `test_f_session_hold_exits.py` checks the boot commits
-staged as `esr.commit.*.json` on every exit with a result before an output
-and `_task_ledger` restored by `discard_step_commits`.
+`test_f_session_hold_exits.py` checks the boot commits staged as
+`esr.commit.*.json` on an exit with a result before an output and
+`_task_ledger` restored by `discard_step_commits`.
 `test_f_probe_start_refused.py` compiles `start_probe` from the template:
 a refused ready put leaves `self.probe` None.
 
@@ -123,7 +117,8 @@ a refused ready put leaves `self.probe` None.
 reproduce pox-smart-contract-litvm's `spec/handover.json` and
 `spec/key-set.json` at 33153c03 with the securelock's own modules
 (`suite2_kem.py`, `suite2_hpke.py`, `suite2_handover.py`,
-`suite2_key_set.py`), reading them with `git show`
+`suite2_key_set.py`), task.securelock's six members and the config's form
+and the Python stack's names among them, reading them with `git show`
 (`tests/litvm_checkout.py` `suite2_spec`, each file held to its line of
 `spec/MANIFEST.sha256` at that commit). The envelopes
 whose randomness the vectors fix are sealed again over a KEM of the test
@@ -153,9 +148,9 @@ order with a store that plays the trustedzone's end of the hand-over;
 `test_f_log_confidentiality.py` and `test_f_securelock_mark.py` run through
 it, the latter the mark end to end (no program code before the store took
 it, the clock's ends, every end before the program at counter 0 and every
-end of a program that started at counter 1 or above, the
-objects of `vectors.sequence`'s three runs by this stack's names, a
-session's mark through `etny_session_exec`).
+end of a program that started at counter 1 or above, the config's ends and
+a plain task that reads no config, the objects of `vectors.sequence`'s three
+runs by this stack's names, a session's mark through `etny_session_exec`).
 
 At run time the securelock waits for `task.securelock`, and after its ready
 object for the payload's and the input's objects, once a second with no end
@@ -173,11 +168,14 @@ from the ready object on is status 0. The
 trustedzone's objects are the clock (`task.clock.securelock`, the newest
 block's number and hash, `{"order_id":<n>,"block":<n>,"hash":"<64 hex>"}`,
 written before the payload), the payload, the input and, on a session,
-`session.config.securelock`, `session.fence.securelock`, the session inputs
-and the control; the securelock's are the mark (`run.started`),
+`session.config.securelock` (before the clock), the session inputs and the
+control; the securelock's are the mark (`run.started`),
 `session.ready`, `session.output.<n>`, `result.trustedzone` and
-`result_code.trustedzone`. Once the payload and the input opened, their
-checksums held and, on a session, `session.config` opened, the securelock
+`result_code.trustedzone`. The request's input string tells a session
+(`v4s:`). Once the payload and the input opened, their checksums held and,
+on a session, `session.config` opened and holds its three members
+(`{"order_id":<n>,"close_after_seconds":<s>,"max_messages":<n>}`, compact;
+else code 20 over `INVALID CONFIG SIGNATURE`, no mark), the securelock
 reads the clock once and writes its bytes back as the mark, its first back
 object (counter 0), put again every second with the same bytes until the
 store takes it; the program runs only then, a session's first run before
@@ -190,14 +188,18 @@ program and writes no mark gets no result of code 0 adopted
 
 The securelock reads the order's request as a PoX 2.0 network's PoX holds
 it: `_getOrder`, then `getDORequestStamp`'s `createdBlock` and the one
-`DORequestData` log of the request in that block (no log, or two, fail the
-attempt), the data owner the order's; it takes the payload and input
-strings of suite 2 alone (`v4:<hash>:<checksum>`, and `v4s:` for an input
-that opens a session; an empty or `0` checksum is none).
-`test_f_securelock_boot.py` reads the request over a stand-in PoX that holds
-no `_getDORequestMetadata`; `test_securelock_request.py` holds `models.py`'s
-factories to `spec/reserved-prefixes.json`'s `suitePrefix` and the stored
-PoX ABI to `abi/EthernityImplementationV2_2_0.json` at `SOURCE_COMMIT`.
+`DORequestData` log of the request in that block (no log, or two, are no
+answer and are read again), the data owner the order's; it takes the
+payload and input strings of suite 2 alone (`v4:<hash>:<checksum>`, and
+`v4s:` for an input that opens a session; the checksum is the third field
+where it is 64 hex digits of either case, `0x` before them or not, and
+nothing else). `test_f_securelock_boot.py` reads the request over a
+stand-in PoX that holds no `_getDORequestMetadata`;
+`test_securelock_request.py` holds `models.py`'s factories to
+`spec/reserved-prefixes.json`'s `suitePrefix` and `requestStrings` (its
+vectors, and each of its cases ended at `checksum_end` as the trustedzone
+ends it) and the stored PoX ABI to `abi/EthernityImplementationV2_2_0.json`
+at `SOURCE_COMMIT`.
 
 ## The securelock's bucket .env
 

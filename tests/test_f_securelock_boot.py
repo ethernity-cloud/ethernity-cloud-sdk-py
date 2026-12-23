@@ -245,18 +245,18 @@ def test_no_result_is_written_before_the_ready_object(s2):
 def test_a_forward_object_that_does_not_open_is_refused_and_one_is_taken_once(s2):
     h = s2.suite2_handover
     kf = bytes(range(32))
-    sealed = h.seal_object(kf, h.FORWARD, "session.fence.securelock", 4, b'{"order_id":4101,"bound":1,"kind":"toBlock"}')
-    swift = _Swift(ok=True, store={"session.fence.securelock": sealed[:-1] + bytes([sealed[-1] ^ 1]),
+    sealed = h.seal_object(kf, h.FORWARD, "session.input.0.securelock", 4, b'{"question":1}')
+    swift = _Swift(ok=True, store={"session.input.0.securelock": sealed[:-1] + bytes([sealed[-1] ^ 1]),
                                    "session.control.securelock": h.seal_object(kf, h.FORWARD,
                                                                               "session.control.securelock", 5,
                                                                               b"close")})
     app = _app(s2, swift, directions=h.Directions(kf, bytes(32)))
     with pytest.raises(h.ObjectRefused, match=r"does not open \(aead\)"):
-        app.read_trustedzone_object("session.fence.securelock")
-    swift.store["session.fence.securelock"] = sealed
-    assert json.loads(app.read_trustedzone_object("session.fence.securelock"))["bound"] == 1
+        app.read_trustedzone_object("session.input.0.securelock")
+    swift.store["session.input.0.securelock"] = sealed
+    assert json.loads(app.read_trustedzone_object("session.input.0.securelock"))["question"] == 1
     with pytest.raises(h.ObjectRefused, match=r"\(counter\)"):
-        app.read_trustedzone_object("session.fence.securelock")
+        app.read_trustedzone_object("session.input.0.securelock")
     with pytest.raises(h.ObjectRefused, match=r"\(name\)"):
         swift.store["session.config.securelock"] = sealed
         app.read_trustedzone_object("session.config.securelock")
@@ -344,7 +344,7 @@ def test_task_securelock_gives_the_binding_and_the_task_caller(s2):
     h = s2.suite2_handover
     sl_private, sl_public = s2.suite2_kem.KEM.key_pair(bytes(range(1, 33)))
     pox = "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707"
-    text = '{"order_id":4101,"challenge":"c1","caller":"0x' + "11" * 20 + '","handover":3}'
+    text = '{"order_id":4101,"challenge":"c1","caller":"0x' + "11" * 20 + '","handover":3,"commits":2,"new_keys":1}'
     task, context = h.seal_envelope(sl_public, h.KIND_TASK, 1, 4101, text.encode("utf-8"), 31337, pox)
     cls = _compile(["__open_task", "__get_file_bytes", "__held_bytes"],
                    namespace={"suite2_handover": h, "NAMES": h.NAMES, "answered": s2.answered})
@@ -365,8 +365,8 @@ def test_task_securelock_gives_the_binding_and_the_task_caller(s2):
 
 def _validator(s2, store, payload_sum, input_sum):
     h = s2.suite2_handover
-    cls = _compile(["__handed_object", "validate_client_payload", "read_trustedzone_bytes", "__get_file_bytes",
-                    "__held_bytes", "compute_sha256_checksum", "handed_text"],
+    cls = _compile(["__handed_object", "validate_client_payload", "checksum_end", "read_trustedzone_bytes",
+                    "__get_file_bytes", "__held_bytes", "compute_sha256_checksum", "handed_text"],
                    namespace={"suite2_handover": h, "NAMES": h.NAMES, "hashlib": hashlib, "answered": s2.answered,
                               "TaskStatus": SimpleNamespace(SIGNATURE_ERROR=20, PAYLOAD_CHECKSUM_ERROR=6,
                                                             INPUT_CHECKSUM_ERROR=7)})
@@ -376,7 +376,7 @@ def _validator(s2, store, payload_sum, input_sum):
     app.is_valid_client_data = False
     app.PAYLOAD_NOT_TEXT = "PAYLOAD DOES NOT DECRYPT TO UTF-8 TEXT"
     app.INPUT_NOT_TEXT = "INPUT DOES NOT DECRYPT TO UTF-8 TEXT"
-    checksum = lambda value: SimpleNamespace(has_checksum=True, checksum=value)
+    checksum = lambda value: SimpleNamespace(has_checksum=True, checksum=value, ipfs_hash="QmFile")
     app._metadata = SimpleNamespace(payload_metadata_obj=checksum(payload_sum), input_metadata_obj=checksum(input_sum))
     app.order_metadata = SimpleNamespace(do_owner="0x" + "11" * 20)
     return app
@@ -680,15 +680,16 @@ def test_a_wait_has_no_end_of_its_own_and_a_check_the_store_does_not_answer_is_m
     assert [arg.arg for arg in _method("wait_for_trustedzone").args.args] == ["self", "object_name"]
 
 
-def _executor(s2, monkeypatch, mark_end=None, session=False):
+def _executor(s2, monkeypatch, mark_end=None, session=False, config=("five seconds", "eight messages")):
     """EtnySecureLock's execute over stand-ins that record, in order, the
-    state registry's configuration, the mark, the heartbeat's busy and idle
-    edges, the program and the session's run; returns the app and the
-    record."""
+    state registry's configuration, the session's config read (it answers
+    `config`), the mark, the heartbeat's busy and idle edges, the program
+    and the session's run, on a request whose input string opens a session
+    where `session`; returns the app and the record."""
     events = []
     monkeypatch.setitem(sys.modules, "ecld_state", SimpleNamespace(restamp_ledger_caller=lambda caller: False,
                                                                    ledger_attestation=lambda: None))
-    sessions = SimpleNamespace(run_session=lambda app: (events.append(("session",)), (0, "summary"))[1])
+    sessions = SimpleNamespace(run_session=lambda app, config: (events.append(("session", config)), (0, "summary"))[1])
     monkeypatch.setitem(sys.modules, "etny_session_exec", sessions)
 
     def program(payload, input_data):
@@ -698,13 +699,16 @@ def _executor(s2, monkeypatch, mark_end=None, session=False):
     cls = _compile(["execute", "_attach_task_attestation"],
                    stub_methods=["def configure_state_registry(self):\n    self.events.append(('configure',))\n",
                                  "def mark_start(self):\n    self.events.append(('mark',))\n    return self.mark_end\n",
-                                 "def present(self, name):\n    return self.session\n"],
+                                 "def session_config(self):\n    self.events.append(('config',))\n"
+                                 "    return self.config\n"],
                    namespace={"TaskStatus": SimpleNamespace(SECURITY_VIOLATION=35),
                               "NAMES": s2.suite2_handover.NAMES, "execute_task_v3": program, "json": json,
                               "securelock_probe": SimpleNamespace(PHASE_TASK="T"),
                               "result_digest": lambda result: "a digest"})
     app = cls.__new__(cls)
-    app.events, app.mark_end, app.session = events, mark_end, session
+    app.events, app.mark_end, app.config = events, mark_end, config
+    app._metadata = SimpleNamespace(input_metadata_obj=SimpleNamespace(session=session))
+    app.CONFIG_END = (20, "INVALID CONFIG SIGNATURE")
     app.probe = SimpleNamespace(busy=lambda phase: events.append(("busy", phase)), idle=lambda: events.append(("idle",)))
     app.etny_bucket, app.validator_registry_address = "b", "0xVR"
     app.payload_data, app.input_data, app.task_binding, app.task_caller = "payload", "input", None, None
@@ -849,4 +853,17 @@ def test_execute_holds_no_end_of_the_cas_and_a_session_leaves_the_mark_to_its_ow
     assert "cas_attestation_fault" not in ast.unparse(_method("execute"))
     app, events = _executor(s2, monkeypatch, session=True)
     app.execute()
-    assert events == [("configure",), ("session",)] and app.task_code == "0"
+    assert events == [("configure",), ("config",), ("session", app.config)] and app.task_code == "0"
+
+
+def test_a_session_whose_config_the_securelock_refuses_ends_under_code_20_before_the_mark(s2, monkeypatch):
+    app, events = _executor(s2, monkeypatch, session=True, config=None)
+    with pytest.raises(ValueError, match="^INVALID CONFIG SIGNATURE$"):
+        app.execute()
+    assert events == [("configure",), ("config",)] and (app.task_code, app.task_result) == app.CONFIG_END
+
+
+def test_a_plain_task_reads_no_config(s2, monkeypatch):
+    app, events = _executor(s2, monkeypatch, session=False)
+    app.execute()
+    assert ("config",) not in events and ("mark",) in events

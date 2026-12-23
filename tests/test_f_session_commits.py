@@ -9,16 +9,15 @@ produces exactly the fixture's two session.commit files and an envelope
 byte-identical to envelopeJson; nothing of the step is in the bucket before
 its session.output.<n>; a step without commits emits the empty lists;
 esr.authorizations.json is the concatenation of the staged steps' records
-after each envelope; the fence's file keeps the esr.commit name beside them
-and stays out of that file; an ecld-test run (local_api) stages a plain
-task's commit at once."""
+after each envelope; an ecld-test run (local_api) stages a plain task's
+commit at once."""
 import json
 from types import SimpleNamespace
 
 import pytest
 from eth_account import Account
 
-from tests.f_session_support import BUCKET, MARK, ORDER_ID, FakeApp, content, load_modules, names
+from tests.f_session_support import BUCKET, MARK, FakeApp, content, load_modules, names
 from tests.litvm_checkout import not_held, spec_json
 
 F = spec_json("session-commits.json")
@@ -94,9 +93,7 @@ def env(monkeypatch):
         lambda enclave, kh, cid, ev, nonce=0: (reg.land_at(reg.block_number + 1),
                                                reg.apply_commit(enclave, kh, cid, ev, nonce)))
     app = FakeApp(swift, caller=CALLER, payload=PAYLOAD)
-    app.stage("session.config.securelock", json.dumps(
-        {"order_id": ORDER_ID, "close_after_seconds": 60, "input_cutoff_seconds": 60, "max_messages": 256}))
-    session = exec_mod.SecureLockSession(app)
+    session = exec_mod.SecureLockSession(app, m["suite2_handover"].SessionConfig(60, 256))
     assert session._initial_run() is None
     session.emitted = WITH["outputObject"]
     return SimpleNamespace(ecld_state=ecld_state, swift=swift, reg=reg, app=app, session=session, cids=cids)
@@ -141,26 +138,6 @@ def test_a_non_esr_session_envelope_carries_null_wallet_and_empty_lists(env, mon
     env.session._emit(4, 0, "read only")
     assert json.loads(env.app.pushed_data("session.output.4")) == {
         "ack": 4, "code": 0, "data": "read only", "commits": [], "esr": {"wallet": None, "commits": []}}
-
-
-def test_the_fences_file_keeps_the_esr_commit_name_and_stays_out_of_the_ledger(env, monkeypatch):
-    ecld_state = env.ecld_state
-    env.session._emit(WITH["envelope"]["ack"], *env.session._handle(WITH["envelope"]["ack"], "update"))
-    # The node stages the committed objects by their CIDs.
-    for key in ("a", "b"):
-        blob = content(env.swift, f"state.{key}.enc")
-        env.swift.put_file_content(BUCKET, f"state.{env.cids(blob)}.enc", "", __import__("io").BytesIO(blob))
-    monkeypatch.setattr(ecld_state, "FENCE_POLL_SECONDS", 0.01)
-    ledger = ecld_state.StateRegistry().fence(env.reg.block_number)
-    fence = json.loads(F["fence"]["content"])
-    assert ledger[0] == fence
-    assert content(env.swift, F["fence"]["name"]) == F["fence"]["content"].encode("utf-8")
-    assert names(env.swift, "esr.commit.") == sorted([F["fence"]["name"], "esr.commit.294581730c448338.1.json"])
-    assert content(env.swift, "esr.authorizations.json") == F["authorizations"]["ledgerJson"].encode("utf-8")
-    assert ecld_state.ledger_attestation()["commits"] == RECORDS
-    # Setup at block 1, the step's two commits at blocks 2 and 3, the fence's
-    # re-commit of key a at block 4.
-    assert env.reg.state(WALLET, KEYS["a"]) == (fence["cid"], 9, 4)
 
 
 def test_an_ecld_test_run_stages_a_plain_tasks_commit_at_once(monkeypatch):

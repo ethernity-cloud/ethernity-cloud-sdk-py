@@ -7,7 +7,9 @@ carried between them.
   the securelock's suite-2 key, one message. The securelock opens it with the
   opener's tests in their order and reads its plaintext, the members
   {"order_id":<n>,"challenge":"<the enclave challenge>","caller":"0x<40
-  lower-case hex>","handover":3} in this order with no white space. From its
+  lower-case hex>","handover":3,"commits":<c>,"new_keys":<k>} in this order
+  with no white space, c and k the commits and new keys the purchase
+  declares, plain decimals of 0 to 256. From its
   context psk = Export("ecld-s2-handover-psk" 0x00, 48), and
   psk_id = "ecld-s2-handover" 0x00 || SHA-256 of the bytes of task.securelock
   as the securelock read them.
@@ -35,6 +37,11 @@ carried between them.
   block's without 0x. The mark (started), the securelock's first back
   object, so of counter 0: the clock's bytes as the securelock read them,
   sealed once and put directly before the program runs.
+- The config (spec handover.json objects.plaintexts.config), the
+  trustedzone's forward object of a session, before the clock:
+  {"order_id":<n>,"close_after_seconds":<s>,"max_messages":<n>}, these
+  members in this order with no white space, plain decimals of at most
+  2^53 - 1, order_id the order.
 
 The envelope's info is "ecld-s2-seal" 0x00, the chain id (32 bytes), the PoX
 (20) and the envelope's bytes 0 to 24: 90 bytes; its associated data its
@@ -83,15 +90,23 @@ CHUNK_BYTES = 1048576
 # The ECH2 reading's tests in their order (spec handover.json objects.reading).
 OBJECT_TESTS = ("form", "direction", "name", "counter", "lengths", "aead")
 
-TASK_KEYS = ["order_id", "challenge", "caller", "handover"]
+TASK_KEYS = ["order_id", "challenge", "caller", "handover", "commits", "new_keys"]
 TASK_HANDOVER = 3
 CALLER_FORM = re.compile(r"0x[0-9a-f]{40}")
+# The most commits and new keys task.securelock declares (spec handover.json
+# task.rule).
+DECLARED_MAX = 256
 
 # The clock's plaintext (spec handover.json clock.plaintext): order_id and
 # block plain decimals, hash 64 lower-case hex digits, nothing else.
 CLOCK_FORM = re.compile(rb'\{"order_id":(0|[1-9][0-9]*),"block":(0|[1-9][0-9]*),"hash":"[0-9a-f]{64}"\}')
-# The largest order_id and block of a clock's plaintext.
+# The largest order_id and block of a clock's plaintext, and the largest
+# number of a config's.
 CLOCK_NUMBER_MAX = 2 ** 53 - 1
+# The config's plaintext (spec handover.json objects.plaintexts.config):
+# three plain decimals, nothing else.
+CONFIG_FORM = re.compile(
+    rb'\{"order_id":(0|[1-9][0-9]*),"close_after_seconds":(0|[1-9][0-9]*),"max_messages":(0|[1-9][0-9]*)\}')
 
 
 class EnvelopeRefused(ValueError):
@@ -122,12 +137,27 @@ class ClockRefused(ValueError):
     handover.json clock.plaintext for this order."""
 
 
+class ConfigRefused(ValueError):
+    """A config object that opened and whose plaintext is not the form of
+    handover.json objects.plaintexts.config for this order."""
+
+
 class TaskBinding(NamedTuple):
     """What task.securelock binds the order to: the order, the enclave
-    challenge the trustedzone drew and the task caller."""
+    challenge the trustedzone drew, the task caller, and the commits and
+    new keys the purchase declares."""
     order_id: int
     challenge: str
     caller: str
+    commits: int
+    new_keys: int
+
+
+class SessionConfig(NamedTuple):
+    """A session's config: the seconds to its close point and the most
+    messages it takes."""
+    close_after_seconds: int
+    max_messages: int
 
 
 class StoreNames(NamedTuple):
@@ -151,16 +181,11 @@ class StoreNames(NamedTuple):
 def store_names() -> StoreNames:
     """The names under which the Python trustedzone (etny-pynithy) and this
     securelock store the hand-over's objects: the Python stack's names (spec
-    heartbeat.json objects.pynithy, securelock.ready bare; the trustedzone's
-    objects for the securelock with the suffix .securelock, the
-    securelock's bare), each object under its store name of today as spec
-    handover.json objects.rule writes it; the clock's and the mark's are
-    handover.json clock.names.pynithy and started.names.pynithy.
-    handover.json objects.names lists the names of etny-nodenithy main, the
-    JavaScript stack's. The fence's name, session.fence.securelock, is
-    etny_session_exec.FENCE_OBJECT (spec session-fence.json
-    objects.pynithy.fence). The securelock reads no object under another
-    name."""
+    handover.json objects.names.pynithy and ready.names.pynithy; the
+    trustedzone's objects for the securelock with the suffix .securelock,
+    the securelock's bare); the clock's and the mark's are handover.json
+    clock.names.pynithy and started.names.pynithy. The securelock reads no
+    object under another name."""
     return StoreNames(
         task="task.securelock",
         ready="securelock.ready",
@@ -253,17 +278,18 @@ def seal_envelope(public_key: bytes, kind: int, key_version: int, order_id: int,
 
 def read_task(plaintext: bytes, order_id: int) -> TaskBinding:
     """The task binding of task.securelock's plaintext: UTF-8, the members
-    order_id, challenge, caller and handover in this order with no white
-    space, order_id the order `order_id`, challenge a string of at least one
-    character, caller 0x and 40 lower-case hex digits, handover 3. Raises
-    TaskRefused for any other."""
+    of TASK_KEYS in their order with no white space, order_id the order
+    `order_id`, challenge a string of at least one character, caller 0x and
+    40 lower-case hex digits, handover 3, commits and new_keys whole numbers
+    of 0 to DECLARED_MAX. Raises TaskRefused for any other."""
     try:
         text = plaintext.decode("utf-8")
         task = json.loads(text)
     except ValueError:
         raise TaskRefused("task.securelock is not JSON of UTF-8 text") from None
     if not isinstance(task, dict) or list(task) != TASK_KEYS:
-        raise TaskRefused("task.securelock does not hold order_id, challenge, caller and handover in this order")
+        raise TaskRefused("task.securelock does not hold order_id, challenge, caller, handover, commits and "
+                          "new_keys in this order")
     if json.dumps(task, separators=(",", ":"), ensure_ascii=False) != text:
         raise TaskRefused("task.securelock is not compact JSON")
     if type(task["order_id"]) is not int or task["order_id"] != order_id:
@@ -274,7 +300,26 @@ def read_task(plaintext: bytes, order_id: int) -> TaskBinding:
         raise TaskRefused("task.securelock's caller is not 0x and 40 lower-case hex digits")
     if type(task["handover"]) is not int or task["handover"] != TASK_HANDOVER:
         raise TaskRefused("task.securelock is not of hand-over 3")
-    return TaskBinding(task["order_id"], task["challenge"], task["caller"])
+    for name in ("commits", "new_keys"):
+        if type(task[name]) is not int or not 0 <= task[name] <= DECLARED_MAX:
+            raise TaskRefused(f"task.securelock's {name} is not a whole number of 0 to {DECLARED_MAX}")
+    return TaskBinding(task["order_id"], task["challenge"], task["caller"], task["commits"], task["new_keys"])
+
+
+def session_config(plaintext: bytes, order_id: int) -> SessionConfig:
+    """The config of a config object's plaintext, the bytes as the
+    securelock read them: CONFIG_FORM, its numbers at most CLOCK_NUMBER_MAX,
+    order_id the order `order_id`. Raises ConfigRefused for any other; its
+    text quotes no byte of the plaintext."""
+    form = CONFIG_FORM.fullmatch(bytes(plaintext))
+    if form is None:
+        raise ConfigRefused("the config is not of its form")
+    digits = len(str(CLOCK_NUMBER_MAX))
+    if any(len(number) > digits or int(number) > CLOCK_NUMBER_MAX for number in form.groups()):
+        raise ConfigRefused("a number of the config is above 2^53 - 1")
+    if int(form[1]) != order_id:
+        raise ConfigRefused(f"the config is not of order {order_id}")
+    return SessionConfig(int(form[2]), int(form[3]))
 
 
 def clock_block(plaintext: bytes, order_id: int) -> int:

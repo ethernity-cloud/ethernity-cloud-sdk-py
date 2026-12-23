@@ -91,14 +91,11 @@ _task_relay_nonces = {}
 # authorization _send_commit signs is appended here and nothing is written;
 # the step's output stages them as session.commit.<n>.<key16>.<relayNonce>.json
 # and discard_step_commits() drops them. None while no step is open (a plain
-# task, the fence): the authorization is then staged at once.
+# task): the authorization is then staged at once.
 _held = None
 # (_task_ledger, _task_nonces, _task_writes, _task_relay_nonces) as they were
 # at begin_step, restored by discard_step_commits().
 _held_memos = None
-# The resumption points of the keys the fence re-committed, by key-hash hex:
-# (acl, data, version, cid) as the chain shows them since the fence landed.
-_fence_points = {}
 
 
 def _ledger_record(key, version, cid, state):
@@ -442,7 +439,7 @@ def configure(identity_priv, swift_stream_service, bucket, contract_address,
     """
     global _identity_priv, _swift, _bucket, _contract_address, _web3, _esr_evidence
     global _task_ledger, _task_nonces, _task_writes, _task_relay_nonces, _task_caller
-    global _held, _held_memos, _fence_points
+    global _held, _held_memos
     _identity_priv = identity_priv
     _swift = swift_stream_service
     _bucket = bucket
@@ -455,7 +452,6 @@ def configure(identity_priv, swift_stream_service, bucket, contract_address,
     _esr_evidence = []
     _held = None
     _held_memos = None
-    _fence_points = {}
     _task_caller = _norm_addr(caller)
 
 
@@ -497,18 +493,6 @@ MAX_COMMITS_PER_TASK = 256
 # has to fetch from the network as they arrive.
 STATE_STAGE_WAIT_SECONDS = 120
 STATE_STAGE_POLL_SECONDS = 2
-
-# The fence (RESERVATION-DESIGN.md section 2): keysOf is paged by
-# ENTRIES_PAGE keys; StateCommitted logs are read in ranges of at most
-# LOG_RANGE_BLOCKS blocks, inclusive (the LitVM LiteForge RPC hosted by Zeeve
-# refuses a wider eth_getLogs range: "eth_getLogs range exceeds 3000 blocks;
-# split the range"); a re-commit is looked for every FENCE_POLL_SECONDS and
-# re-signed on a landing that moved the key, for FENCE_LANDING_WAIT_SECONDS
-# per key.
-ENTRIES_PAGE = 500
-LOG_RANGE_BLOCKS = 3000
-FENCE_POLL_SECONDS = 2
-FENCE_LANDING_WAIT_SECONDS = 120
 
 
 class StateLimitError(RuntimeError):
@@ -874,9 +858,6 @@ class StateRegistry:
         own = _task_writes.get(key)
         if own is not None and own[2] > int(version or 0):
             return own
-        fenced = _fence_points.get(kh.hex())
-        if fenced is not None and fenced[2] >= int(version or 0):
-            return fenced
         if not version or not kind:
             return None, default, 0, None
         try:
@@ -1074,24 +1055,6 @@ class StateRegistry:
         _put(f"state.{key}.enc", blob)
         _put(f"state.{key}.cid", cid.encode("utf-8"))
 
-    def _fetch_cid(self, cid: str) -> bytes:
-        """The state object `cid`, from state.<cid>.enc as the node stages it,
-        checked against the CID; looked for every STATE_STAGE_POLL_SECONDS
-        for up to STATE_STAGE_WAIT_SECONDS."""
-        deadline = time.monotonic() + STATE_STAGE_WAIT_SECONDS
-        while True:
-            ok, data = _swift.get_file_content_bytes(_bucket, f"state.{cid}.enc")
-            if ok and data:
-                if unixfs_cid(data) == cid:
-                    return data
-                raise RuntimeError(
-                    f"State object state.{cid}.enc does not match its CID -- refusing to use it")
-            if time.monotonic() >= deadline:
-                raise RuntimeError(
-                    f"Could not read state object {cid}: not staged within "
-                    f"{STATE_STAGE_WAIT_SECONDS} s")
-            time.sleep(STATE_STAGE_POLL_SECONDS)
-
     def _fetch(self, key: str, cid: str) -> bytes:
         """Read a state object back, verifying it against the on-chain CID.
 
@@ -1211,117 +1174,3 @@ class StateRegistry:
             "owned": bool(owner_addr),
         }
 
-    # -- the fence ------------------------------------------------------
-
-    def _logs(self, key_hash, from_block, to_block):
-        """The identity's StateCommitted logs of `key_hash` (every key when
-        None) in [from_block, to_block], read in ranges of LOG_RANGE_BLOCKS."""
-        event = self._contract().events.StateCommitted
-        filters = {"enclave": self.wallet_address}
-        if key_hash is not None:
-            filters["key"] = key_hash
-        logs = []
-        lo = from_block
-        while lo <= to_block:
-            hi = min(lo + LOG_RANGE_BLOCKS - 1, to_block)
-            logs.extend(event.get_logs(argument_filters=filters, from_block=lo, to_block=hi))
-            lo = hi + 1
-        return logs
-
-    def _keys(self):
-        """The key hashes of the identity's entries, from keysOf."""
-        contract = self._contract()
-        keys, start = [], 0
-        while True:
-            page, total = contract.functions.keysOf(self.wallet_address, start, ENTRIES_PAGE).call()
-            keys.extend(page)
-            start += ENTRIES_PAGE
-            if start >= int(total) or not page:
-                return keys
-
-    def _log_at_bound(self, key_hash, bound, head):
-        """The key's last StateCommitted at or before `bound`, or None when
-        its first commit landed after the bound. The version at the bound is
-        the lowest version logged after it minus one (the current version
-        when nothing landed after it); the walk back from the bound stops at
-        that version's log."""
-        after = self._logs(key_hash, bound + 1, head)
-        if after:
-            wanted = min(int(log.args.version) for log in after) - 1
-        else:
-            wanted = int(self._contract().functions.getVersion(self.wallet_address, key_hash).call())
-        if wanted == 0:
-            return None
-        hi = bound
-        while hi >= 0:
-            lo = max(0, hi - LOG_RANGE_BLOCKS + 1)
-            for log in self._logs(key_hash, lo, hi):
-                if int(log.args.version) == wanted:
-                    return log
-            hi = lo - 1
-        return None
-
-    def fence(self, bound: int):
-        """Re-commits, at its state as of block `bound`, every key of the
-        identity the task caller may write as of the bound (its container's
-        ACL names the caller as owner or write member): the data and ACL of
-        the key's last StateCommitted at or before the bound, re-wrapped with
-        nonce getNonce + 1 as a new CID the node pins, signed on the key's
-        current version and relay nonce and staged at once as
-        esr.commit.<key16>.<relayNonce>.json, whether or not a step is open
-        and outside the order ledger (esr.authorizations.json holds the
-        steps' records); re-signed on fresh values whenever a landing moved
-        the key until a StateCommitted with the fence's CID lands. The
-        re-committed keys then read from the fence's state. Returns the
-        fence's ledger: the landing record of each key re-committed."""
-        if _task_caller is None:
-            return []
-        contract = self._contract()
-        head = int(_web3.eth.block_number)
-        ledger = []
-        for kh in self._keys():
-            log = self._log_at_bound(kh, int(bound), head)
-            if log is None:
-                continue
-            stored = json.loads(_decrypt(self._fetch_cid(
-                pointer_cid(int(log.args.kind), log.args.digest))).decode("utf-8"))
-            acl, data = _unwrap(stored)
-            if acl is None or (_task_caller != _norm_addr(acl.get("owner"))
-                               and _task_caller not in _acl_members(acl, "write")):
-                continue
-            ledger.append(self._fence_key(contract, kh, acl, data, head))
-        return ledger
-
-    def _fence_key(self, contract, key_hash, acl, data, since_block):
-        kh_hex = key_hash.hex()
-        wallet = self.wallet_address
-        deadline = time.monotonic() + FENCE_LANDING_WAIT_SECONDS
-        record = None
-        while True:
-            if record is None:
-                version = int(contract.functions.getVersion(wallet, key_hash).call())
-                relay_nonce = int(contract.functions.relayNonce(wallet, key_hash).call())
-                nonce = int(contract.functions.getNonce(wallet, key_hash).call()) + 1
-                stored = _wrap(acl, data, committed_by=_task_caller, nonce=nonce)
-                blob = _encrypt(json.dumps(stored, separators=(",", ":")).encode("utf-8"))
-                cid = unixfs_cid(blob)
-                _put(f"state.fence.{kh_hex[:16]}.enc", blob)
-                _put(f"state.fence.{kh_hex[:16]}.cid", cid.encode("utf-8"))
-                record = self._sign_commit(key_hash, cid, version, relay_nonce, nonce,
-                                           _norm_addr(acl.get("owner")))
-                _put(_commit_file_name(record, "esr.commit"), _records_json(record))
-                _task_relay_nonces[kh_hex] = relay_nonce + 1
-                _apply_locally(record)
-            landed = [log for log in self._logs(key_hash, since_block + 1, int(_web3.eth.block_number))
-                      if int(log.args.version) > version]
-            if any((int(log.args.kind), bytes(log.args.digest)) == cid_pointer(cid) for log in landed):
-                _fence_points[kh_hex] = (acl, data, version + 1, cid)
-                return record
-            if landed:
-                record = None
-            elif time.monotonic() >= deadline:
-                raise RuntimeError(
-                    f"fence: the re-commit of key {kh_hex[:16]} did not land within "
-                    f"{FENCE_LANDING_WAIT_SECONDS} s")
-            else:
-                time.sleep(FENCE_POLL_SECONDS)

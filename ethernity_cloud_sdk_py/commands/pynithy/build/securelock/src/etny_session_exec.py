@@ -1,6 +1,7 @@
 """Interactive session executor for the securelock enclave.
 
-Runs when the trustedzone staged 'session.config.securelock'. The payload
+Runs on an order whose request's input string opens a session, with the
+config the securelock read from 'session.config.securelock'. The payload
 context is created once and kept alive; every streamed input is delivered
 to the handler the payload registered:
 
@@ -16,19 +17,11 @@ Objects (every object between the trustedzone and the securelock is an
 ECH2 object of the hand-over of suite 2, read with
 app.read_trustedzone_object under Kf and written with
 app.push_to_trustedzone under Kb; spec handover.json, the names
-suite2_handover.NAMES and FENCE_OBJECT):
-  session.config.securelock   {order_id, close_after_seconds,
-                               input_cutoff_seconds, max_messages,
-                               reserved}; reserved is true on a reserved
-                              order (the task caller resolved to a
-                              holder), absent otherwise
-  session.fence.securelock    {order_id, bound, kind} (spec
-                              session-fence.json plaintext); written before
-                              session.input.0 on a reserved order, whose
-                              securelock waits for it for
-                              READY_WINDOW_SECONDS and ends the task
-                              without it; absent on an unreserved one,
-                              which waits for nothing
+suite2_handover.NAMES):
+  session.config.securelock   {"order_id", "close_after_seconds",
+                               "max_messages"}, read by the securelock
+                              before the clock (suite2_handover.
+                              session_config) and handed to run_session
   session.input.<seq>.securelock   one streamed input
   task.clock.securelock            {"order_id", "block", "hash"} (spec
                                    handover.json clock), read once by
@@ -51,16 +44,17 @@ output stages them and names them in its envelope, with the records and the
 securelock's ESR wallet; the trustedzone takes esr.commits of every output
 as the session's ledger. Authorizations still held when the session ends
 with a result, on any path (the summary, a payload that could not set up,
-a fence that never came, an executor failure), are staged as a plain
-task's esr.commit.*.json. The 'transfer' control stops the step in hand,
+an executor failure), are staged as a plain task's esr.commit.*.json. The
+'transfer' control stops the step in hand,
 the held authorizations are discarded and the session returns no result:
 the process exits after the heartbeat's idle tail.
 
 The TIMEOUT GUARD is the point of this module: the running period ending is
 a COMPLETION, not a failure. The guard arms from the attested
 close_after_seconds delta (monotonic clock -- the enclave never trusts the
-node's wall clock), stops pulling inputs at the cutoff, gives an in-flight
-handler a short grace, and finalizes through the ordinary result path with
+node's wall clock), stops pulling inputs at the close point, gives an
+in-flight handler a short grace, and finalizes through the ordinary result
+path with
 task code SUCCESS and a session summary, e.g.:
 
     {"session": "v1", "reason": "RUNNING_PERIOD_COMPLETE",
@@ -86,13 +80,6 @@ from suite2_handover import NAMES
 HANDLER_NAME = "___etny_on_input___"
 HANDLER_GRACE_SECONDS = 30
 TICK_SECONDS = 2
-# How long a reserved order's session waits for session.fence.securelock
-# before its first input (session-fence.json readyWindowSeconds); the task
-# ends without it.
-READY_WINDOW_SECONDS = 180
-# The fence's store name (spec session-fence.json objects.pynithy.fence).
-FENCE_OBJECT = "session.fence.securelock"
-FENCE_KINDS = ("toBlock", "resultBlock", "none")
 CONTROLS = ("close", "transfer")
 # _handle's outcome when the transfer control stopped the step.
 TRANSFER = "transfer"
@@ -117,39 +104,14 @@ def _resolve_handler(base_globals):
     return legacy if callable(legacy) else None
 
 
-def parse_fence_signal(text, order_id):
-    """(kind, bound) of a fence plaintext: exactly the keys order_id, bound
-    and kind in that order, order_id this order's as a number, bound a
-    non-negative number, kind one of FENCE_KINDS, bound 0 exactly with kind
-    none. Raises ValueError for anything else."""
-    try:
-        signal = json.loads(text)
-    except ValueError:
-        raise ValueError("session.fence is not JSON") from None
-    if not isinstance(signal, dict) or list(signal) != ["order_id", "bound", "kind"]:
-        raise ValueError("session.fence does not have exactly the keys order_id, bound, kind in that order")
-    oid, bound, kind = signal["order_id"], signal["bound"], signal["kind"]
-    if type(oid) is not int or oid != int(order_id):
-        raise ValueError(f"session.fence order_id {oid!r} is not this order {int(order_id)}")
-    if type(bound) is not int or bound < 0:
-        raise ValueError(f"session.fence bound {bound!r} is not a non-negative integer")
-    if kind not in FENCE_KINDS:
-        raise ValueError(f"session.fence kind {kind!r} is not one of {', '.join(FENCE_KINDS)}")
-    if (bound == 0) != (kind == "none"):
-        raise ValueError(f"session.fence bound {bound} does not agree with kind {kind}")
-    return kind, bound
-
-
 class SecureLockSession:
-    def __init__(self, app):
+    def __init__(self, app, config):
+        """The session of `app` under `config`, its session config
+        (suite2_handover.SessionConfig: the seconds to the close point,
+        counted from now, and the most messages it takes)."""
         self.app = app
-        cfg = json.loads(app.read_trustedzone_object(NAMES.session_config))
-        self.order_id = int(cfg.get("order_id", -1))
-        self.max_messages = int(cfg.get("max_messages", 256))
-        self.reserved = cfg.get("reserved") is True
-        started = time.monotonic()
-        self.close_at = started + float(cfg.get("close_after_seconds", 0))
-        self.cutoff_at = started + float(cfg.get("input_cutoff_seconds", 0))
+        self.max_messages = config.max_messages
+        self.close_at = time.monotonic() + config.close_after_seconds
         self.seen = 0
         self.processed = 0
         self.emitted = 0
@@ -286,28 +248,6 @@ class SecureLockSession:
             self.control = control
         return self.control
 
-    def _fence_before_first_input(self):
-        """On a reserved order waits for the fence signal for
-        READY_WINDOW_SECONDS, whatever else is staged; on an unreserved one
-        waits for nothing. A signal present is read as a forward object of
-        the hand-over and the registry is fenced at its bound unless the kind
-        is none. False when a reserved order's signal did not arrive in
-        time."""
-        deadline = time.monotonic() + READY_WINDOW_SECONDS
-        while not self._present(FENCE_OBJECT):
-            if not self.reserved:
-                return True
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(TICK_SECONDS)
-        plaintext = self.app.read_trustedzone_object(FENCE_OBJECT)
-        kind, bound = parse_fence_signal(plaintext, self.order_id)
-        logging.info(f"session: fence signal {kind} at {bound}")
-        if kind != "none" and self.esr:
-            fenced = ecld_state.StateRegistry().fence(bound)
-            logging.info(f"session: fenced {len(fenced)} keys as of block {bound}")
-        return True
-
     def _transfer(self):
         """The transfer control: the held authorizations are dropped and the
         session ends without a result."""
@@ -361,11 +301,6 @@ class SecureLockSession:
             # Logged by class: the handler is read from the payload's globals,
             # whose objects can raise with the payload's data.
             logging.error(f"session: could not publish readiness: {error_class(e)}")
-        if not self._fence_before_first_input():
-            self.reason = "FENCE_NOT_RECEIVED"
-            logging.error(f"session: no fence signal within {READY_WINDOW_SECONDS} s; ending the task")
-            return (TaskStatus.SYSTEM_ERROR,
-                    f"SESSION FENCE ERROR: session.fence not staged within {READY_WINDOW_SECONDS} s")
         next_seq = 0
         while True:
             now = time.monotonic()
@@ -385,11 +320,6 @@ class SecureLockSession:
             if not self._present(obj):
                 time.sleep(TICK_SECONDS)
                 continue
-            if now >= self.cutoff_at:
-                # Delivered past the cutoff: the trustedzone answers these
-                # with signed late notices; we only stop consuming.
-                self.reason = "RUNNING_PERIOD_COMPLETE"
-                break
             try:
                 data = self.app.read_trustedzone_object(obj)
             except Exception as e:
@@ -425,15 +355,14 @@ class SecureLockSession:
         return (TaskStatus.SUCCESS, json.dumps(summary))
 
 
-def run_session(app):
-    """Entry point used by securelock.execute(). None when the service was
-    transferred (no result is written); a failure before the session exists
-    (session.config unreadable) or while staging the held authorizations
-    is an ordinary task error, never a hang."""
+def run_session(app, config):
+    """Entry point used by securelock.execute(), `config` the session's
+    config the securelock read. None when the service was transferred (no
+    result is written); a failure while staging the held authorizations is
+    an ordinary task error, never a hang."""
     try:
-        return SecureLockSession(app).run()
+        return SecureLockSession(app, config).run()
     except Exception as e:
-        # Logged by class: session.config is signed over its plain text, as a
-        # session input is, and int() and float() quote a field they refuse.
+        # Logged by class: the error can quote the payload's data.
         logging.error(f"session executor failed: {error_class(e)}")
         return (TaskStatus.SYSTEM_ERROR, f"SESSION EXECUTOR ERROR: {e}")
