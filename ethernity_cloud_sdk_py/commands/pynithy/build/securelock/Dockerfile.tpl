@@ -18,14 +18,14 @@ FROM registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/
 # The SDK ships the SGX key-gen module ONLY as a PREBUILT .so
 # (get_sgx_report.so) -- never the .c source. The source of truth for
 # get_sgx_report.c lives in the etny-pynithy / etny-nodenithy repos; the .so is
-# produced once from it via scripts/build_keygen_so.sh (scone-gcc, hardened +
-# stripped) and committed here. No source is compiled during the developer's
-# build, so a developer inspecting the wheel or build tree never sees the
-# derivation algorithm.
+# a build artifact of their pipelines (scone-gcc, hardened + stripped), copied
+# in with scripts/get_keygen_so.sh and committed here. No source is compiled
+# during the developer's build, so a developer inspecting the wheel or build
+# tree never sees the derivation algorithm.
 #
 # NOTE (see esr_wallet.py): the .so still contains the executable logic and the
-# enclave image is public, so this hides the SOURCE, not the algorithm; on
-# testnet the key remains reproducible because there is no attestation.
+# enclave image is public, so this hides the SOURCE, not the algorithm; on an
+# -unsafe network the key is reproducible because there is no attestation.
 COPY src/get_sgx_report.so /etny-securelock/get_sgx_report.so
 
 ########################################################################

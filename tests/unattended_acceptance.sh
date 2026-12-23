@@ -171,7 +171,7 @@ assert "derive_wallet_private_key" not in getattr(w, "__all__", []), \
 assert not hasattr(w, "derive_wallet_private_key"), \
     "the private-key derivation must not be public"
 
-assert w.is_secret_identity("mainnet") and not w.is_secret_identity("testnet")
+assert w.INSECURE_IDENTITY_WARNING.startswith("[TESTNET-INSECURE] ")
 try:
     w.derive_wallet_address(b""); sys.exit("empty identity key must raise")
 except ValueError:
@@ -192,7 +192,7 @@ print("ESR wallet derivation + capture OK")
 PY
 echo "ESR identity wallet OK"
 
-step "6. ESR publish summary: identity address, no funding (relay model)"
+step "6. ESR publish summary: identity address, no funding (the request's escrow pays the chain fee)"
 "$PY" - <<'PY'
 import sys, os, io as _io, ast
 src = open(os.path.join(os.environ["PYTHONPATH"],
@@ -211,7 +211,7 @@ def run(esr):
     ns = {"config": Cfg(esr)}
     exec(fn_src, ns)
     # stdin is EMPTY: any attempt to prompt would raise EOFError and fail here,
-    # proving the summary never prompts (the relay model has nothing to fund).
+    # proving the summary never prompts (nothing is funded).
     old, sys.stdin = sys.stdin, _io.StringIO("")
     buf, out = _io.StringIO(), sys.stdout
     sys.stdout = buf
@@ -223,8 +223,8 @@ def run(esr):
 # no funding PROMPT, no send-value UX (the old ECLD_ESR_FUND_* / transfer flow).
 o = run({"enabled": True, "wallet_address": A})
 assert A in o, "identity address must be printed"
-assert "node relays and pays" in o.lower(), "must state the node pays"
-assert "ECLD_ESR_FUND" not in o, "no funding env params in the relay model"
+assert "declares in its escrow" in o, "must state the request's escrow pays the chain fee"
+assert "ECLD_ESR_FUND" not in o, "no funding env params"
 assert "Fund it now" not in o and "Send " not in o, "no funding prompt/transfer"
 # no address captured -> loud, actionable
 o = run({"enabled": True, "wallet_address": ""})

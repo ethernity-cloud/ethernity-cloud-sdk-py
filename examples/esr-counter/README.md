@@ -1,8 +1,9 @@
 # esr-counter — Enclave State Registry end-to-end example
 
 A minimal dApp that exercises the whole ESR path: encrypted state written by the
-enclave, relayed and paid for by the node, pointed to on-chain, and read back on
-the next run.
+enclave, relayed by the node, pointed to on-chain, and read back on the next
+run. The road state is saved by is pox-smart-contract-litvm
+`spec/session-commits.json`'s.
 
 Use it to verify an ESR deployment, or as the smallest working reference for
 using `StateRegistry` in your own backend.
@@ -40,14 +41,13 @@ ecld-build      # bakes ESR_CONTRACT_ADDRESS in; fails if the network has none
 ecld-publish
 ```
 
-That's it — **nothing to fund**. The node that runs your task relays each commit
-and pays the gas, so a published dApp is autonomous. `.config.json` here leaves
-`ESR.contract_address` empty on purpose, to show that `ecld-build` resolves the
-canonical per-network address itself; hand-wiring it is what caused the
-empty-result class of bug this replaces.
-
-Run `esr_increment` on the same operator that runs the ESR stack; the node
-relays the commit and the version advances.
+The enclave's wallet is never funded: a request declares the state commits and
+the new state keys its run makes (the execution's `esr.expectedCommits` and
+`esr.expectedNewKeys`, `ecld-run --expected-commits 1 --expected-new-keys 1`
+for a counter's first run), their chain fee is fixed at the add and is part of
+the request's escrow, and a run that commits more than it declared ends under
+task code 34. `.config.json` here leaves `ESR.contract_address` empty:
+`ecld-build` takes the state registry of the network's PoX 2.0 itself.
 
 ## State is enclave-private
 

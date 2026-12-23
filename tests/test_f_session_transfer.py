@@ -46,8 +46,7 @@ def env(monkeypatch):
     web3 = esr_local.MemWeb3(reg)
     ecld_state.configure(identity_priv=b"ecld-local-test-identity-key-0001", swift_stream_service=swift,
                          bucket=BUCKET, contract_address="0xLOCAL", web3=web3, caller=CALLER)
-    ecld_state.set_local_commit_apply(
-        lambda enclave, kh, cid, ev, nonce=0: reg.apply_commit(enclave, kh, cid, ev, nonce))
+    esr_local.apply_as_staged(ecld_state, reg.apply_commit)
     gate = threading.Event()
     runs = []
 

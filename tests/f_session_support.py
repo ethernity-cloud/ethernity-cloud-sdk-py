@@ -15,6 +15,9 @@ from types import SimpleNamespace
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 SRC = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py/commands/pynithy/build/securelock/src"
+# The local emulation beside the securelock's sources, outside its image:
+# esr_local and local_api.
+LOCAL = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py/commands/local"
 MODULES = ("suite2_key_set", "suite2_kem", "suite2_hpke", "suite2_handover", "etny_exec", "esr_wallet",
            "ecld_state", "esr_local", "securelock_probe", "etny_session_exec", "local_api")
 
@@ -34,7 +37,9 @@ CLOCK_END = (20, "INVALID CLOCK SIGNATURE")
 
 
 def load_modules(monkeypatch):
-    """The securelock modules imported anew, as a dict by name."""
+    """The securelock modules and the local emulation's imported anew, as a
+    dict by name."""
+    monkeypatch.syspath_prepend(str(LOCAL))
     monkeypatch.syspath_prepend(str(SRC))
     for name in MODULES:
         sys.modules.pop(name, None)
@@ -69,8 +74,7 @@ def session_env(monkeypatch, tick=0.02, period=0.02, tail=0.04):
     web3 = esr_local.MemWeb3(reg)
     ecld_state.configure(identity_priv=IDENTITY, swift_stream_service=swift, bucket=BUCKET,
                          contract_address="0xLOCAL", web3=web3, caller=CALLER)
-    ecld_state.set_local_commit_apply(
-        lambda enclave, kh, cid, ev, nonce=0: reg.apply_commit(enclave, kh, cid, ev, nonce))
+    esr_local.apply_as_staged(ecld_state, reg.apply_commit)
     return SimpleNamespace(ecld_state=ecld_state, exec_mod=m["etny_session_exec"],
                            probe_mod=m["securelock_probe"], swift=swift, reg=reg, web3=web3,
                            config=lambda close_after_seconds=5, max_messages=256: m["suite2_handover"].SessionConfig(

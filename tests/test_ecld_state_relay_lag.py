@@ -6,16 +6,17 @@ in-memory stand-ins; commits reach the registry only when relay() runs, as
 they reach the chain only when the node relays them."""
 import importlib
 import sys
-from pathlib import Path
 
 import pytest
 
-SRC = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py/commands/pynithy/build/securelock/src"
+from tests.f_session_support import LOCAL, SRC
+
 CALLER = "0x" + "11" * 20
 
 
 @pytest.fixture
 def esr(monkeypatch):
+    monkeypatch.syspath_prepend(str(LOCAL))
     monkeypatch.syspath_prepend(str(SRC))
     for name in ("ecld_state", "esr_local"):
         sys.modules.pop(name, None)
@@ -23,8 +24,8 @@ def esr(monkeypatch):
     esr_local = importlib.import_module("esr_local")
     wired = esr_local.install(ecld_state, caller=CALLER, file_prefix=None)
     pending = []
-    ecld_state.set_local_commit_apply(
-        lambda enclave, key_hash, cid, expected_version, nonce=0:
+    esr_local.apply_as_staged(
+        ecld_state, lambda enclave, key_hash, cid, expected_version, nonce=0:
             pending.append((enclave, key_hash, cid, expected_version, nonce)))
 
     def relay():

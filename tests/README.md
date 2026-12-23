@@ -33,12 +33,25 @@ Builds a securelock with this SDK, publishes it against the ethernity-cas
 validator set (session registered on-chain, certificate from a CAS session),
 runs one task on the network and waits for a CAS validator's verdict on the
 order. Needs an SGX host with docker, a `registry.scontain.com` login, the
-SDK and `ethernity-cloud-runner-py` installed, and a funded testnet wallet in
-`ECLD_PRIVATE_KEY`. Spends testnet gas and tETNY.
+SDK and `ethernity-cloud-runner-py` installed, a funded testnet wallet in
+`ECLD_PRIVATE_KEY` and the Kubo RPC API the request's files go to in
+`E2E_IPFS`. Spends testnet gas and tETNY.
 
 ```bash
-ECLD_PRIVATE_KEY=0x... bash tests/e2e_testnet_cas.sh
+ECLD_PRIVATE_KEY=0x... E2E_IPFS=http://127.0.0.1:5001 bash tests/e2e_testnet_cas.sh
 ```
+
+## The local emulation of `ecld-test`
+
+`test_local_emulation.py`: `commands/local` holds `local_api.py` and
+`esr_local.py`, the securelock's sources neither of them, and `ecld_state`
+no hook of theirs; `esr_local` applies the authorizations `ecld_state`
+stages, a plain task's and a session step's, and a relay given again takes
+the place of the one before; one table names the sixteen task codes, and the
+executor prints nothing of the payload's globals.
+`test_local_api_origins.py` serves the local API on a port the system gives
+and holds its rule of `Host` and `Origin`; `test_publish_key_export.py` what
+`ecld-publish` writes of the key to `src/.env`.
 
 ## `unattended_acceptance.sh` — release gate
 
@@ -60,7 +73,8 @@ What it checks:
 4. `ecld-publish` errors actionably (naming `ECLD_PRIVATE_KEY`) instead of
    prompting when no wallet is configured.
 5. The ESR identity wallet derivation and address capture.
-6. The publish summary of the relay model: the identity address, no funding.
+6. The publish summary: the identity address, no funding (a request's escrow
+   pays the chain fee of the state commits it declares).
 7. The `EXEC_*` export `ecld-publish` writes to `src/.env`, through
    `write_env` directly: the eleven variables of `execution.ENV_KEYS` in order,
    reading back as the block they came from.

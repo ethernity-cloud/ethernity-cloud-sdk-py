@@ -15,9 +15,11 @@ bucket etny-bucket-integration, and the certificate harvest of
 etny-nodenithy's .gitlab/run.sh writes its file into that trustedzone's
 bucket in its own pipeline, where no securelock runs.
 
-securelock.py.tmpl is rendered for a mainnet network with no
-ValidatorRegistry, so it loads the key and the certificate from the session
-paths, which the test maps to files of its own, and is executed with
+securelock.py.tmpl is rendered for a CAS network with no ValidatorRegistry
+baked and with its key taken as a CAS-provisioned build takes it
+(securelock_main.provisioned_without_registry), so it loads the key and the
+certificate from the session paths, which the test maps to files of its
+own, runs no CAS check, and is executed with
 stand-ins for swift_stream_service (a store that answers the test's objects
 and no other and records what is put), web3 (contracts that record the first
 call made of them and stop the run there, so an order that starts is seen
@@ -40,6 +42,8 @@ from types import SimpleNamespace
 import pytest
 from minio.error import S3Error
 
+from tests.securelock_main import provisioned_without_registry
+
 SRC = (Path(__file__).resolve().parent.parent / "ethernity_cloud_sdk_py" / "commands" / "pynithy"
        / "build" / "securelock" / "src")
 TEMPLATE = SRC / "securelock.py.tmpl"
@@ -49,7 +53,7 @@ SESSION_NAME = "etny-suite-securelock"
 POX = "0x00000000000000000000000000000000000000A1"
 REGISTRY = "0x00000000000000000000000000000000000000B2"
 RENDERED = {
-    "__NETWORK_TYPE__": "mainnet",
+    "__NETWORK_TYPE__": "testnet",
     "__BUCKET_NAME__": BUCKET,
     "__SECURELOCK_SESSION__": SESSION_NAME,
     "__SMART_CONTRACT_ADDRESS__": POX,
@@ -244,7 +248,7 @@ def _rendered():
     for token, value in RENDERED.items():
         source = source.replace(token, value)
     assert not re.search(r"__[A-Z][A-Z0-9_]*__", source), "every token of the template is rendered"
-    return source
+    return provisioned_without_registry(source)
 
 
 def _stand_ins(monkeypatch, store, chain):

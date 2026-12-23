@@ -10,20 +10,21 @@ import argparse
 import importlib
 import json
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from ethernity_cloud_sdk_py.commands import info
 
-SRC = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py/commands/pynithy/build/securelock/src"
+from tests.f_session_support import LOCAL, SRC
+
 CALLER = "0x" + "11" * 20
 ESR = "0x" + "e5" * 20
 
 
 @pytest.fixture
 def chain(monkeypatch):
+    monkeypatch.syspath_prepend(str(LOCAL))
     monkeypatch.syspath_prepend(str(SRC))
     for name in ("ecld_state", "esr_local"):
         sys.modules.pop(name, None)
@@ -31,8 +32,8 @@ def chain(monkeypatch):
     esr_local = importlib.import_module("esr_local")
     wired = esr_local.install(ecld_state, caller=CALLER, file_prefix=None)
     staged = []
-    ecld_state.set_local_commit_apply(
-        lambda enclave, key_hash, cid, expected_version, nonce=0:
+    esr_local.apply_as_staged(
+        ecld_state, lambda enclave, key_hash, cid, expected_version, nonce=0:
             staged.append(key_hash.hex()[:16]))
     ecld_state.configure(
         identity_priv=b"ecld-local-test-identity-key-0001",

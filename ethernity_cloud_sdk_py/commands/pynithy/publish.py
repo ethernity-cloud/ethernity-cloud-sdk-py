@@ -741,8 +741,9 @@ def _capture_esr_wallet_address(output):
 def _esr_summary():
         """End-of-publish ESR banner: the enclave's on-chain identity.
 
-        State commits are relayed and PAID by the node (commitFor), so there is
-        nothing to fund. This prints the address LAST, where it cannot scroll
+        The chain fee of the state commits and the new keys a request
+        declares is part of the request's escrow, so the enclave's wallet is
+        never funded. This prints the address LAST, where it cannot scroll
         away under docker output, as the identity a frontend reads state by.
         """
         esr = config.read_esr()
@@ -766,7 +767,8 @@ def _esr_summary():
         print(f"  ESR identity address : {address}")
         print("                         (saved in .config.json; the address your")
         print("                          state is filed under -- read it by this)")
-        print("  The node relays and pays for your state commits; nothing to fund.")
+        print("  A request pays the chain fee of the state commits and new keys it")
+        print("  declares in its escrow; the enclave's wallet needs no funds.")
         print("=" * 62)
 
 
@@ -809,39 +811,6 @@ def _is_valid_certificate(value):
                 body = body.replace(mark, "")
             return len("".join(body.split())) > 64
 
-
-def check_public_key_certificate():
-        if os.path.exists("PUBLIC_KEY.txt"):
-            with open("PUBLIC_KEY.txt", "r") as f:
-                PUBLIC_KEY_SECURELOCK_RES = f.read().strip()
-
-        if (
-            not PUBLIC_KEY_SECURELOCK_RES
-            or "-----BEGIN CERTIFICATE-----" not in PUBLIC_KEY_SECURELOCK_RES
-        ):
-            print("Error: Could not fetch PUBLIC_KEY_SECURELOCK")
-            exit(1)
-
- 
-        #with open("certificate.securelock.crt", "w") as f:
-        #    f.write(PUBLIC_KEY_SECURELOCK_RES)
-
-        #print("# Finished certificate generation")
-
-        #if os.path.exists("certificate.trustedzone.crt"):
-        #    os.remove("certificate.trustedzone.crt")
-
-        #try:
-        #    PUBLIC_KEY_TRUSTEDZONE = image_registry.get_trusted_zone_public_key()
-        #except Exception as e:
-        #    print(e)
-
-        #with open("certificate.trustedzone.crt", "w") as f:
-        #    f.write(PUBLIC_KEY_TRUSTEDZONE)
-
-        # copy both certificates to the registry folder
-        # shutil.copy("certificate.securelock.crt", registry_path)
-        # shutil.copy("certificate.trustedzone.crt", registry_path)
 
 def main(private_key):
     # A SIGTERM or SIGHUP ends the publish as Ctrl+C does, through the
@@ -1507,8 +1476,7 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
         print(f"\t✔  Session {config.read('SECURELOCK_SESSION')} linked to image {IPFS_HASH}")
 
     # The LAST thing a publish prints: the ESR identity address, where it
-    # cannot scroll away. State commits are relayed and paid by the node, so
-    # there is nothing to fund. Never allowed to fail the publish.
+    # cannot scroll away. Never allowed to fail the publish.
     try:
         _esr_summary()
     except Exception as e:

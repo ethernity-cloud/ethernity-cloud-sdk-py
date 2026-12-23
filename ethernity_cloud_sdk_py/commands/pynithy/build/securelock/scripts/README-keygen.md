@@ -10,10 +10,8 @@ developer inspecting the wheel or the build tree never sees the algorithm.
 The source of truth for `get_sgx_report.c` is the runtime repos, **not** this
 package:
 
-- `etny-pynithy`   → `v3/build/{securelock,trustedzone}/src/get_sgx_report.c`
-- `etny-nodenithy` → `v3/build/{securelock,trustedzone,validator}/src/get_sgx_report.c`
-
-All copies are byte-identical.
+- `etny-pynithy`   → `v3/build/trustedzone/src/get_sgx_report.c`
+- `etny-nodenithy` → `v3/build/trustedzone/src/get_sgx_report.c`
 
 ## How the `.so` is produced
 
@@ -37,6 +35,7 @@ have to ship. By consuming a prebuilt `.so`, the SDK carries no source at all.
 
 This hides the SOURCE, not the algorithm: the `.so` still contains the
 executable logic and the enclave image is public (IPFS + on-chain MRENCLAVE).
-On testnet there is no attestation, so the derived key is reproducible by anyone
-who runs the image. Key exclusivity comes from attestation (mainnet/CAS), not
-from shipping only the binary. See `../src/esr_wallet.py`.
+On an -unsafe network there is no attestation, so the derived key is
+reproducible by anyone who runs the image. Key exclusivity comes from
+attestation (a CAS-attested network), not from shipping only the binary. See
+`../src/esr_wallet.py`.

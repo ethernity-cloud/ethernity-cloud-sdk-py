@@ -297,26 +297,8 @@ def _sources():
 
 
 # The print() calls of the template and its modules, by file, in source
-# order: etny_exec's names of the payload's globals before the payload runs
-# (the securelock's functions and the serverless backend's), the local test
-# API of ecld-test (local_api, which the securelock does not import), and
-# SwiftStreamService's bucket listing and delete error.
+# order: SwiftStreamService's bucket listing and delete error.
 KNOWN_PRINTS = {
-    "etny_exec.py": [
-        "print('Globals keys:', list(globals.keys()))",
-        "print('Locals keys:', list(locals.keys()))",
-        "print('execve in globals:', 'execve' in globals)",
-        "print('execve in locals:', 'execve' in locals)",
-    ],
-    "local_api.py": [
-        "print(f'[local-api] ESR emulation unavailable: {e}')",
-        "print(f'[local-api] {self.address_string()} {fmt % args}')",
-        "print(f\"[local-api] backend functions: {(funcs if funcs else 'none (stock-enclave mode)')}\")",
-        "print(f'[local-api] ESR emulation: ON (in-process, no chain)' + (f'  enclave wallet {wallet}' if wallet else ''))",
-        "print(f'[local-api] task caller: {caller_note}')",
-        "print('[local-api] ESR state persists in .ecld-esr-local.*.json')",
-        "print(f'[local-api] listening on http://{host}:{port}  (POST /v1/task, GET /v1/health)')",
-    ],
     "swift_stream_service.py": [
         "print(f'[Error] Error occurred when deleting file: {error}!')",
         "print(bucket.name, bucket.creation_date)",
@@ -349,6 +331,29 @@ def test_the_template_and_its_modules_write_to_stdout_and_stderr_only_through_lo
                 direct.append(ast.unparse(node))
         assert direct == [], path.name
         assert [text for _, _, text in sorted(prints)] == KNOWN_PRINTS.get(path.name, []), path.name
+
+
+def test_a_logged_error_is_named_by_its_class_alone():
+    """In every handler of the template and its modules, a logging call names
+    the error it caught by its class (error_class, type(), __class__) and
+    never formats the error itself: its message can quote the order's
+    data."""
+    quoted = []
+    for path in _sources():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for handler in [n for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler) and n.name]:
+            for call in [n for n in ast.walk(handler) if isinstance(n, ast.Call)]:
+                func = call.func
+                if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+                        and func.value.id in ("logging", "logger", "log")):
+                    continue
+                for value in [n for arg in call.args for n in ast.walk(arg) if isinstance(n, ast.FormattedValue)]:
+                    if isinstance(value.value, ast.Name) and value.value.id == handler.name:
+                        quoted.append((path.name, call.lineno, ast.unparse(call)))
+                for arg in call.args[1:]:
+                    if isinstance(arg, ast.Name) and arg.id == handler.name:
+                        quoted.append((path.name, call.lineno, ast.unparse(call)))
+    assert quoted == []
 
 
 COMMENTED_CALL = re.compile(

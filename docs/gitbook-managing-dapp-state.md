@@ -1,23 +1,30 @@
 # Managing dApp State (ESR)
 
-By default a task is stateless: it receives an input, computes, returns a result, and forgets everything. The **Enclave State Registry (ESR)** gives your dApp durable state that persists between tasks — encrypted inside the enclave, stored on IPFS, and pointed to on-chain.
+By default a task is stateless: it receives an input, computes, returns a result, and forgets everything. The **Enclave State Registry (ESR)** gives your dApp durable state that persists between tasks — encrypted inside the enclave, stored as an object beside the order, and pointed to on-chain.
 
 The enclave is the only thing that can read it. That is the point: your state is not visible to the node running your task, to other dApps, or to anyone reading the blockchain.
 
-## How it works
+## How state is saved
+
+The road is pox-smart-contract-litvm `spec/session-commits.json`'s:
 
 ```
-your backend            enclave (SGX)                 node                chain
-------------            -------------                 ----                -----
-state.commit(...)  -->  encrypt state
-                        compute the CID
-                        SIGN commit(key, cid, ver) --> submit + PAY  -->  commit recorded
-                        stage blob for pinning         pin the blob        under the enclave
+your backend            securelock (SGX)              trustedzone (SGX)          chain
+------------            ----------------              -----------------          -----
+state.commit(...)  -->  encrypt the state object
+                        SIGN a record (key, pointer,
+                        version, previous pointer)
+                        put it in the sealed envelope
+                        of the step's output     -->  vet each record,
+                                                      put state.<cid>.enc,
+                                                      the output row carries
+                                                      the records          -->  the PoX lands the row
+                                                                                 with its records and
+                                                                                 relays each to the
+                                                                                 state registry
 ```
 
-Only a **pointer** goes on-chain — the content stays encrypted. Each key has a version that increments on every commit.
-
-You don't fund anything and you don't pay gas. The enclave **signs** each commit; the **node submits it and pays**. The commit is still recorded on-chain *as the enclave's* — the node can relay it or not, but it cannot forge, alter, or misattribute what your enclave signed.
+A plain task's run is one step; a session's every input is one. Only a **pointer** goes on-chain — the content stays encrypted. Each key has a version that increments on every commit, and a record lands only on the pointer it was made on and for the order it was signed for. A step of more than 16 records takes save rows first, 16 records each, before the row that answers it.
 
 ## Enabling it
 
@@ -30,9 +37,11 @@ Run `ecld-init` and answer **yes** at the Enclave State Registry step, or add th
 }
 ```
 
-Leave `contract_address` empty. `ecld-build` fills in the correct registry for your network automatically. There is nothing else to configure — no wallet, no funding, no keys.
+Leave `contract_address` empty. `ecld-build` takes the state registry of the network's PoX 2.0 itself. The enclave's wallet is never funded.
 
-One number sizes the node's relay budget for your commits: `esr.expectedCommits` in the `EXECUTION` block of `.config.json` (`ecld-init` asks for it when ESR is enabled; `ECLD_EXEC_ESR_EXPECTED_COMMITS` unattended, `EXEC_ESR_EXPECTED_COMMITS` in `src/.env`, `ecld-run --expected-commits N`), the state commits you expect one order to relay, 0 to 100. The enclave refuses a run past 256 commits (`MAX_COMMITS_PER_TASK`). With ESR enabled an order is expected to relay 10 commits per hour on top of its rows, which is what `ecld-info execution` shows as `relays/hour`.
+## What a request declares
+
+A request declares the state commits its run makes and, of them, the first commits of a state key: `esr.expectedCommits` (0 to 256) and `esr.expectedNewKeys` (0 to `esr.expectedCommits`) in the `EXECUTION` block of `.config.json` (`ecld-init` asks for them when ESR is enabled; `ECLD_EXEC_ESR_EXPECTED_COMMITS` and `ECLD_EXEC_ESR_EXPECTED_NEW_KEYS` unattended, `EXEC_ESR_EXPECTED_COMMITS` and `EXEC_ESR_EXPECTED_NEW_KEYS` in `src/.env`, `ecld-run --expected-commits N --expected-new-keys M`). They are the request's `commits` and `newKeys`: the chain fee of the commits and new keys is fixed at the add and is part of the request's escrow, and they size its `relaysPerHour` by `execution-spec.json`'s `relays.rule`, which `ecld-info execution` shows as `relays/hour`. The enclave refuses a run past 256 commits (`MAX_COMMITS_PER_TASK`).
 
 ## Using it in your backend
 
@@ -73,15 +82,17 @@ async function addScore(userId, points) {
 | `get_version(key)` | The current version number; `0` means never written |
 | `wallet_address` | The enclave's on-chain identity — the address commits are recorded under |
 
-`commit` uses optimistic concurrency. If another task commits between your read and your write, it re-reads and retries automatically, so parallel tasks cannot silently overwrite each other.
+`commit` reads the state and calls `mutate` on it before it saves. Where the registry shows that another order saved the key since the run read it, the run's later saves made on its own state of the key are refused, the program gets the registry's state, and a save made on that state lands.
 
-## Who pays for commits
+## What a save can end in
 
-Nobody on your side. The node that runs your task **relays each commit and pays the gas** — so a dApp is autonomous once published, with no wallet to top up.
+The securelock refuses to the program a save past the commits or the new keys the request declared, and a step or a task that does not handle the refusal ends under **`ESR_GAS_LIMIT_EXCEEDED` (34)**; the trustedzone's own count stands behind it. A save that would bring the step's envelope, its objects and its data, past 8,388,608 bytes ends it under **`CONTENT_TOO_LARGE` (61)**, and an idempotency number that is not the next one under **`ESR_NONCE_VIOLATION` (36)**.
 
-To keep a runaway or hostile payload from spending an operator's money, each order has a **cumulative gas budget** for its state commits. If your task's commits would exceed it, the order fails with **`ESR_GAS_LIMIT_EXCEEDED` (34)** instead of overspending. In practice this only bites pathological cases — writing enormous state, or committing in a tight loop. Keep state small and commit deliberately (see *Designing your keys*) and you will never approach it.
+`wallet_address` is the on-chain identity your state is filed under, so a frontend reads state and metadata by that address (below).
 
-`wallet_address` is still useful: it is the on-chain identity your state is filed under, so a frontend reads state and metadata by that address (below).
+## A new version starts with empty state
+
+Every `ecld-build` makes a new version of the dApp, a new enclave identity with a state wallet of its own: it starts with empty saved state, and what the version before saved stays readable by that version alone. `ecld-publish` says so before the registration, with the number of keys the version before committed.
 
 ## Reading state from your frontend
 
@@ -93,7 +104,7 @@ def get_dashboard():
     return {"score": state.get("score", 0)}   # you choose what is exposed
 ```
 
-This is deliberate. You decide exactly what leaves the enclave, rather than exposing your whole state to anyone who can read IPFS.
+This is deliberate. You decide exactly what leaves the enclave, rather than exposing your whole state to anyone who can read the store.
 
 Your frontend can still observe *metadata* — useful for knowing when a task's changes have landed:
 
@@ -115,14 +126,14 @@ A key is any string — `keccak256` of it identifies the slot on-chain. Use one 
 - `game-<match_id>` — one slot per match
 - `config` — a single global slot
 
-Everything under one key is read and written together, so avoid putting unrelated data in the same key: two tasks touching different parts of it will contend over the same version. Small, focused keys also keep each commit cheap, which keeps you comfortably under the per-order gas budget.
+Everything under one key is read and written together, so avoid putting unrelated data in the same key: two tasks touching different parts of it will contend over the same version. A step that saves more than 16 records can stand in part where a session closes between its rows, so a program that needs all or nothing saves one key.
 
-## Testnet warning
+## The -unsafe networks
 
 {% hint style="danger" %}
-On testnet there is **no enclave attestation**, which means the enclave identity — and therefore its state encryption key — can be reproduced by anyone who runs your published image. Anyone reproducing the identity can read your testnet state.
+On an -unsafe network there is **no enclave attestation**, which means the enclave identity — and therefore its state encryption key — can be reproduced by anyone who runs your published image. Anyone reproducing the identity can read the state saved there.
 
-Treat testnet state as functional testing only — do **not** store real user data in it.
+Treat such state as functional testing only — do **not** store real user data in it.
 {% endhint %}
 
 ## Troubleshooting
@@ -131,9 +142,10 @@ Treat testnet state as functional testing only — do **not** store real user da
 |---|---|
 | `ESR is enabled but no ESR registry is deployed on <network>` | That network has no registry. Build for a supported network. |
 | Task returns `CONFIG_ERROR` (32) | The enclave was built without a required value. Re-run `ecld-build`. |
-| Task returns `ESR_GAS_LIMIT_EXCEEDED` (34) | The order's commits would exceed its gas budget. Commit less, or smaller state. |
+| Task returns `ESR_GAS_LIMIT_EXCEEDED` (34) | The run saved more commits, or more first commits of a key, than the request declared. Declare them (`esr.expectedCommits`, `esr.expectedNewKeys`). |
+| Task returns `CONTENT_TOO_LARGE` (61) | A step's envelope would pass 8,388,608 bytes. Save smaller state. |
 | `holds a pointer that is not a CID` | A previous version of your code wrote an invalid pointer. |
 
 ## A complete example
 
-The SDK ships a working end-to-end example at `examples/esr-counter`. Its `esr_selftest()` function touches no chain, so it is the fastest way to confirm your enclave is built correctly: run it first, then `esr_increment` twice and watch the version advance.
+The SDK ships a working end-to-end example at `examples/esr-counter`. Its `esr_selftest()` function touches no chain, so it is the fastest way to confirm your enclave is built correctly.

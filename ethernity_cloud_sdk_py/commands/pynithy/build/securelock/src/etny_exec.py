@@ -155,7 +155,6 @@ class TaskStatus:
     PAYLOAD_NOT_DEFINED = 5
     PAYLOAD_CHECKSUM_ERROR = 6
     INPUT_CHECKSUM_ERROR = 7
-    EXECVE = 8
     # An object of the hand-over that does not open under its direction's
     # key (spec handover.json securelock: code 20 at the securelock), as the
     # trustedzone's SIGNATURE_ERROR.
@@ -169,21 +168,21 @@ class TaskStatus:
     # address that was never baked into the sealed image). Reported eagerly
     # with the variable named, instead of a confusing downstream crash.
     CONFIG_ERROR = 32
-    EXECUTION_TIMEOUT = 33       # Started but produced no result within the order duration.
-    ESR_GAS_LIMIT_EXCEEDED = 34  # ESR state commits would exceed the per-order relayed-gas budget.
-    ESR_NONCE_VIOLATION = 36     # A commit's idempotency nonce was already used -- duplicate
-                                 # suppressed, state unchanged (StateNonceError).
-    ESR_RELAY_TIMEOUT = 37       # The enclave signed state commits but they did not land on
-                                 # the registry within 5 blocks -- the node did not relay them.
-                                 # The result is NOT trustworthy as persisted state; the
-                                 # validator refunds the order.
-    ESR_COMMIT_LIMIT_EXCEEDED = 38  # More than MAX_COMMITS_PER_TASK (256, ecld_state.py) state
-                                 # commits in one run -- the per-run cap that bounds relayed
-                                 # transactions and the result size.
-    SECURITY_VIOLATION = 35      # A state commit was authorized under a caller other than the
-                                 # task's submitter (the in-enclave ownership check was bypassed).
-                                 # Set by the securelock when it detects a forged commit caller,
-                                 # and independently by the trustedzone re-adjudication.
+    # More state commits, or first commits of a state key, than the request
+    # declared (pox-smart-contract-litvm spec/gas-table.json rules.declared).
+    ESR_GAS_LIMIT_EXCEEDED = 34
+    # A state commit was authorized under a caller other than the task's
+    # submitter (the in-enclave ownership check was bypassed). Set by the
+    # securelock when it detects a forged commit caller, and independently by
+    # the trustedzone re-adjudication.
+    SECURITY_VIOLATION = 35
+    # A commit's idempotency nonce was already used -- duplicate suppressed,
+    # state unchanged (StateNonceError).
+    ESR_NONCE_VIOLATION = 36
+    # More than MAX_COMMITS_PER_TASK (256, ecld_state.py) state commits in one
+    # run -- the per-run cap that bounds relayed transactions and the result
+    # size.
+    ESR_COMMIT_LIMIT_EXCEEDED = 38
 
 
 def _empty_required_config():
@@ -305,11 +304,6 @@ def Exec(payload_data, input_data, globals=None, locals=None):
         globals = {}
     if locals is None:
         locals = globals
-
-    print("Globals keys:", list(globals.keys()))
-    print("Locals keys:", list(locals.keys()))
-    print("execve in globals:", "execve" in globals)
-    print("execve in locals:", "execve" in locals)
 
     if payload_data is None:
         return TaskStatus.PAYLOAD_NOT_DEFINED, "Could not find the source file to execute"

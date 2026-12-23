@@ -2,10 +2,12 @@
 harness of the tests that run the whole securelock
 (test_f_log_confidentiality.py, test_f_securelock_mark.py).
 
-securelock.py.tmpl is rendered for a mainnet network with no
-ValidatorRegistry, so it loads the key, the certificate and its suite-2 seed
-from the session paths, which the harness maps to files of its own, reads
-the trustedzone's key set on the -unsafe road (K1 to K5), and is executed as
+securelock.py.tmpl is rendered for a CAS network with no ValidatorRegistry
+baked and with its key taken as a CAS-provisioned build takes it
+(provisioned_without_registry), so it loads the key, the certificate and its
+suite-2 seed from the session paths, which the harness maps to files of its
+own, runs no CAS check, reads the trustedzone's key set on the -unsafe road
+(K1 to K5), and is executed as
 __main__ with stand-ins for web3 (the answers of one order: the release's
 PoX with the order, its request's stamp and the request's DORequestData log
 of suite 2's strings, and the Image Registry with the trustedzone's key
@@ -53,7 +55,7 @@ NODE = "0x" + "22" * 20
 DO_REQUEST = 7
 REQUEST_BLOCK = 30001100
 RENDERED = {
-    "__NETWORK_TYPE__": "mainnet",
+    "__NETWORK_TYPE__": "testnet",
     "__BUCKET_NAME__": BUCKET,
     "__SECURELOCK_SESSION__": SESSION_NAME,
     "__SMART_CONTRACT_ADDRESS__": POX,
@@ -180,6 +182,20 @@ def captured(capsys):
         written = capsys.readouterr()
         out.messages = records.messages
         out.text = "\n".join([written.out, written.err, *records.texts])
+
+
+# The template's line that decides whether the build's key is the CAS
+# session's: a build that bakes a ValidatorRegistry.
+CAS_PROVISIONED = "    cas_provisioned = bool(validator_registry) and not validator_registry.startswith('__')\n"
+
+
+def provisioned_without_registry(source):
+    """The rendered template `source` with its key taken from the session
+    paths whether or not a ValidatorRegistry is baked: with none, the main
+    block loads the session's key, certificate and seed and runs no CAS
+    check. The line is the template's once, else AssertionError."""
+    assert source.count(CAS_PROVISIONED) == 1, "the template decides the key's road on one line"
+    return source.replace(CAS_PROVISIONED, "    cas_provisioned = True\n")
 
 
 def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, inputs=(), config_text=None,
@@ -358,6 +374,7 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     source = TEMPLATE.read_text(encoding="utf-8")
     for token, value in dict(RENDERED, __VALIDATOR_REGISTRY_ADDRESS__=validator_registry).items():
         source = source.replace(token, value)
+    source = provisioned_without_registry(source)
     assert not re.search(r"__[A-Z][A-Z0-9_]*__", source), "every token of the template is rendered"
     namespace = {"__name__": "__main__", "__file__": str(SRC / "securelock.py"),
                  "__builtins__": builtins, "open": open_mapped, "exit": exit_with}

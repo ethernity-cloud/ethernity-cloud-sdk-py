@@ -1,15 +1,16 @@
-"""Local test API over the securelock executor. NOT used inside the enclave.
+"""Local test API over the securelock executor, beside the securelock's
+sources and outside its image.
 
-This file lives in the securelock source tree on purpose: it imports and reuses
-the exact same etny_exec module that runs inside the SGX enclave, so a payload
-tested against this API is executed by the same code, with the same globals and
-the same TaskStatus semantics, as a real on-chain task. What it deliberately
-skips is everything around execution: attestation, checksums, encryption,
-IPFS, and the blockchain.
+It imports and reuses the etny_exec module that runs inside the SGX enclave,
+so a payload tested against this API is executed by the same code, with the
+same globals and the same TaskStatus semantics, as a real on-chain task. It
+skips everything around execution: attestation, checksums, encryption, IPFS,
+and the blockchain.
 
-Launched by `ecld-test serve` (which puts the project's src/ on sys.path so
-`serverless.backend` resolves to the developer's backend, exactly as inside
-binary-fs). The runners' LOCAL mode talks to it:
+Launched by `ecld-test serve`, which puts the project's src/, the
+securelock's sources and this directory on sys.path, so that
+`serverless.backend` resolves to the developer's backend, as inside
+binary-fs. The runners' LOCAL mode talks to it:
 
     GET  /v1/health -> {"status": "ok", "backend": [...function names...]}
     POST /v1/task   {"payload": "...", "input": "..."|null}
@@ -39,31 +40,13 @@ from urllib.parse import urlsplit
 
 import etny_exec
 
+from ethernity_cloud_sdk_py.commands.test import TASK_STATUS_NAMES
+
 # Local ESR emulation. ON BY DEFAULT so `ecld-test` matches a real ESR-enabled
 # build with no extra setup: a StateRegistry() in the backend works fully
 # in-process against an in-memory registry + store -- no chain, node, or SGX.
 # See esr_local.py. Disabled only if installation fails (e.g. no web3 dep).
 _ESR = {"installed": False, "default_caller": None, "handles": None}
-
-TASK_STATUS_NAMES = {
-    0: "SUCCESS",
-    1: "SYSTEM_ERROR",
-    2: "KEY_ERROR",
-    3: "SYNTAX_WARNING",
-    4: "BASE_EXCEPTION",
-    5: "PAYLOAD_NOT_DEFINED",
-    6: "PAYLOAD_CHECKSUM_ERROR",
-    7: "INPUT_CHECKSUM_ERROR",
-    8: "EXECVE",
-    28: "IMPORT_ERROR",
-    32: "CONFIG_ERROR",
-    33: "EXECUTION_TIMEOUT",
-    34: "ESR_GAS_LIMIT_EXCEEDED",
-    35: "SECURITY_VIOLATION",
-    36: "ESR_NONCE_VIOLATION",
-    37: "ESR_RELAY_TIMEOUT",
-    38: "ESR_COMMIT_LIMIT_EXCEEDED",
-}
 
 
 def _challenge(length=20):

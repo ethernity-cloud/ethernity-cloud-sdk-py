@@ -33,7 +33,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.f_session_support import BUCKET, CHALLENGE, ORDER_ID, FakeApp, load_modules, recording_swift
+from tests.f_session_support import LOCAL, BUCKET, CHALLENGE, ORDER_ID, FakeApp, load_modules, recording_swift
 from tests.securelock_main import POX, REGISTRY, run_main
 from tests.test_f_securelock_boot import (KB, KF, _Chain, _class, _compile, _key_reader, _NoData, _Revert,
                                           _StoreError, _Swift, _Time)
@@ -56,7 +56,9 @@ def _class_constant(name):
 @pytest.fixture
 def mods(monkeypatch):
     """answered, bounded_http, chain_rpc, swift_stream_service and the
-    suite-2 modules loaded anew; answered's sleeps kept in `clock`."""
+    suite-2 modules loaded anew, and esr_local of the local emulation;
+    answered's sleeps kept in `clock`."""
+    monkeypatch.syspath_prepend(str(LOCAL))
     monkeypatch.syspath_prepend(str(SRC))
     names = ("log_text", "answered", "bounded_http", "chain_rpc", "swift_stream_service", "suite2_key_set",
              "suite2_kem", "suite2_hpke", "suite2_handover", "securelock_probe", "esr_local", "etny_exec")

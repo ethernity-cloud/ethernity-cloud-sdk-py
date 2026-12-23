@@ -34,9 +34,9 @@ the CID, commits, and moves on. Pinning is fire-and-forget.
 State is encrypted with a key derived from the enclave identity under a SECOND
 domain separator (distinct from the ESR wallet's), so the state key cannot
 collide with the wallet key. State therefore inherits exactly the identity's
-security: on mainnet it is CAS-provisioned and enclave-only; on testnet the
-identity is reproducible, so state there is readable by anyone who can reproduce
-it. That is the accepted testnet posture — functional testing, not secrecy.
+security: on a CAS-attested network it is CAS-provisioned and enclave-only; on
+an -unsafe network the identity is reproducible, so state there is readable by
+anyone who can reproduce it.
 
 SECURITY: the state encryption key and the wallet key never leave this module.
 Only the address and the CID are ever emitted.
@@ -60,12 +60,12 @@ _bucket = None
 _contract_address = None
 _web3 = None
 
-# ESR commits do NOT pay their own gas (ESR RELAY-DESIGN.md): the enclave only
-# SIGNS each commit (commitFor); the NODE relays it and pays, and does all gas
-# accounting because it is the payer. The securelock does no gas math and holds
-# no budget -- nothing it could compute about cost would be trusted anyway. It
-# just records every signed authorization this order so the node can relay them
-# and the trustedzone can independently price + adjudicate the whole set.
+# The enclave signs each commit's authorization (commitFor) and stages it; the
+# node relays it, and the chain fee of the commits and the new keys a request
+# declares is fixed at its add and held in its escrow (pox-smart-contract-litvm
+# spec/gas-table.json rules.declared). The securelock does no gas math. It
+# records every signed authorization of the order so the node can relay them
+# and the trustedzone can adjudicate the whole set.
 _esr_evidence = []              # order-wide ledger of signed authorizations
 
 # Task-scoped ledger of every state key this execution touched, recorded by
@@ -166,20 +166,6 @@ def _norm_addr(addr):
     return addr.lower() if isinstance(addr, str) else None
 
 
-# LOCAL TESTING ONLY. In the real enclave the NODE applies commitFor on-chain,
-# so this is None and _send_commit merely SIGNS + stages the authorization. The
-# local ESR emulator (esr_local.install) sets a callback that applies the commit
-# to its in-memory registry, so `ecld-test` can run state-using backends with no
-# chain, node, or SGX. Never set in production.
-_local_commit_apply = None
-
-
-def set_local_commit_apply(fn):
-    """Install the local commit-apply hook (esr_local only)."""
-    global _local_commit_apply
-    _local_commit_apply = fn
-
-
 def restamp_ledger_caller(trusted_caller):
     """Post-payload: re-assert the trusted caller across the ESR ledger.
 
@@ -205,7 +191,8 @@ def restamp_ledger_caller(trusted_caller):
     try:
         _write_ledger()
     except Exception as e:
-        logging.error(f"esr.authorizations.json not restaged: {e}")
+        # Logged by class, as the securelock logs an error (log_text).
+        logging.error(f"esr.authorizations.json not restaged: {type(e).__name__}")
     return tampered
 
 
@@ -254,20 +241,10 @@ def _commit_file_name(auth, prefix):
 def _stage_commit(auth, prefix="esr.commit"):
     """Appends `auth` to the ledger, rewrites esr.authorizations.json and
     writes the authorization as <prefix>.<key16>.<relayNonce>.json for the
-    node to relay; applies it to the local registry when one is installed."""
+    node to relay."""
     _esr_evidence.append(auth)
     _write_ledger()
     _put(_commit_file_name(auth, prefix), _records_json(auth))
-    _apply_locally(auth)
-
-
-def _apply_locally(auth):
-    # LOCAL TESTING: with no node to relay commitFor, apply the commit to the
-    # local registry now so get()/get_version() reflect it. No-op in the real
-    # enclave (hook is None) -- there the node applies it on-chain.
-    if _local_commit_apply is not None:
-        _local_commit_apply(auth["enclave"], bytes.fromhex(auth["keyHash"][2:]), auth["cid"],
-                            int(auth["expectedVersion"]), int(auth["nonce"]))
 
 
 def begin_step():
@@ -283,10 +260,9 @@ def stage_step_commits(n, trusted_caller):
     the trusted caller as restamp_ledger_caller restamps the ledger, each
     written as session.commit.<n>.<key16>.<relayNonce>.json (the record's
     compact JSON) in signing order, appended to the ledger, which
-    esr.authorizations.json is rewritten from, and applied to the local
-    registry when one is installed; the hold then reopens for the next
-    step. Returns (names, records, tampered); ([], [], False) while no step
-    is open."""
+    esr.authorizations.json is rewritten from; the hold then reopens for the
+    next step. Returns (names, records, tampered); ([], [], False) while no
+    step is open."""
     if _held is None:
         return [], [], False
     records = _held
@@ -299,8 +275,6 @@ def stage_step_commits(n, trusted_caller):
     _esr_evidence.extend(records)
     begin_step()
     _write_ledger()
-    for auth in records:
-        _apply_locally(auth)
     return names, [dict(auth) for auth in records], tampered
 
 

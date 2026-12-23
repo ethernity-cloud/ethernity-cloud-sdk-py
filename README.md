@@ -100,12 +100,43 @@ release's.
   ```sh
   ecld-build
   ```
-    the project will be built and the docker repository output will be stored in the `registry/` directory. This is the stage where the backend functions are added to the secure images.
+    the project will be built and the image tree stored in the `build/registry/` directory. This is the stage where the backend functions are added to the secure images.
   Everything in `src/serverless` is published with the enclave image and
   readable by anyone, so the build stops, before it copies or builds
   anything, when the directory holds a file named `.env` or `.env.<anything>`
   at any depth, and names each such file; a secret belongs in the task's
-  payload or input, which are encrypted for the enclave.
+  payload or input, which are encrypted for the enclave. It then prints every
+  file and link of `src/serverless` it bakes, hidden ones among them, and
+  stops at a file named `.env*` or a key file (`*.pem`, `*.key`, `*.p12`,
+  `id_*`) and at a link whose target leads out of `src/serverless` (an
+  absolute one, or one that leaves the directory), unless `ECLD_BAKE` names
+  it: paths under `src/serverless`, commas between them
+  (`ECLD_BAKE=certs/ca.pem,data/link`). `ECLD_BAKE` admits no `.env` or
+  `.env.<anything>`. A link is baked as a link; an empty directory is said
+  and not baked, the image holds none; an entry that is neither a file, a
+  directory nor a link, one more than 64 names below the enclave's root and
+  one whose path in the enclave takes 4,096 bytes or more stop the build,
+  each in its own words, before docker runs.
+  The build's docker objects are its own: a registry `ecld-build-<project>-registry`
+  on 127.0.0.1 at a port free there, whose storage is copied out as
+  `build/registry` and which is removed with its storage and the tags of its
+  address when the build ends, on success and on failure alike; the
+  container `ecld-build-<project>-read` it reads its images with; and the
+  images `etny-securelock-base`, `etny-securelock-serverless` and
+  `etny-securelock`. It touches no other container or image of the machine
+  (a registry of your own, a node agent's containers). Every docker command
+  runs from an argument list, and one that fails ends the build with its
+  reason. A project without `Dockerfile.serverless` or `requirements.txt`
+  builds. In the image's freeze stage `src/serverless/requirements.txt`,
+  where it stands, is installed after the securelock's own packages and its
+  failure ends the build, the backend is imported (`import
+  serverless.backend`), so a package it needs that no requirement installs
+  ends the build there, and the build prints the packages the enclave's
+  site-packages holds as pip resolved them. The signing key is made in a
+  stage of its own, from which the published image copies nothing: the
+  signed interpreter alone leaves the stage that holds the key. The build
+  records the digest of each of the three images it pushes into the tree,
+  the securelock, the trustedzone and, but on an `-unsafe` network, the LAS.
 
 - **Publish**: To publish the project, run:
   ```sh
@@ -188,8 +219,12 @@ release's.
   of pip) and without the base image's
   site-packages (pip, setuptools, wheel, packaging); the freeze stage's
   site-packages, as pip installed the securelock's packages and the dApp's
-  `requirements.txt`, without pip; `/etny-securelock` with the dApp's
-  `serverless` package; the empty OpenSSL configuration; and the shared
+  `requirements.txt`, without pip; `/etny-securelock`, which holds the
+  securelock's modules and data and the dApp's `serverless` package and
+  nothing else (the template `securelock.py.tmpl` and the build scripts stand
+  in `/etny-securelock-build` of the build's stages, outside the root, and
+  `ecld-test`'s local API and state emulation in the SDK's `commands/local`,
+  outside the image); the empty OpenSSL configuration; and the shared
   libraries the root's ELF files need and the root does not hold, which
   `fixed-start/elf_needed.sh` copies from the freeze stage's `/lib`,
   `/usr/local/lib` and `/usr/lib` and lists, with every ELF file's needed
@@ -231,12 +266,28 @@ release's.
   What the publish measures: `ecld-build` records the securelock it pushed in
   `.config.json` (`SECURELOCK_IMAGE_DIGEST`, the digest of the pushed
   manifest, and `MRENCLAVE_SECURELOCK_SIGNED`, the MRENCLAVE it was signed
-  with). The publish serves the build's own image tree (`build/registry`)
-  from a registry container of the project's own, `ecld-registry-<project>`,
-  on the loopback interface at a port free there, pulls and measures the
-  enclave from there, and refuses to publish when that tree serves another
-  digest or the measurement is not the recorded signed MRENCLAVE: a build of
-  another project on the same machine in between does not reach the session.
+  with), and the digests of the trustedzone and the LAS it pushed
+  (`TRUSTEDZONE_IMAGE_DIGEST`, `LAS_IMAGE_DIGEST`). The publish serves the
+  build's own image tree (`build/registry`) from a registry container of the
+  project's own, `ecld-registry-<project>`, on the loopback interface at a
+  port free there, pulls and measures the enclave from there, and refuses to
+  publish when that tree serves another digest of any of the three or the
+  measurement is not the recorded signed MRENCLAVE: a build of another
+  project on the same machine in between does not reach the session.
+  The image's ENTRYPOINT, the securelock session's `command:` with its
+  `pwd:` and the composes' command of `etny-securelock` state one vector,
+  `/usr/local/bin/python -I /etny-securelock/securelock.py` in
+  `/etny-securelock`, and the composes' command of `etny-trustedzone` is
+  `/usr/local/bin/python -I /etny-trustedzone/trustedzone.py`, as its image
+  and its session state it. The session's body is written with LF line ends
+  on every machine: its bytes are what the members hash and the
+  registration sends.
+  With saved state on, the publish says before the registration that the
+  version starts with empty saved state (a new version is a new enclave
+  identity with a state wallet of its own) and how many keys the state
+  wallet of the version before committed (the state registry's
+  `keyCount`); where it committed any, a terminal is asked whether to go on,
+  and without a terminal the publish goes on.
   The shipped compose keeps `localhost:5000`, where a node's registry
   answers. The registry container is removed when the publish ends, on
   success and on failure alike; the publish's IPFS node is removed too,
@@ -363,61 +414,72 @@ release's.
   in-memory registry, and persist between runs in `.ecld-esr-local.*.json`. The
   task caller defaults to your developer address; override it with `--caller`.
   `ecld-test serve` starts a local API so the runner's LOCAL mode drives your
-  real integration end to end. Exit code 0 on `SUCCESS`, 1 otherwise.
+  real integration end to end. It answers this machine alone: a request
+  whose `Host` is not loopback (`localhost`, `127.0.0.1` or `[::1]`, any
+  port), and one whose `Origin` is not http or https on a loopback host (a
+  web page's, `null` among them), is answered 403 before its body is read;
+  a request without an `Origin`, a program's, passes, and an `Origin` that
+  passes is echoed in `Access-Control-Allow-Origin`. Exit code 0 on
+  `SUCCESS`, 1 otherwise; a code the network would record is named by the
+  sixteen task codes the trustedzones take of a securelock, and an order
+  whose program fails is paid in full.
 
 - **Run (on the network)**: To submit a payload to the network and print the
   decrypted result, run:
   ```sh
-  ecld-run 'hello("World")'
-  ecld-run --file payload.py
-  ecld-run --input data.json 'process(___etny_data_set___)'
-  ecld-run --json 'esr_increment()'
+  ecld-run --ipfs http://127.0.0.1:5001 'hello("World")'
+  ecld-run --ipfs http://127.0.0.1:5001 --file payload.py
+  ecld-run --ipfs http://127.0.0.1:5001 --input data.json 'process(___etny_data_set___)'
+  ecld-run --ipfs http://127.0.0.1:5001 --bid-wei 5000000000000000000 --max-gflops 100 'hello("World")'
+  ecld-run --ipfs http://127.0.0.1:5001 --json 'hello("World")'
   ```
   This is the network-side sibling of `ecld-test`: instead of executing locally
-  it drives the runner end to end — encrypt → on-chain request → payload intake
-  → wait for a node → download and decrypt the result. The task's artefacts go
-  through the bootnode's payload intake; `--ipfs <url>` uploads and reads them
-  through a Kubo RPC API of your own instead (e.g. `http://127.0.0.1:5001`;
-  `/api/v0` is appended when the URL does not end in it), with `--ipfs-token`
-  (or `ECLD_IPFS_TOKEN`) sent verbatim as its `Authorization` header when that
-  API requires one. It **costs gas and needs a funded
-  key**. Network and enclaves come from `.config.json` (`BLOCKCHAIN_NETWORK`,
+  it drives the runner (ethernity-cloud-runner-py) end to end — encrypt →
+  add the request on chain → wait for a node → download and decrypt the
+  result. A request's files go to an IPFS API you name: `--ipfs <url>`, a
+  Kubo RPC API (`/api/v0` is appended when the URL does not end in it), with
+  `--ipfs-token` (or `ECLD_IPFS_TOKEN`) sent verbatim as its `Authorization`
+  header where it takes writes with a token; without `--ipfs` `ecld-run`
+  ends before anything is sent. It **costs gas and needs a funded key**.
+  Network and enclaves come from `.config.json` (`BLOCKCHAIN_NETWORK`,
   `PROJECT_NAME`, `TRUSTED_ZONE_IMAGE`), overridable with
   `--network`/`--securelock`/`--trustedzone`; the signing key is
   `ECLD_PRIVATE_KEY` (plaintext) or the encrypted `ENC_PRIVATE_KEY` unlocked with
-  `ECLD_KEY_PASSWORD` (or an interactive prompt). Resources are tunable with
-  `--task-price`/`--cpu`/`--memory`/`--storage`/`--bandwidth`/`--validators`;
-  `--task-price` takes a fractional price in tokens (`2.5`), passed as given;
-  no runner-py up to 0.5.38 can encode a fractional price into its request
-  (`uint8 _maxPrice`): on a network with an ERC-20 token it sends the
-  `approve` transaction first and fails at the request, so use whole tokens
-  until a runner that takes a fractional price is released.
-  The execution object (below) comes from `.config.json`, the `EXEC_*`
-  variables over it, and the flags `--mode`, `--duration-hours` (`--duration`),
-  `--parallelism`, `--max-gflops`, `--headroom`, `--expected-inputs`,
-  `--keep-open` / `--no-keep-open`, `--renew` / `--no-renew`,
-  `--max-renewals`, `--expected-commits` over both;
-  `--relays-per-hour` replaces its computed default. An unknown option is a
-  usage error. The claims flags, the same in ethernity-cloud-sdk-js's
-  `ecld-run`, go to the runner: `--bid-wei <wei>` (the bid per CU-hour, in
-  wei of the network token) adds the request with V2 terms, whose GFLOPS
-  ceiling is `--max-gflops` and whose relays per hour are
-  `--relays-per-hour` (or its default), with `--bid-ceiling-wei` (the most a
-  raise of the bid goes to), `--escrow-wei` (the most the add pulls),
-  `--required-gflops`, `--gas-level` (1e18 when not given) and `--epc-mib`
-  (the EPC the task needs, in MiB; the runner states it in units of 64 MiB,
-  at least one, and at least the dApp's recorded need); each of them needs
-  `--bid-wei`, and a value outside the runners' bounds is a usage error
-  (exit 2). `--min-node-score <0-5.00>` and `--allow-marked-image` are the
-  claims path's own options. On a network that serves requests by claims
-  the runner refuses a run without `--bid-wei` before anything is sent, and
-  `ecld-run` prints that refusal and exits 1.
+  `ECLD_KEY_PASSWORD` (or an interactive prompt).
+  The request: the flat `--cpu`, `--memory`, `--storage` (default 10) and
+  `--bandwidth`, each 1 to 255; the execution object (below) nested, from
+  `.config.json`, the `EXEC_*` variables over it, and the flags `--mode`,
+  `--duration-hours` (`--duration`), `--parallelism`, `--max-gflops`,
+  `--headroom`, `--expected-inputs`, `--keep-open` / `--no-keep-open`,
+  `--renew` / `--no-renew`, `--max-renewals`, `--expected-commits` and
+  `--expected-new-keys` over both; and the runner's settings each of these
+  flags gives, under the runner's names: `--bid-wei` (the bid per CU-hour, in
+  wei of the network token, 1 to 2^88 - 1), `--escrow-wei` (the most the
+  add takes, 1 to 2^96 - 1), `--required-gflops` (0 to 65,535), `--gas-level`
+  (10^18 to 2^128 - 1), `--epc-mib` (1 to 4,194,240; the runner states it in
+  units of 64 MiB, at least the dApp's recorded need), `--relays-per-hour`
+  (0 to 65,535, in the place of the execution's), `--allow-marked-image`
+  and `--allow-large-files`. A value outside its bounds is a usage error
+  (exit 2), and so is an unknown option. Without `--bid-wei` `ecld-run` asks
+  the runner's `quote_task` and prints the price per CU-hour, the bid (the
+  price and `headroomPercent` of it, rounded down) and the escrow before it
+  sends that bid. The escrow the PoX takes at the add is the work, bid x
+  GFLOPS x hours / 100 with GFLOPS the `--max-gflops` ceiling or, where it is
+  0, the network's `gflopsMaxDefault`, then the network's, the validators'
+  and the two images' fees of it and the chain fee of the request's rows,
+  commits and new keys. Every request is sent through the runner's `run()`,
+  whatever the execution's mode. The run ends itself (the runner waits for a
+  node's order and then for the result, each to its own bound); `--timeout
+  <seconds>` ends `ecld-run`'s own wait sooner. With `--json` the standard
+  output holds the result's JSON alone, as the runner gives it, and every
+  other line goes to the error output.
   `--input <file>` / `--input-text <string>` send the task's input dataset, read
   as `___etny_data_set___` (`ecld.input`); it travels encrypted, and the
   trustedzone checks it against the sha256 the request carries.
   Exit code 0 on a `SUCCESS` task result, 1 otherwise; a task that raised in the
   enclave prints its task code (e.g. `4 (BASE_EXCEPTION)`) and the traceback as
-  its result. (`python src/ethernity_task.py`
+  its result. (`python src/ethernity_task.py`, which takes its IPFS API from
+  `IPFS_API` and `IPFS_TOKEN` in `src/.env` and sends the same request,
   remains available as a scriptable template if you prefer driving the runner yourself.)
   `--unsafe` runs the network's `-unsafe` variant (see below).
 
@@ -432,24 +494,30 @@ release's.
     "maxGflops": 0,
     "headroomPercent": 25,
     "session": { "expectedInputs": 1, "keepOpen": false, "renew": false, "maxRenewals": 0 },
-    "esr": { "expectedCommits": 0 }
+    "esr": { "expectedCommits": 0, "expectedNewKeys": 0 }
   }
   ```
   `mode` is `task` (one payload run per order) or `session` (the order stays
-  open for inputs); `durationHours` the order duration, 1-65535;
+  open for inputs); `durationHours` the order duration, 1-65535, and an add
+  above the network's `maxOrderHours` is refused by the PoX;
   `parallelism` the orders opened at once, each its own enclave; `maxGflops`
-  the largest node paid for, in GFLOPS (one CU is 100 GFLOPS), 0 = any node;
-  `headroomPercent` the margin over the quoted price, 0-100;
+  the largest node paid for, in GFLOPS (one CU is 100 GFLOPS), 0 = any node,
+  the escrow then counted for the network's `gflopsMaxDefault`;
+  `headroomPercent` where no bid is given, the per cent over the quoted price
+  the bid takes, 0-100;
   `session.expectedInputs` the inputs the dApp expects to send, 1-256;
   `session.keepOpen` keeps the session open until the dApp closes it;
   `session.renew` opens a new order on another node when the session expires
   with inputs pending, `session.maxRenewals` (>= 1 when renewing) bounding
-  the renewals; `esr.expectedCommits` the state commits the dApp expects to
-  relay per order, 0-100. Unattended, each key is `ECLD_EXEC_<KEY>` (`ECLD_EXEC_MODE`,
+  the renewals; `esr.expectedCommits` the state commits the dApp makes per
+  order, 0-256, and `esr.expectedNewKeys` of them the first commits of a
+  state key, 0 to `esr.expectedCommits`: the request's `commits` and
+  `newKeys`, whose chain fee is fixed at the add and held in the escrow, and
+  a run that saves past either ends under task code 34. Unattended, each key is `ECLD_EXEC_<KEY>` (`ECLD_EXEC_MODE`,
   `ECLD_EXEC_DURATION_HOURS`, `ECLD_EXEC_SESSION_EXPECTED_INPUTS`, ... the
   `EXEC_*` names below with the `ECLD_` prefix); interactively the step asks
-  for the mode and the duration, the session keys in mode `session` and
-  `esr.expectedCommits` with ESR enabled. A missing key takes its default;
+  for the mode and the duration, the session keys in mode `session` and the
+  two `esr` keys with ESR enabled. A missing key takes its default;
   strings are parsed into numbers and booleans before the check; an unknown
   key, or a value outside its bounds, is refused with the schema's message
   (`execution.durationHours must be an integer between 1 and 65535`), and so
@@ -459,18 +527,41 @@ release's.
   `ecld-publish` exports the block to `src/.env` as `EXEC_MODE`,
   `EXEC_DURATION_HOURS`, `EXEC_PARALLELISM`, `EXEC_MAX_GFLOPS`,
   `EXEC_HEADROOM_PERCENT`, `EXEC_SESSION_EXPECTED_INPUTS`,
-  `EXEC_SESSION_KEEP_OPEN`, `EXEC_SESSION_RENEW`, `EXEC_SESSION_MAX_RENEWALS`
-  and `EXEC_ESR_EXPECTED_COMMITS`, and drops any other `EXEC_*` line of that
-  file; `src/ethernity_task.py` reads them back
+  `EXEC_SESSION_KEEP_OPEN`, `EXEC_SESSION_RENEW`, `EXEC_SESSION_MAX_RENEWALS`,
+  `EXEC_ESR_EXPECTED_COMMITS` and `EXEC_ESR_EXPECTED_NEW_KEYS`, and drops any
+  other `EXEC_*` line of that file; `src/ethernity_task.py` reads them back
   (`execution.from_env(os.environ)`) and passes the object nested as
-  `resources["execution"]`, with `durationHours` also as the flat `duration`
-  a runner without the PoX 2.0 execution object reads. The relays an order
-  needs per hour of its duration default to `1 + expectedInputs` rows, plus
-  10 commits with ESR enabled (`execution.relays_per_hour`);
+  `resources["execution"]`. The request's `relaysPerHour`, the rows its
+  purchase admits each hour, is `execution-spec.json`'s `relays.rule`
+  (`execution.relays_per_hour`): in mode `task` 0 where no commit is
+  declared, else `ceil(expectedCommits / durationHours)` and at least 1; in
+  mode `session` `ceil((expectedInputs + 1 + floor(expectedCommits / 16)) /
+  durationHours)`, the one more the close row and a save row for each 16
+  records of a step; a session handler that saves after it answered takes a
+  save row more for that input, which the figure does not count.
   `ecld-info execution` prints the block and that number, and
-  `ecld-run --relays-per-hour N` replaces it. The
-  runner takes the nested object and the relay rate once it carries the
-  PoX 2.0 execution object; until then they are inert for `runner.run`.
+  `ecld-run --relays-per-hour N` replaces it.
+
+- **How state is saved**: with ESR enabled the backend saves state through
+  `ecld_state.StateRegistry` (`commit(key, mutate)`), by the road of
+  pox-smart-contract-litvm `spec/session-commits.json`. Each save is a record
+  the securelock's ESR wallet signs for its order, over the pointer of the
+  encrypted state object it saves, the key's version and the pointer the save
+  was made on. The records leave the securelock in the sealed envelope of the
+  step's output alone, a plain task's run being one step, each with its state
+  object; the trustedzone vets them and puts each object as
+  `state.<cid>.enc`, and the output row that answers the step carries them:
+  the PoX lands the row with its records or neither, relays each to the state
+  registry under its own order id, and counts them. A step of more than 16
+  records takes save rows first, 16 records each. The request declares the
+  commits and the new keys (`esr.expectedCommits`, `esr.expectedNewKeys`);
+  the securelock refuses a save past either to the program, and a step or a
+  task that does not handle the refusal ends under task code 34, as it ends
+  under 61 for a save that would bring the step's envelope past 8,388,608
+  bytes and under 36 for an idempotency number that is not the next. A new
+  version of a dApp is a new enclave identity with a state wallet of its own,
+  so it starts with empty saved state; what the version before saved stays
+  readable by that version alone.
 
 - **The testnets and their unsafe networks**: `Bloxberg Testnet` (`BLOXBERG_TESTNET`)
   runs your securelock in an enclave
@@ -536,36 +627,33 @@ def execute_task() -> None:
     code = 'hello("Hello, Python World!")'
 
     # The funded 0x key that pays for the order. ecld-publish exports it to
-    # src/.env as ENC_PRIVATE_KEY, encrypted with your key password (as a
-    # plaintext PRIVATE_KEY only when told not to encrypt it).
+    # src/.env as ENC_PRIVATE_KEY, encrypted with your key password, where
+    # the configuration holds it encrypted; it writes no plain key.
     private_key = PrivateKeyManager(getpass("Private key password: ")).decrypt_private_key(
         os.getenv("ENC_PRIVATE_KEY")
     )
 
     runner = EthernityCloudRunner(os.getenv("NETWORK_NAME"), os.getenv("NETWORK_TYPE"))
     runner.set_private_key(private_key)
-    # The task's artefacts go through the bootnode's payload intake; a Kubo RPC
-    # API of your own goes in runner.set_storage_ipfs(url, token) instead.
-    runner.set_public_intake()
+    # A request's files go to an IPFS API you name: a Kubo RPC API URL
+    # ending in /api/v0, and the token it takes writes with, if any.
+    runner.set_storage_ipfs(os.getenv("IPFS_API") + "/api/v0", os.getenv("IPFS_TOKEN", ""))
     runner.connect()
 
     # The execution object from the EXEC_* variables ecld-publish exported
-    # (ethernity_cloud_sdk_py.commands.execution; see "Execution" above):
-    # nested, and its durationHours as the flat duration a runner without
-    # the PoX 2.0 execution object reads. Such a runner takes whole tokens
-    # only as taskPrice: no runner-py up to 0.5.38 encodes a fractional
-    # price (2.5).
+    # (ethernity_cloud_sdk_py.commands.execution; see "Execution" above),
+    # nested beside the flat resources, and the bid: the quote's price and
+    # headroomPercent of it, which quote_task answers with the escrow.
     execution_config = execution.validate(execution.from_env(os.environ))
     resources = {
-        "taskPrice": 8,
         "cpu": 1,
         "memory": 1,
-        "storage": 1,
+        "storage": 10,
         "bandwidth": 1,
-        "duration": execution_config["durationHours"],
-        "validators": 1,
         "execution": execution_config,
     }
+    quote = runner.quote_task(resources, os.getenv("PROJECT_NAME"), os.getenv("TRUSTED_ZONE_IMAGE"))
+    resources["max_price_per_cu_hour_wei"] = quote["bid_wei"]
     # run(resources, securelock, protocol version, code, node, trustedzone):
     # the version is the protocol's, "v3", under which the image registry keys
     # the securelock; an empty node lets any node take the order.
@@ -575,7 +663,7 @@ def execute_task() -> None:
         "v3",
         code,
         "",
-        os.getenv("TRUSTED_ZONE_IMAGE", ""),
+        os.getenv("TRUSTED_ZONE_IMAGE"),
     )
 
 

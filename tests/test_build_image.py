@@ -35,8 +35,8 @@ TRUSTEDZONE_VECTOR = ["/usr/local/bin/python", "-I", "/etny-trustedzone/trustedz
 # enclave-root.sh makes.
 ENCLAVE_FILES = sorted([
     "abi/etnyImplementationV2.abi", "abi/image_registry.abi", "answered.py", "bounded_http.py", "chain_rpc.py",
-    "ecld_state.py", "esr.abi", "esr_local.py", "esr_wallet.py", "etny_exec.py", "etny_session_exec.py",
-    "fixed-start/openssl.cnf", "get_sgx_report.so", "local_api.py", "log_text.py", "models.py", "securelock.py",
+    "ecld_state.py", "esr.abi", "esr_wallet.py", "etny_exec.py", "etny_session_exec.py",
+    "fixed-start/openssl.cnf", "get_sgx_report.so", "log_text.py", "models.py", "securelock.py",
     "securelock_probe.py", "serverless/Dockerfile.serverless", "serverless/__init__.py", "serverless/backend.py",
     "serverless/requirements.txt", "suite2_handover.py", "suite2_hpke.py", "suite2_kem.py", "suite2_key_set.py",
     "swift_stream_service.py",

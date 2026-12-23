@@ -74,8 +74,6 @@ FIXED_ENV = ["HOME=/tmp", f"OPENSSL_CONF={OPENSSL_CONFIG}", f"OPENSSL_MODULES={O
              f"OPENSSL_ENGINES={OPENSSL_DIR}"]
 WORKING_DIRECTORY = ENTRY_DIR
 ALLOWED = ["ETNY_ORDER_ID", "ECAS_ATTEST_SESSION", "ECAS_ENCLAVE_NONCE", "ECAS_CAS_QUOTE", "ESR_CONTRACT_ADDRESS"]
-# Read by esr_wallet.py and not passed (securelock.h).
-NOT_PASSED = ["ESR_IDENTITY_SECRET"]
 ENCLAVE_ROOT = "/enclave-root"
 SPACE = 32768
 DEPTH_MAX = 64
@@ -187,7 +185,7 @@ def test_the_openssl_configuration_is_a_file_enclave_root_sh_makes_empty_alone_i
     assert len([line for line in lines if OPENSSL_DIR in line]) == 2
 
 
-def test_the_keys_passed_through_are_the_keys_the_securelock_reads_but_esr_identity_secret():
+def test_the_keys_passed_through_are_the_keys_the_securelock_reads():
     keys = set()
     pattern = re.compile(r"""os\.(?:getenv\(|environ\.get\(|environ\[)\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]""")
     for path in [p for p in SRC.iterdir() if p.suffix == ".py" or p.name.endswith(".py.tmpl")]:
@@ -202,8 +200,7 @@ def test_the_keys_passed_through_are_the_keys_the_securelock_reads_but_esr_ident
     keys.update(re.findall(r"'([A-Z_0-9]+)'", allowlist.group(1)))
     allowed = _fixed_start(_read(HEADER))["allowed"]
     assert allowed == ALLOWED
-    assert sorted(keys) == sorted(ALLOWED + NOT_PASSED)
-    assert not set(NOT_PASSED) & set(allowed)
+    assert sorted(keys) == sorted(ALLOWED)
 
 
 def test_securelock_puts_its_own_directory_on_sys_path_before_it_imports_a_sibling_module():

@@ -18,10 +18,10 @@ Usage, from the project root (where .config.json lives):
 
     ecld-test serve [--port 8745]              # local API for runner LOCAL mode
 
-`serve` starts the local test API (local_api.py, part of the securelock
-source) so a dApp can exercise its real runner integration end to end:
-point the runner at LOCAL mode and every runner.run() executes against
-this API instead of the blockchain.
+`serve` starts the local test API (commands/local/local_api.py, beside the
+securelock's sources and outside its image) so a dApp can exercise its real
+runner integration end to end: point the runner at LOCAL mode and every
+runner.run() executes against this API instead of the blockchain.
 
 Exit code 0 on TaskStatus SUCCESS, 1 otherwise.
 """
@@ -32,7 +32,9 @@ import json
 import os
 import sys
 
-# TaskStatus names as the runner reports them (frozen wire contract 0-8).
+# The names of the task codes a securelock's result carries, the sixteen the
+# trustedzones adopt of a securelock (their SECURELOCK_CODES); ecld-test and
+# the local test API name a code by this table.
 TASK_STATUS_NAMES = {
     0: "SUCCESS",
     1: "SYSTEM_ERROR",
@@ -42,21 +44,23 @@ TASK_STATUS_NAMES = {
     5: "PAYLOAD_NOT_DEFINED",
     6: "PAYLOAD_CHECKSUM_ERROR",
     7: "INPUT_CHECKSUM_ERROR",
-    8: "EXECVE",
+    20: "SIGNATURE_ERROR",
     28: "IMPORT_ERROR",
     32: "CONFIG_ERROR",
-    33: "EXECUTION_TIMEOUT",
     34: "ESR_GAS_LIMIT_EXCEEDED",
     35: "SECURITY_VIOLATION",
     36: "ESR_NONCE_VIOLATION",
-    37: "ESR_RELAY_TIMEOUT",
     38: "ESR_COMMIT_LIMIT_EXCEEDED",
+    61: "CONTENT_TOO_LARGE",
 }
 
 VENDORED_EXEC = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "commands", "pynithy", "build", "securelock", "src", "etny_exec.py",
 )
+# The local emulation, beside the securelock's sources: esr_local and
+# local_api, imported by name with those sources.
+LOCAL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "local")
 
 
 def _load_enclave_executor(project_src):
@@ -74,11 +78,12 @@ def _load_enclave_executor(project_src):
         sys.path.insert(0, project_src)
 
     # The vendored securelock src dir must be importable BY NAME so the backend's
-    # `from ecld_state import StateRegistry`, and the local ESR emulator
-    # (esr_local), resolve exactly as they do inside the enclave.
+    # `from ecld_state import StateRegistry` resolves exactly as it does inside
+    # the enclave, and the local ESR emulator (esr_local) beside it.
     vendored_dir = os.path.dirname(os.path.normpath(VENDORED_EXEC))
-    if vendored_dir not in sys.path:
-        sys.path.insert(0, vendored_dir)
+    for directory in (LOCAL_DIR, vendored_dir):
+        if directory not in sys.path:
+            sys.path.insert(0, directory)
 
     path = os.path.normpath(VENDORED_EXEC)
     if not os.path.isfile(path):
@@ -163,14 +168,15 @@ def _resolve_caller(explicit=None):
 
 
 def _serve(project_src, host, port, caller=None):
-    """Start the local test API (vendored local_api.py) with the project backend."""
+    """Start the local test API (commands/local/local_api.py) with the project backend."""
     for mod in ("serverless", "serverless.backend", "etny_exec", "local_api"):
         sys.modules.pop(mod, None)
     vendored_dir = os.path.dirname(os.path.normpath(VENDORED_EXEC))
     if project_src and os.path.isdir(project_src):
         sys.path.insert(0, project_src)
+    sys.path.insert(0, LOCAL_DIR)
     sys.path.insert(0, vendored_dir)
-    import local_api  # noqa: E402  (resolved from the vendored securelock src)
+    import local_api  # noqa: E402  (resolved from commands/local)
 
     backend_path = os.path.join(project_src, "serverless", "backend.py")
     if os.path.isfile(backend_path):
@@ -266,8 +272,8 @@ def main(argv=None):
     print(f"result   : {result!r}")
     if code != 0:
         print(
-            "\nThis is exactly what the network would write on-chain — the failed"
-            "\nattempt would still cost gas. Fix locally, then submit."
+            "\nThis is the code the network would record for the task: an order whose"
+            "\nprogram fails is paid in full. Fix locally, then submit."
         )
         return 1
     if expected is not None:

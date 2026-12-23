@@ -37,8 +37,10 @@ ABI-encoded topics and data), and `contract.events.StateCommitted.get_logs`
 absent or "latest" is the chain head, as eth_getLogs defaults it.
 
 `install(ecld_state, caller=..., file=...)` wires these into the ecld_state
-module and sets the local commit-apply hook, so no chain, node, or SGX is
-needed. Used only by the local test API; the real enclave never imports this.
+module and applies each authorization it stages to the registry, as a node's
+relay applies it on chain, so no chain, node, or SGX is needed. This module
+stands beside the securelock's sources, outside the image: ecld-test and
+the local test API (local_api.py) load it with those sources on sys.path.
 """
 
 import base64
@@ -636,8 +638,41 @@ def install(ecld_state, caller=None, identity_priv=None, bucket="ecld-local",
         web3=web3,
         caller=caller,
     )
-    # The node applies commitFor on-chain in real mode; locally, apply it here.
-    ecld_state.set_local_commit_apply(
-        lambda enclave, key_hash, cid, expected_version, nonce=0:
-            reg.apply_commit(enclave, key_hash, cid, expected_version, nonce))
+    apply_as_staged(ecld_state, reg.apply_commit)
     return {"swift": swift, "registry": reg, "web3": web3}
+
+
+def _staging(function):
+    """`function` as ecld_state defines it, under the wrapper of
+    apply_as_staged where one stands."""
+    return getattr(function, "esr_local_staging", function)
+
+
+def apply_as_staged(ecld_state, relay):
+    """ecld_state's two staging functions, _stage_commit (a plain task's
+    commit, and the held commits a session flushes) and stage_step_commits
+    (a session step's), made to hand each authorization they stage, once it
+    is staged, to `relay(enclave, key_hash, cid, expected_version, nonce)`,
+    the place of the node's relay of commitFor (install's: the registry's
+    apply_commit). Made again, it wraps ecld_state's own functions anew."""
+    stage_commit = _staging(ecld_state._stage_commit)
+    stage_step_commits = _staging(ecld_state.stage_step_commits)
+
+    def apply(auth):
+        relay(auth["enclave"], bytes.fromhex(auth["keyHash"][2:]), auth["cid"], int(auth["expectedVersion"]),
+              int(auth["nonce"]))
+
+    def staged_commit(auth, prefix="esr.commit"):
+        stage_commit(auth, prefix)
+        apply(auth)
+
+    def staged_step_commits(n, trusted_caller):
+        names, records, tampered = stage_step_commits(n, trusted_caller)
+        for auth in records:
+            apply(auth)
+        return names, records, tampered
+
+    staged_commit.esr_local_staging = stage_commit
+    staged_step_commits.esr_local_staging = stage_step_commits
+    ecld_state._stage_commit = staged_commit
+    ecld_state.stage_step_commits = staged_step_commits

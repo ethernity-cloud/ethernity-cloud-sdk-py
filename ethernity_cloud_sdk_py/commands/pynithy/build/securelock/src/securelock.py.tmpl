@@ -278,7 +278,7 @@ class EtnySecureLock:
         try:
             return suite2_kem.KEM.key_pair(seed)
         except ValueError as refusal:
-            logging.error(f"suite-2 seed refused: {refusal}")
+            logging.error(f"suite-2 seed refused: {error_class(refusal)}")
             return None, None
 
     # The node-supplied bucket .env may only contribute the per-task order id.
@@ -1220,7 +1220,7 @@ class EtnySecureLock:
                     "the task was terminated.")
             attestation = ecld_state.ledger_attestation()
         except Exception as e:
-            logging.error(f"ESR ledger re-stamp skipped: {e}")
+            logging.error(f"ESR ledger re-stamp skipped: {error_class(e)}")
         # A result is what ecld_result makes, code 0 alone: the program's
         # failure carries no binding, whatever its text.
         if self.task_code == str(TaskStatus.SUCCESS):
@@ -1300,7 +1300,7 @@ class EtnySecureLock:
             )
             logging.info(f"StateRegistry ready (ESR {contract_address})")
         except Exception as e:
-            logging.error(f"ESR_STATE_ERROR: could not configure StateRegistry: {e}")
+            logging.error(f"ESR_STATE_ERROR: could not configure StateRegistry: {error_class(e)}")
 
     def __get_file_bytes(self, object_name: str) -> bytes:
         """The bytes the store holds under `object_name` (__held_bytes);
@@ -1347,29 +1347,26 @@ def _report_failure(app, exc):
     try:
         app.end_probe()
     except Exception as tail_exc:
-        logging.error(f"could not write the heartbeat's idle tail: {tail_exc}")
+        logging.error(f"could not write the heartbeat's idle tail: {error_class(tail_exc)}")
 
 
 if __name__ == '__main__':
     network_type = '__NETWORK_TYPE__'
     logging.info(f'[SecureLock] Initializing enclave for {network_type}')
 
-    # Determine paths based on debug mode
+    # The files the CAS session places.
     key_file = "/private/__SECURELOCK_SESSION__/key.pem"
     cert_file = "/app/__SECURELOCK_SESSION__/cert.pem"
-    pub_cert_file = "/app/__SECURELOCK_SESSION__/enclave_pub_cert.pem"
     # The session's secret SUITE2_KEY (kind hybrid-kem-seed, key type
     # MLKEM1024-P384), injected as 64 lower-case hex digits
     # (run/etny-securelock-test.yaml.tpl).
     suite2_seed_file = "/private/__SECURELOCK_SESSION__/SUITE2_KEY"
     # A CAS-provisioned build loads the key and cert the CAS injected from the
-    # session: mainnet (Scontain CAS), and a testnet with a ValidatorRegistry
-    # baked in (ethernity-cas -- the same registry verify_cas_attestation
-    # checks the CAS against). A testnet build with no registry self-signs
-    # from MR_ENCLAVE.
+    # session: a build with a ValidatorRegistry baked in (ethernity-cas --
+    # the same registry verify_cas_attestation checks the CAS against). A
+    # testnet build with no registry self-signs from MR_ENCLAVE.
     validator_registry = '__VALIDATOR_REGISTRY_ADDRESS__'
-    cas_provisioned = network_type == 'mainnet' or (
-        bool(validator_registry) and not validator_registry.startswith('__'))
+    cas_provisioned = bool(validator_registry) and not validator_registry.startswith('__')
     if cas_provisioned and os.path.exists(key_file) and os.path.exists(cert_file):
         logging.info("Loading key and cert from session")
         with open(key_file, 'r+b') as f:
@@ -1413,19 +1410,20 @@ if __name__ == '__main__':
     # ESR (RFC §5.2): emit the enclave's ESR wallet ADDRESS on the same channel
     # as the cert, so publish can capture it locally or via the remote
     # extraction service. It MUST be derived here rather than by the extraction
-    # service: on mainnet the identity key is CAS-provisioned and exists only
-    # inside this enclave, so nobody outside can compute the address. Only the
-    # address is emitted — the private key never leaves.
+    # service: on a CAS-attested network the identity key is CAS-provisioned
+    # and exists only inside this enclave, so nobody outside can compute the
+    # address. Only the address is emitted — the private key never leaves.
     if os.getenv("ESR_CONTRACT_ADDRESS", "").strip():
         try:
             esr_address = esr_wallet.derive_wallet_address(private_key_pem)
             logging.info(f"ESR_WALLET_ADDRESS: {esr_address}")
-            if not esr_wallet.is_secret_identity(network_type, attested=cas_provisioned):
+            if not cas_provisioned:
                 logging.warning(esr_wallet.INSECURE_IDENTITY_WARNING)
         except Exception as e:
-            # Never let ESR derivation break a task: report it the way every
-            # other enclave-side config problem is reported.
-            logging.error(f"ESR_WALLET_ERROR: {e}")
+            # Never let ESR derivation break a task: report it, by its
+            # class, the way every other enclave-side config problem is
+            # reported.
+            logging.error(f"ESR_WALLET_ERROR: {error_class(e)}")
 
     # The bucket's .env, read until the store answers (answered.stored). The
     # certificate harvest (the publish's local run and the extraction

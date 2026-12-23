@@ -15,13 +15,13 @@ logs carry no pointer is not loaded."""
 import importlib
 import json
 import sys
-from pathlib import Path
 
 import pytest
 
 from tests.litvm_checkout import suite2_spec
 
-SRC = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py/commands/pynithy/build/securelock/src"
+from tests.f_session_support import LOCAL, SRC
+
 CALLER = "0x" + "11" * 20
 ENCLAVE = "0xabCDeF0123456789AbcdEf0123456789aBCDEF01"
 KEY = b"\x01" * 32
@@ -39,6 +39,7 @@ DIGEST3 = bytes.fromhex("c3c4733ec8affd06cf9e9ff50ffc6bcd2ec85a6170004bb709669c3
 
 @pytest.fixture
 def esr(monkeypatch):
+    monkeypatch.syspath_prepend(str(LOCAL))
     monkeypatch.syspath_prepend(str(SRC))
     for name in ("ecld_state", "esr_local"):
         sys.modules.pop(name, None)
@@ -47,8 +48,8 @@ def esr(monkeypatch):
     wired = esr_local.install(ecld_state, caller=CALLER, file_prefix=None)
     # The node's relay: the staged authorizations, applied in staging order.
     staged = []
-    ecld_state.set_local_commit_apply(
-        lambda enclave, key_hash, cid, expected_version, nonce=0:
+    esr_local.apply_as_staged(
+        ecld_state, lambda enclave, key_hash, cid, expected_version, nonce=0:
             staged.append(key_hash.hex()[:16]))
 
     def relay():

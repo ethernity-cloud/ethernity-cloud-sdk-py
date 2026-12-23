@@ -166,7 +166,8 @@ def configure_esr():
     esr["contract_address"] = address
     config.write_esr(esr)
     print(f"ESR enabled: contract {address}")
-    print("State commits are relayed and paid by the node -- nothing to fund.")
+    print("A request pays the chain fee of the state commits and new keys it declares in its escrow "
+          "(the execution's esr.expectedCommits and esr.expectedNewKeys).")
     print("The registry address will be baked into the enclave image at ecld-build.")
 
 

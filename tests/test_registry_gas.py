@@ -145,8 +145,8 @@ def test_a_simulation_that_reverts_stops_the_send_before_the_estimate(monkeypatc
     assert w3.eth.calls == []
 
 
-def test_the_module_names_no_gas_limit_but_a_plain_transfers():
-    """The only integer of five digits or more in image_registry.py is 21000,
-    the gas of the native transfer of the ESR funding (transfer_native)."""
+def test_the_module_names_no_gas_limit():
+    """image_registry.py holds no integer of five digits or more: every gas
+    limit is the node's estimate and its headroom."""
     source = Path(_module().__file__).read_text(encoding="utf-8")
-    assert set(re.findall(r"\b\d[\d_]{4,}\b", source)) == {"21000"}
+    assert set(re.findall(r"\b\d[\d_]{4,}\b", source)) == set()

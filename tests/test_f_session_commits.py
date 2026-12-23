@@ -89,9 +89,9 @@ def env(monkeypatch):
     monkeypatch.setattr(ecld_state.StateRegistry, "_read_container", read_container)
     ecld_state.configure(identity_priv=b"ecld-local-test-identity-key-0001", swift_stream_service=swift,
                          bucket=BUCKET, contract_address=F["registry"], web3=web3, caller=CALLER)
-    ecld_state.set_local_commit_apply(
-        lambda enclave, kh, cid, ev, nonce=0: (reg.land_at(reg.block_number + 1),
-                                               reg.apply_commit(enclave, kh, cid, ev, nonce)))
+    esr_local.apply_as_staged(
+        ecld_state, lambda enclave, kh, cid, ev, nonce=0: (reg.land_at(reg.block_number + 1),
+                                                           reg.apply_commit(enclave, kh, cid, ev, nonce)))
     app = FakeApp(swift, caller=CALLER, payload=PAYLOAD)
     session = exec_mod.SecureLockSession(app, m["suite2_handover"].SessionConfig(60, 256))
     assert session._initial_run() is None

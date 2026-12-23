@@ -37,9 +37,6 @@
  *   ESR_CONTRACT_ADDRESS  the ESR registry the image's environment and the CAS
  *                         session's name; the securelock runs no ESR without
  *                         it.
- * esr_wallet.py also reads ESR_IDENTITY_SECRET, which is not passed: no build
- * or session sets it, and it decides only whether the warning that the ESR
- * identity is reproducible is logged.
  *
  * The working directory is the entry's, the image's SCONE_PWD and WORKDIR
  * (Dockerfile.tpl).
