@@ -48,14 +48,16 @@ def selectors_of(abi):
 def test_every_entry_has_the_selector_abi_selectors_lists_and_it_lists_none_the_abi_lacks():
     listed = sorted((e["kind"], e["name"], e["signature"], e["topic0"] if e["kind"] == "event" else e["selector"])
                     for e in ROWS)
-    assert len(ROWS) == 99
+    assert len(ROWS) == 100
     assert selectors_of(json.loads(COPY.read_text(encoding="utf-8"))) == listed
 
 
 def test_the_functions_ecld_publish_calls_are_in_the_abi():
     names = {(e["type"], e.get("name")) for e in json.loads(COPY.read_text(encoding="utf-8"))}
     for name in ("registerImage", "setImageCert", "imageEpcUnits", "setImageEpcUnits", "seedingOpen", "imageDetails",
-                 "getImageCertPublicKey", "imageNameOwner", "allowedWallets"):
+                 "getImageCertPublicKey", "imageNameOwner", "allowedWallets", "imageKeySet", "setImageKeySet",
+                 "getImageSession", "changeImageRewardAddress", "getRewardAddress", "imageTerms",
+                 "getLatestTrustedZoneImageCertPublicKey", "getTrustedZoneImageSession"):
         assert ("function", name) in names, name
     assert {("error", "SeedingOpen"), ("error", "ImageEpcRefused")} <= names
 
