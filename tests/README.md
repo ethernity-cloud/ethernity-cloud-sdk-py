@@ -140,6 +140,13 @@ counts, the bound, the turns and the refusals in their order), its store and
 registry esr_local's (`f_session_support.py` `StateEnv`).
 `test_f_session_transfer.py` stages the `transfer` and `close` controls
 around a blocking handler, the idle tail decoded after the cut.
+`test_f_session_close.py` holds a session's end against `handover.json`
+(`objects.plaintexts.control`, `texts.notAnswered`): the serving after
+`close`, the close point's outputs of code 33, an input object that does not
+open, the control's plaintext, the summary's six keys and every output taken
+before the result. `test_f_session_step.py` holds the clock taken before
+each input, the beat of a run's start (`heartbeat.json`) and an input that
+is no UTF-8.
 `test_f_probe_start_refused.py` compiles `start_probe` from the template:
 a refused ready put leaves `self.probe` None.
 

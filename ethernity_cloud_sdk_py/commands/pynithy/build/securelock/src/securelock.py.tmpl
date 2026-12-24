@@ -585,9 +585,13 @@ class EtnySecureLock:
         that does not open raises ObjectRefused."""
         return self.directions.read(object_name, self.__get_file_bytes(object_name))
 
-    def read_trustedzone_object(self, object_name: str) -> str:
-        """read_trustedzone_bytes as UTF-8 text."""
-        return self.read_trustedzone_bytes(object_name).decode('utf-8')
+    def forward_bytes(self, object_name: str):
+        """The plaintext of the trustedzone's forward object `object_name`,
+        opened under Kf; None where the store answers that it holds none.
+        The read is made again until the store answers; an object that does
+        not open raises ObjectRefused."""
+        data = self.__held_bytes(object_name)
+        return None if data is None else self.directions.read(object_name, data)
 
     def push_to_trustedzone(self, text: str, object_name: str):
         """`text` written for the trustedzone under `object_name`, as the

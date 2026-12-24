@@ -14,10 +14,9 @@ answered with an explicit error output (no silent re-execution fallback),
 so the dApp developer sees the problem on the first message.
 
 Objects (every object between the trustedzone and the securelock is an
-ECH2 object of the hand-over of suite 2, read with
-app.read_trustedzone_object under Kf and written with
-app.push_to_trustedzone under Kb; spec handover.json, the names
-suite2_handover.NAMES):
+ECH2 object of the hand-over of suite 2, read under Kf with
+app.forward_bytes and written under Kb with app.push_to_trustedzone and
+app.seal_output; spec handover.json, the names suite2_handover.NAMES):
   session.config.securelock   {"order_id", "close_after_seconds",
                                "max_messages"}, read by the securelock
                               before the clock (suite2_handover.
@@ -43,34 +42,41 @@ suite2_handover.NAMES):
                                    session-commits.json envelope.layout),
                                    n the run's count of its outputs from 0
                                    (app.seal_output)
-  session.control.securelock       'close' or 'transfer', taken once
+  session.control.securelock       the plaintext close or transfer and
+                                   nothing else, taken once
 
-A step's saves are the step's (ecld_state.begin_step): their signed records
-and state objects leave in the step's output envelope (ecld_state.
+Every input object session.input.<n> the session takes gets one output that
+acks it, in the order of n: the program's; code 7 over INPUT_NOT_TEXT where
+its bytes are not UTF-8; or code 33 over NOT_ANSWERED_TEXT at the close
+point. A step's saves are the step's (ecld_state.begin_step): their signed
+records and state objects leave in the step's output envelope (ecld_state.
 step_output). A save signed while no step is in hand, in the first run or by
 work the program left running between two steps, leaves at once in a save
-envelope of ack -1. Every envelope is the run's next session.output.<n>,
-sealed under the app's one lock of its back objects. The 'transfer' control
-stops the step in hand, its records are dropped, the registry is closed to
-saves, and the session returns no result: the process exits after the
-heartbeat's idle tail. Before a result the registry is finished
-(ecld_state.finish): the saves in their turn end, the registry closes and
-every save envelope is taken by the store.
+envelope of ack -1.
 
-The TIMEOUT GUARD is the point of this module: the running period ending is
-a COMPLETION, not a failure. The guard arms from the attested
-close_after_seconds delta (monotonic clock -- the enclave never trusts the
-node's wall clock), stops pulling inputs at the close point, gives an
-in-flight handler a short grace, and finalizes through the ordinary result
-path with
-task code SUCCESS and a session summary, e.g.:
-
-    {"session": "v1", "reason": "RUNNING_PERIOD_COMPLETE",
-     "seen": 12, "processed": 12, "emitted": 12, "unprocessed": []}
-
-so a full-duration session reads as 'securelock running period complete'.
-The hard-kill path only remains for a guard that never returns -- a genuine
-fault, refunded via the operator-fault flow.
+The control is read at each turn of the loop and every TICK_SECONDS while a
+handler runs. After `close` every input object the store holds is served in
+its order, each as any input, and the session ends at the first one the
+store answers absent or that does not open under Kf; before it such an
+object is read again every TICK_SECONDS. `transfer` stops the step in hand,
+its records dropped and the registry closed to saves, and the session ends
+with no result: the process exits after the heartbeat's idle tail. The close
+point is close_after_seconds after the config was read, with or without a
+control: the registry is closed to every save not signed yet, the step in
+hand ends under 33 with the records of the saves signed before it (its
+handler is not waited for and runs on, on its worker thread), then each
+input object left, from the next number on, up to the first the store
+answers absent or that does not open and below max_messages, gets its 33
+with no record. The session's result, once the registry is finished
+(ecld_state.finish: at an end by close or by max_messages the saves in their
+turn end first, at the close point the puts of the save envelopes alone are
+waited for), is code 0 over its summary, the keys session (v1), reason
+(CLOSED, RUNNING_PERIOD_COMPLETE or MESSAGE_CAP), seen (the input objects
+taken), processed (the steps that ended under code 0), emitted (the outputs
+that ack an input object) and unprocessed (the numbers answered under 33);
+35 over ecld_state.FORGED_RUN_TEXT where a save envelope's record carried a
+forged caller. A payload's first run that fails ends the session under its
+own code, with no session.ready and no summary.
 """
 
 import json
@@ -83,14 +89,23 @@ import etny_exec
 import securelock_probe
 from etny_exec import TaskStatus
 from log_text import error_class
-from suite2_handover import NAMES
+from suite2_handover import NAMES, ObjectRefused
 
 HANDLER_NAME = "___etny_on_input___"
-HANDLER_GRACE_SECONDS = 30
 TICK_SECONDS = 2
-CONTROLS = ("close", "transfer")
-# _handle's outcome when the transfer control stopped the step.
+CONTROLS = (b"close", b"transfer")
+# The code and the text of an input the session ended before the program
+# answered it (spec handover.json texts.notAnswered): a step's code alone,
+# no result's.
+NOT_ANSWERED_CODE = 33
+NOT_ANSWERED_TEXT = "EXECUTION_TIMEOUT: the session ended before the program answered this input."
+# _handle's outcomes where the transfer control stopped the step and where
+# the close point came first; _input's answers for an object the store
+# answers absent and for one that does not open under Kf.
 TRANSFER = "transfer"
+CUT = "cut"
+ABSENT = "absent"
+UNOPENED = "unopened"
 
 
 def _resolve_handler(base_globals):
@@ -141,6 +156,10 @@ class SecureLockSession:
         answered (the app's present)."""
         return self.app.present(name)
 
+    def _left(self):
+        """The seconds to the close point, 0 once it passed."""
+        return max(0.0, self.close_at - time.monotonic())
+
     def _initial_run(self):
         """Mark the program's start (app.mark_start), then create the payload
         context, a run of the payload as a task's (etny_exec.execute_task_v3,
@@ -166,16 +185,14 @@ class SecureLockSession:
 
     def _handle(self, seq, data):
         """Deliver one input; returns (code, output), the step's end as a task
-        of the same program would end (etny_exec.program_end), None for a
-        handler that hung past its budget, or TRANSFER when the transfer
-        control arrived while the handler ran. The handler runs on a worker
-        thread, joined in
-        TICK_SECONDS slices with the control read between them, so a hung
-        payload cannot outlive the timeout guard and a transfer stops the
-        step. The worker itself cannot be interrupted: it is abandoned, the
-        beats stay busy 1 until the probe's stop() writes the idle tail
-        (busy 0, phase E on every exit path), and the trustedzone decides
-        41 or 42 from the outputs it holds."""
+        of the same program would end (etny_exec.program_end); TRANSFER
+        where the transfer control arrived while the handler ran, the step
+        in hand dropped and the registry closed to saves; CUT where the
+        close point came first, the step still in hand. The handler runs on
+        a worker thread, joined in TICK_SECONDS slices, and up to the close
+        point, with the control read between them. The worker cannot be
+        stopped: a cut one runs on, what it returns is dropped and a save it
+        asks is refused once the registry is closed."""
         handler = _resolve_handler(self.globals)
         if not callable(handler):
             # No silent fallback: a payload without a handler is not
@@ -195,19 +212,18 @@ class SecureLockSession:
         ecld_state.begin_step(seq)
         worker = threading.Thread(target=work, daemon=True)
         worker.start()
-        deadline = time.monotonic() + max(HANDLER_GRACE_SECONDS, self.close_at - time.monotonic())
         while True:
-            worker.join(min(TICK_SECONDS, max(0.0, deadline - time.monotonic())))
+            worker.join(min(TICK_SECONDS, self._left()))
             if not worker.is_alive():
                 break
             if self._control_requested() == "transfer":
                 logging.info(f"session: transfer control during input {seq}; stopping the step")
-                return TRANSFER
-            if time.monotonic() >= deadline:
-                logging.error(f"session: handler hung on input {seq}; abandoning")
-                self.unprocessed.append(seq)
                 ecld_state.discard_step()
-                return None
+                ecld_state.close_commits()
+                return TRANSFER
+            if self._left() == 0:
+                logging.info(f"session: the close point came while input {seq} ran")
+                return CUT
         return box.get("out", (int(TaskStatus.SYSTEM_ERROR), "SESSION HANDLER LOST"))
 
     def _emit(self, ack_seq, code, data):
@@ -221,22 +237,46 @@ class SecureLockSession:
         ecld_state.step_output(ack_seq, int(code), data, self.app.seal_output)()
         self.emitted += 1
 
+    def _not_answered(self, seq):
+        """The output of code 33 over NOT_ANSWERED_TEXT that acks input
+        `seq`."""
+        self._emit(seq, NOT_ANSWERED_CODE, NOT_ANSWERED_TEXT)
+        self.unprocessed.append(seq)
+
     def _control_requested(self):
-        """The trustedzone's control, 'close' or 'transfer', or None. An
-        object that does not open is ignored: the node can place one in the
-        bucket, and only the trustedzone seals one under Kf. A control taken
-        is kept."""
+        """The trustedzone's control, 'close' or 'transfer', or None. Its
+        plaintext is the bytes close or transfer and nothing else; any other
+        is no control. An object that does not open under Kf is passed over:
+        the node can place one in the bucket, and only the trustedzone seals
+        one under Kf. A control taken is kept."""
         if self.control is not None:
             return self.control
         if not self._present(NAMES.session_control):
             return None
         try:
-            control = self.app.read_trustedzone_object(NAMES.session_control).strip()
-        except Exception:
+            control = self.app.forward_bytes(NAMES.session_control)
+        except ObjectRefused:
             return None
         if control in CONTROLS:
-            self.control = control
+            self.control = control.decode("ascii")
+            logging.info(f"session: {self.control} control received")
+        elif control is not None:
+            logging.info("session: a control that is neither close nor transfer is no control")
         return self.control
+
+    def _input(self, seq):
+        """The bytes of input object `seq`, opened under Kf; ABSENT where the
+        store answers it holds none, UNOPENED where it does not open. A check
+        or a read the store does not answer is made again (the app's present
+        and forward_bytes)."""
+        name = NAMES.session_input.format(seq)
+        if not self._present(name):
+            return ABSENT
+        try:
+            data = self.app.forward_bytes(name)
+        except ObjectRefused:
+            return UNOPENED
+        return ABSENT if data is None else data
 
     def _transfer(self):
         """The transfer control: the step in hand is dropped with its
@@ -246,7 +286,37 @@ class SecureLockSession:
         ecld_state.close_commits()
         self.reason = "TRANSFERRED"
         logging.info("session: service transferred; no result")
-        return None
+        return TRANSFER
+
+    def _close_point(self, seq, opened):
+        """The close point: the registry closed to saves, then each input
+        object from `seq` on, `opened` its bytes where they were read,
+        answered under 33 with no record and no call of the handler, up to
+        the first the store answers absent or that does not open, and below
+        max_messages; then the session's end."""
+        ecld_state.close_commits()
+        self.reason = "RUNNING_PERIOD_COMPLETE"
+        for n in range(seq, self.max_messages):
+            data = opened if n == seq and opened is not None else self._input(n)
+            if data is ABSENT or data is UNOPENED:
+                break
+            self.seen += 1
+            self._not_answered(n)
+        return self._end()
+
+    def _end(self):
+        """Code 0 over the session's summary."""
+        summary = {
+            "session": "v1",
+            "reason": self.reason,
+            "seen": self.seen,
+            "processed": self.processed,
+            "emitted": self.emitted,
+            "unprocessed": self.unprocessed,
+        }
+        # The summary is the session's result and is not logged.
+        logging.info("session: finalizing")
+        return (TaskStatus.SUCCESS, json.dumps(summary))
 
     # --------------------------------------------------------------------- run
 
@@ -265,7 +335,7 @@ class SecureLockSession:
             # int() quotes a code that is not an integer.
             logging.error(f"session executor failed: {error_class(e)}")
             outcome = (TaskStatus.SYSTEM_ERROR, f"SESSION EXECUTOR ERROR: {e}")
-        if outcome is None:
+        if outcome is TRANSFER:
             return None
         if ecld_state.finish():
             return TaskStatus.SECURITY_VIOLATION, ecld_state.FORGED_RUN_TEXT
@@ -277,10 +347,9 @@ class SecureLockSession:
             return setup_failure
         # READINESS HANDSHAKE: tell the trustedzone this securelock speaks the
         # session protocol AND whether the payload defined an input handler.
-        # A pre-session securelock never writes this (the trustedzone answers
-        # every input with an explicit error), and a handler-less payload is
-        # announced by the trustedzone as a signed code-5 error row on the
-        # DP-request metadata side before any input is even sent.
+        # A handler-less payload is announced by the trustedzone as a code-5
+        # error row. The ready object is written with a space after each
+        # colon and comma (spec handover.json objects.plaintexts.ready).
         try:
             ready = json.dumps({
                 "ready": True,
@@ -291,65 +360,54 @@ class SecureLockSession:
             # Logged by class: the handler is read from the payload's globals,
             # whose objects can raise with the payload's data.
             logging.error(f"session: could not publish readiness: {error_class(e)}")
-        next_seq = 0
+        seq = 0
         while True:
-            now = time.monotonic()
-            if now >= self.close_at:
-                self.reason = "RUNNING_PERIOD_COMPLETE"
-                break
+            if self._left() == 0:
+                return self._close_point(seq, None)
             control = self._control_requested()
             if control == "transfer":
                 return self._transfer()
-            if control == "close":
-                self.reason = "CLOSED"
-                break
-            if next_seq >= self.max_messages:
+            if seq >= self.max_messages:
                 self.reason = "MESSAGE_CAP"
-                break
-            obj = NAMES.session_input.format(next_seq)
-            if not self._present(obj):
-                time.sleep(TICK_SECONDS)
+                return self._end()
+            data = self._input(seq)
+            if data is ABSENT or data is UNOPENED:
+                # After close the first absence ends the session, and an
+                # object that does not open ends it as an absence does;
+                # before it each is looked at again.
+                if control == "close":
+                    self.reason = "CLOSED"
+                    return self._end()
+                time.sleep(min(TICK_SECONDS, self._left()))
                 continue
-            try:
-                data = self.app.read_trustedzone_bytes(obj)
-            except Exception as e:
-                logging.error(f"session: input {next_seq} failed verification: {error_class(e)}")
-                time.sleep(TICK_SECONDS)
-                continue
+            if self._left() == 0:
+                return self._close_point(seq, data)
             self.seen += 1
             text = self.app.handed_text(data)
             if text is None:
                 # Bytes that are no UTF-8: an output of code 7 that acks the
                 # object, with no record, and the next object.
-                self._emit(next_seq, TaskStatus.INPUT_CHECKSUM_ERROR, self.app.INPUT_NOT_TEXT)
-                next_seq += 1
+                self._emit(seq, TaskStatus.INPUT_CHECKSUM_ERROR, self.app.INPUT_NOT_TEXT)
+                seq += 1
                 continue
             # The trustedzone writes the clock again before each input.
             self.app.take_clock()
-            outcome = self._handle(next_seq, text)
+            outcome = self._handle(seq, text)
             if outcome is TRANSFER:
                 return self._transfer()
-            if outcome is not None:
-                code, out = outcome
-                # Only successful handling counts as processed; error outputs
-                # (handler missing / handler raised) are still emitted+acked
-                # so the dApp sees them, but the summary stays truthful.
-                if int(code) == int(TaskStatus.SUCCESS):
-                    self.processed += 1
-                self._emit(next_seq, code, out)
+            if outcome is CUT:
+                ecld_state.close_commits()
+                self._not_answered(seq)
                 self._idle()
-            next_seq += 1
-        summary = {
-            "session": "v1",
-            "reason": self.reason,
-            "seen": self.seen,
-            "processed": self.processed,
-            "emitted": self.emitted,
-            "unprocessed": self.unprocessed,
-        }
-        # The summary is the session's result and is not logged.
-        logging.info("session: finalizing")
-        return (TaskStatus.SUCCESS, json.dumps(summary))
+                return self._close_point(seq + 1, None)
+            code, out = outcome
+            # Only successful handling counts as processed; error outputs
+            # are still emitted and acked so the dApp sees them.
+            if int(code) == int(TaskStatus.SUCCESS):
+                self.processed += 1
+            self._emit(seq, code, out)
+            self._idle()
+            seq += 1
 
 
 def run_session(app, config):

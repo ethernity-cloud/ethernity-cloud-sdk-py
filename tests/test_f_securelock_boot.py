@@ -184,7 +184,7 @@ def s2(monkeypatch):
     return modules
 
 
-METHODS = ["write_ready", "read_trustedzone_bytes", "read_trustedzone_object", "push_to_trustedzone", "__back",
+METHODS = ["write_ready", "read_trustedzone_bytes", "forward_bytes", "push_to_trustedzone", "__back",
            "save_result", "__get_file_bytes", "__held_bytes", "__put"]
 
 
@@ -253,15 +253,16 @@ def test_a_forward_object_that_does_not_open_is_refused_and_one_is_taken_once(s2
                                                                               b"close")})
     app = _app(s2, swift, directions=h.Directions(kf, bytes(32)))
     with pytest.raises(h.ObjectRefused, match=r"does not open \(aead\)"):
-        app.read_trustedzone_object("session.input.0.securelock")
+        app.forward_bytes("session.input.0.securelock")
     swift.store["session.input.0.securelock"] = sealed
-    assert json.loads(app.read_trustedzone_object("session.input.0.securelock"))["question"] == 1
+    assert json.loads(app.forward_bytes("session.input.0.securelock"))["question"] == 1
     with pytest.raises(h.ObjectRefused, match=r"\(counter\)"):
-        app.read_trustedzone_object("session.input.0.securelock")
+        app.forward_bytes("session.input.0.securelock")
     with pytest.raises(h.ObjectRefused, match=r"\(name\)"):
         swift.store["session.config.securelock"] = sealed
-        app.read_trustedzone_object("session.config.securelock")
-    assert app.read_trustedzone_object("session.control.securelock") == "close"
+        app.forward_bytes("session.config.securelock")
+    assert app.forward_bytes("session.control.securelock") == b"close"
+    assert app.forward_bytes("session.input.1.securelock") is None, "an object the store holds none of"
 
 
 class _Chain:

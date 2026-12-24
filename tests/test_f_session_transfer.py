@@ -1,30 +1,36 @@
-"""The transfer control (PHASE-D-PLAN.md F.3) in etny_session_exec over
-esr_local: a transfer staged mid-step stops the step (no session.output.<n>,
-no session.commit.*, no esr objects, no result), the held records are
-discarded and the relay-nonce memo rolled back, the beats stay busy (the
-handler thread cannot be stopped) until the probe's stop() writes the idle
-tail with busy 0 and phase E; a transfer between inputs does the same
-with the boot commits; close after a finished step keeps the summary result
-with the step's commit file (regression); close before any output stages
-the boot commits as esr.commit.*.json (A25); a control that does not open
-is ignored; a handler abandoned at its deadline leaves no held
-commit."""
+"""The transfer control and the close of a session at the securelock
+(spec handover.json objects.plaintexts.control) in etny_session_exec over
+esr_local: a transfer during a step, between two steps and while a save
+envelope is being put ends the session at once with no output of the session
+and no result, the step's records dropped and the registry closed, the put
+not waited for; a save the cut handler asks after it is refused and nothing
+more is put; the beats stay busy (the handler thread cannot be stopped)
+until the probe's stop() writes the idle tail with busy 0 and phase E; a
+close after a finished step serves the input behind it and ends at the
+first absence, each step's record in its output's envelope; a handler hung
+past the close point has its input answered under 33 with the record its
+step signed, and a save it asks then is refused; a control that does not
+open is ignored; a first run that saved and failed, and a session the
+executor fails after the first run, have the first run's save left in its
+save envelope of ack -1 before the end."""
 import json
 import threading
-import time
 from types import SimpleNamespace
 
 import pytest
 
-from tests.f_session_support import BUCKET, CHALLENGE, ORDER_ID, FakeApp, content, decode_beat, load_modules, names, recording_swift
+from tests.f_session_support import CHALLENGE, ORDER_ID, decode_beat, recording_swift, session_env, wait_for
 
-CALLER = "0x" + "11" * 20
 PAYLOAD = """
-from ecld_state import StateRegistry
+from ecld_state import StateRegistry, StatePermissionError
 def on_input(data):
     StateRegistry().commit("counter", lambda s: {**(s or {}), "n": (s or {}).get("n", 0) + 1})
     if data == "block":
         GATE.wait()
+        try:
+            StateRegistry().commit("after", lambda s: {"n": 1})
+        except StatePermissionError as refused:
+            REFUSED.append(str(refused))
     return "done"
 ecld.on_input = on_input
 """
@@ -36,38 +42,24 @@ StateRegistry().commit("boot", lambda s: {"booted": True})
 
 @pytest.fixture
 def env(monkeypatch):
-    m = load_modules(monkeypatch)
-    ecld_state, esr_local, exec_mod, probe_mod = m["ecld_state"], m["esr_local"], m["etny_session_exec"], m["securelock_probe"]
-    monkeypatch.setattr(exec_mod, "TICK_SECONDS", 0.02)
-    monkeypatch.setattr(probe_mod, "HEARTBEAT_PERIOD_SECONDS", 0.02)
-    monkeypatch.setattr(probe_mod, "IDLE_TAIL_SECONDS", 0.04)
-    swift = recording_swift(esr_local.MemSwift)
-    reg = esr_local.MemRegistry()
-    web3 = esr_local.MemWeb3(reg)
-    ecld_state.configure(identity_priv=b"ecld-local-test-identity-key-0001", swift_stream_service=swift,
-                         bucket=BUCKET, contract_address="0xLOCAL", web3=web3, caller=CALLER)
-    esr_local.apply_as_staged(ecld_state, reg.apply_commit)
+    base = session_env(monkeypatch)
     gate = threading.Event()
     runs = []
 
     def start(payload=PAYLOAD, close_after=5):
-        app = FakeApp(swift, caller=CALLER, payload=payload)
-        app.probe = probe_mod.SecurelockProbe(app, CHALLENGE, ORDER_ID)
+        app = base.app(payload=payload)
+        app.swift_stream_service = recording_swift(base.m["esr_local"].MemSwift)
+        app.probe = base.probe_mod.SecurelockProbe(app, CHALLENGE, ORDER_ID)
         app.probe.start()
-        session = exec_mod.SecureLockSession(app, m["suite2_handover"].SessionConfig(close_after, 256))
+        session = base.exec_mod.SecureLockSession(app, base.config(close_after, 256))
+        refused = []
+        session.globals.update(GATE=gate, REFUSED=refused)
         box = []
         thread = threading.Thread(target=lambda: box.append(session.run()), daemon=True)
-        runs.append(SimpleNamespace(app=app, session=session, box=box, thread=thread))
+        runs.append(SimpleNamespace(app=app, session=session, box=box, thread=thread, refused=refused))
         return runs[-1]
 
-    def wait_for(predicate, seconds=3.0):
-        deadline = time.monotonic() + seconds
-        while not predicate():
-            assert time.monotonic() < deadline, "condition not met in time"
-            time.sleep(0.005)
-
-    yield SimpleNamespace(ecld_state=ecld_state, exec_mod=exec_mod, swift=swift, reg=reg, gate=gate,
-                         start=start, wait_for=wait_for)
+    yield SimpleNamespace(ecld_state=base.ecld_state, exec_mod=base.exec_mod, gate=gate, start=start, base=base)
     # No thread of a test outlives it: the handler's gate is opened, each
     # probe's beat thread ended and joined (stop() returns at once where the
     # test stopped it) and each session's thread joined.
@@ -79,13 +71,11 @@ def env(monkeypatch):
         assert not run.thread.is_alive()
 
 
-def _run(env, run, after_setup=None):
-    """Runs the session on its thread; once the payload context exists the
-    handler's gate is injected, then `after_setup` stages the inputs and the
-    control; returns run()'s result."""
+def _run(run, after_setup=None):
+    """Runs the session on its thread; `after_setup` stages the inputs and
+    the control once the payload context exists; returns run()'s result."""
     run.thread.start()
-    env.wait_for(lambda: "on_input" in run.session.globals or run.box)
-    run.session.globals["GATE"] = env.gate
+    wait_for(lambda: "on_input" in run.session.globals or run.box)
     if after_setup:
         after_setup()
     run.thread.join(5)
@@ -93,84 +83,155 @@ def _run(env, run, after_setup=None):
     return run.box[0]
 
 
-def test_a_transfer_mid_step_stops_the_step_and_discards_its_commits(env):
+def _outputs(run):
+    return [name for name in run.app.pushed_names() if name.startswith("session.output.")]
+
+
+def test_a_transfer_during_a_step_stops_it_no_output_no_result_its_records_dropped_the_registry_closed(env):
     run = env.start()
 
-    def transfer_once_the_step_committed():
+    def transfer_once_the_step_saved():
         run.app.stage("session.input.0.securelock", "block")
-        env.wait_for(lambda: len(env.ecld_state._held or []) == 1)
-        assert env.ecld_state._task_relay_nonces != {}
+        wait_for(lambda: env.ecld_state._run.step is not None and env.ecld_state._run.step.records)
         run.app.stage("session.control.securelock", "transfer")
 
-    result = _run(env, run, transfer_once_the_step_committed)
-    assert result is None and run.session.reason == "TRANSFERRED"
-    assert names(env.swift, "session.output.") == [] and names(env.swift, "session.commit.") == []
-    assert names(env.swift, "esr.") == [] and names(env.swift, "result") == []
-    assert env.ecld_state._held == [] and env.ecld_state._task_relay_nonces == {}
-    assert env.ecld_state._task_writes == {} and env.reg.commit_seq() == 0
+    assert _run(run, transfer_once_the_step_saved) is None and run.session.reason == "TRANSFERRED"
+    assert _outputs(run) == [] and "result.trustedzone" not in run.app.pushed_names()
+    st = env.ecld_state._run
+    assert st.step is None and st.made == 0 and st.closed
     assert run.app.probe.state()[1:3] == (1, 2)
     # The abandoned handler keeps the beats busy until the tail: stop() beats
     # busy 0 and phase E, the trustedzone deciding 41 or 42 from its outputs.
-    before = len(env.swift.beats)
+    swift = run.app.swift_stream_service
+    before = len(swift.beats)
     run.app.probe.stop()
-    tail = [decode_beat(b, run.app.probe._key, run.app.probe._aad) for b in env.swift.beats[before:]]
+    tail = [decode_beat(b, run.app.probe._key, run.app.probe._aad) for b in swift.beats[before:]]
     assert len(tail) == 2 and all((b["busy"], b["runs"], b["phase"]) == (0, 2, "E") for b in tail)
+    # A save the cut handler asks after the transfer is refused; nothing
+    # more is put.
+    env.gate.set()
+    wait_for(lambda: run.refused)
+    assert run.refused == ["the run ended; the state registry signs no further save"]
+    assert _outputs(run) == []
 
 
-def test_a_transfer_between_inputs_discards_the_boot_commits(env):
+def test_a_transfer_between_two_steps_ends_the_session_the_same_way(env):
     run = env.start(BOOT_PAYLOAD)
-    run.app.stage("session.control.securelock", "transfer")
-    result = _run(env, run)
-    assert result is None
-    assert env.ecld_state._held == [] and names(env.swift, "esr.") == []
-    assert names(env.swift, "session.output.") == [] and run.app.probe.state()[1:3] == (0, 1)
 
-
-def test_close_after_a_finished_step_keeps_the_summary_result(env):
-    run = env.start()
-
-    def close_once_answered():
+    def answer_then_transfer():
         run.app.stage("session.input.0.securelock", "go")
-        env.wait_for(lambda: "session.output.0" in run.app.pushed_names())
-        run.app.stage("session.control.securelock", "close")
+        wait_for(lambda: "session.output.1" in run.app.pushed_names())
+        run.app.stage("session.control.securelock", "transfer")
 
-    code, result = _run(env, run, close_once_answered)
-    summary = json.loads(result)
-    assert (code, summary["reason"], summary["emitted"], summary["processed"]) == (0, "CLOSED", 1, 1)
-    envelope = json.loads(run.app.pushed_data("session.output.0"))
-    assert envelope["ack"] == 0 and len(envelope["commits"]) == 1
-    assert envelope["commits"][0].startswith("session.commit.0.") and envelope["commits"][0].endswith(".0.json")
-    assert names(env.swift, "session.commit.") == envelope["commits"]
-    assert envelope["esr"]["wallet"] == env.ecld_state.StateRegistry().wallet_address.lower()
-    assert json.loads(content(env.swift, "esr.authorizations.json")) == envelope["esr"]["commits"]
-    assert names(env.swift, "esr.commit.") == [] and env.reg.commit_seq() == 1
+    assert _run(run, answer_then_transfer) is None
+    # The first run's save envelope and the step's output, nothing after.
+    assert _outputs(run) == ["session.output.0", "session.output.1"]
+    assert "result.trustedzone" not in run.app.pushed_names() and env.ecld_state._run.closed
     assert run.app.probe.state()[1:3] == (0, 2)
 
 
-def test_close_before_any_output_stages_the_boot_commits_as_esr_commit_files(env):
-    run = env.start(BOOT_PAYLOAD)
-    run.app.stage("session.control.securelock", "close")
-    code, result = _run(env, run)
-    assert (code, json.loads(result)["reason"]) == (0, "CLOSED")
-    files = names(env.swift, "esr.commit.")
-    assert len(files) == 1 and files[0].endswith(".0.json") and names(env.swift, "session.commit.") == []
-    assert json.loads(content(env.swift, "esr.authorizations.json")) == [json.loads(content(env.swift, files[0]))]
-    assert env.ecld_state._held is None and env.reg.commit_seq() == 1
+LATER_SAVE = """
+import threading
+import time
+from ecld_state import StateRegistry
+ecld.on_input = lambda data: 'done ' + data
+def later():
+    time.sleep(0.1)
+    StateRegistry().commit('between', lambda s: {'n': 1})
+threading.Thread(target=later).start()
+"""
+
+
+def test_a_transfer_while_a_save_envelope_is_being_put_ends_the_session_at_once_the_put_not_waited_for(env):
+    run = env.start(LATER_SAVE)
+    seal = run.app.seal_output
+    release = threading.Event()
+    putting = threading.Event()
+
+    def held_seal(text):
+        put = seal(text)
+
+        def later():
+            putting.set()
+            release.wait(10)
+            put()
+        return later
+    run.app.seal_output = held_seal
+    run.thread.start()
+    try:
+        assert putting.wait(5), "a save envelope on its way"
+        run.app.stage("session.control.securelock", "transfer")
+        run.thread.join(5)
+        assert not run.thread.is_alive() and run.box == [None], "the session ended with the put in flight"
+        assert _outputs(run) == [] and "result.trustedzone" not in run.app.pushed_names()
+    finally:
+        release.set()
+
+
+def test_a_close_after_a_finished_step_serves_the_input_behind_it_and_ends_at_the_first_absence(env):
+    run = env.start()
+
+    def two_inputs_then_close():
+        run.app.stage("session.input.0.securelock", "go")
+        wait_for(lambda: "session.output.0" in run.app.pushed_names())
+        run.app.stage("session.input.1.securelock", "again")
+        run.app.stage("session.control.securelock", "close")
+
+    code, result = _run(run, two_inputs_then_close)
+    summary = json.loads(result)
+    assert (code, summary["reason"], summary["seen"], summary["emitted"], summary["processed"]) == (
+        0, "CLOSED", 2, 2, 2)
+    envelopes = [json.loads(run.app.pushed_data(n)) for n in ("session.output.0", "session.output.1")]
+    assert [(e["ack"], len(e["esr"]["commits"])) for e in envelopes] == [(0, 1), (1, 1)]
+    assert envelopes[1]["esr"]["commits"][0]["previous"] == envelopes[0]["esr"]["commits"][0]["cid"]
+    wallet = env.ecld_state.StateRegistry().wallet_address.lower()
+    assert all(e["esr"]["wallet"] == wallet for e in envelopes)
+    assert env.ecld_state._run.closed
+    assert run.app.probe.state()[1:3] == (0, 3)
+
+
+def test_a_handler_hung_past_the_close_point_its_input_answered_under_33_with_the_record_its_step_signed(env):
+    run = env.start(close_after=0.3)
+    code, result = _run(run, lambda: run.app.stage("session.input.0.securelock", "block"))
+    summary = json.loads(result)
+    assert (code, summary["reason"], summary["unprocessed"], summary["emitted"]) == (0, "RUNNING_PERIOD_COMPLETE",
+                                                                                   [0], 1)
+    envelope = json.loads(run.app.pushed_data("session.output.0"))
+    assert (envelope["code"], len(envelope["esr"]["commits"])) == (33, 1)
+    env.gate.set()
+    wait_for(lambda: run.refused)
+    assert run.refused == ["the run ended; the state registry signs no further save"]
+    assert _outputs(run) == ["session.output.0"]
 
 
 def test_a_control_that_does_not_open_is_ignored(env):
     run = env.start(close_after=0.5)
     run.app.stage("session.control.securelock", "transfer", refused=True)
-    code, result = _run(env, run, lambda: run.app.stage("session.input.0.securelock", "go"))
+    code, result = _run(run, lambda: run.app.stage("session.input.0.securelock", "go"))
     assert (code, json.loads(result)["reason"]) == (0, "RUNNING_PERIOD_COMPLETE")
     assert "session.output.0" in run.app.pushed_names()
 
 
-def test_a_handler_abandoned_at_its_deadline_leaves_no_held_commit(env, monkeypatch):
-    monkeypatch.setattr(env.exec_mod, "HANDLER_GRACE_SECONDS", 0.1)
-    run = env.start(close_after=0.3)
-    code, result = _run(env, run, lambda: run.app.stage("session.input.0.securelock", "block"))
-    summary = json.loads(result)
-    assert (code, summary["unprocessed"], summary["emitted"]) == (0, [0], 0)
-    assert names(env.swift, "session.commit.") == [] and names(env.swift, "esr.") == []
-    assert env.ecld_state._task_relay_nonces == {}
+def test_a_failing_first_run_that_saved_its_save_left_in_a_save_envelope_of_ack_minus_1(env):
+    run = env.start("from ecld_state import StateRegistry\n"
+                    "StateRegistry().commit('boot', lambda s: {'n': 1})\n"
+                    "raise ValueError('setup')\n")
+    run.thread.start()
+    run.thread.join(5)
+    code, text = run.box[0]
+    assert code == 4 and text.startswith("BASE_EXCEPTION: ValueError('setup')")
+    envelope = json.loads(run.app.pushed_data("session.output.0"))
+    assert (envelope["ack"], envelope["code"], envelope["data"], len(envelope["esr"]["commits"])) == (-1, 0, "", 1)
+    assert "session.ready" not in run.app.pushed_names()
+
+
+def test_a_session_the_executor_fails_after_the_first_run_has_the_first_run_s_save_left_before_the_end(env,
+                                                                                                    monkeypatch):
+    run = env.start(BOOT_PAYLOAD)
+    monkeypatch.setattr(run.session, "_control_requested", lambda: (_ for _ in ()).throw(RuntimeError("broken")))
+    run.thread.start()
+    run.thread.join(5)
+    code, text = run.box[0]
+    assert code == 1 and text == "SESSION EXECUTOR ERROR: broken"
+    assert json.loads(run.app.pushed_data("session.output.0"))["ack"] == -1
+    assert env.ecld_state._run.closed

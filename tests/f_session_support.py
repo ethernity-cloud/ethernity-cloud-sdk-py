@@ -139,9 +139,10 @@ class FakeApp:
     """The securelock as etny_session_exec and securelock_probe use it:
     stage() places a trustedzone object (its plaintext) in the bucket, the
     clock among them unless `clock` is False; present answers whether the
-    bucket holds an object; read_trustedzone_object answers it, refusing one
-    staged with refused=True as an ECH2 object that does not open;
-    push_to_trustedzone, write_ready and mark_start record what the
+    bucket holds an object; forward_bytes answers its bytes, None for one
+    not staged, and raises ObjectRefused for one staged with refused=True,
+    an ECH2 object that does not open; push_to_trustedzone, write_ready and
+    mark_start record what the
     securelock writes and write it to the bucket, raising on a refused
     put; seal_output numbers an output as the run's next session.output.<n>
     under one lock and returns its put."""
@@ -165,30 +166,38 @@ class FakeApp:
             self.stage(CLOCK, CLOCK_TEXT)
 
     def stage(self, name, text, refused=False):
-        """`text` (a text, or bytes as they are) staged under `name`."""
+        """`text` (a text, or bytes as they are) staged under `name`; where
+        `refused`, an object that does not open."""
         self._objects[name] = text
         if refused:
             self._refused.add(name)
+        else:
+            self._refused.discard(name)
         self.swift_stream_service.put_file_content(BUCKET, name, "", io.BytesIO(b"ECH2"))
 
     def present(self, name):
         """Whether the bucket holds `name`, as the securelock's present
-        answers it."""
-        status, _ = self.swift_stream_service.is_object_in_bucket(BUCKET, name)
-        return status is True
+        answers it: the store's check made again until answered."""
+        answered = sys.modules["answered"]
+        return answered.until_answered(
+            lambda: answered.present(self.swift_stream_service, BUCKET, name), f"the presence check of {name}",
+            pause=0)
 
-    def read_trustedzone_object(self, name):
+    def forward_bytes(self, name):
+        """The plaintext's bytes of `name` (a text staged as its UTF-8)."""
         self.log.append(("read", name))
         if name not in self._objects:
-            raise ValueError(f"Failed to get {name} file")
+            return None
         if name in self._refused:
-            raise ValueError(f"{name} does not open (aead)")
-        return self._objects[name]
-
-    def read_trustedzone_bytes(self, name):
-        """The plaintext's bytes of `name` (a text staged as its UTF-8)."""
-        data = self.read_trustedzone_object(name)
+            raise sys.modules["suite2_handover"].ObjectRefused(name, "aead")
+        data = self._objects[name]
         return data if isinstance(data, bytes) else data.encode("utf-8")
+
+    def unstage(self, name):
+        """`name` taken out of the bucket."""
+        self._objects.pop(name, None)
+        self._refused.discard(name)
+        self.swift_stream_service._store.pop(f"{BUCKET}/{name}", None)
 
     # The template's text of an input that is no UTF-8, and its reading.
     INPUT_NOT_TEXT = "INPUT DOES NOT DECRYPT TO UTF-8 TEXT"
@@ -242,10 +251,12 @@ class FakeApp:
         text written back under MARK, None; CLOCK_END, and no mark, where the
         clock is absent or does not open."""
         try:
-            clock = self.read_trustedzone_object(CLOCK)
+            clock = self.forward_bytes(CLOCK)
         except ValueError:
             return CLOCK_END
-        self._write(MARK, clock)
+        if clock is None:
+            return CLOCK_END
+        self._write(MARK, clock.decode("utf-8"))
         return None
 
     def pushed_data(self, name):
