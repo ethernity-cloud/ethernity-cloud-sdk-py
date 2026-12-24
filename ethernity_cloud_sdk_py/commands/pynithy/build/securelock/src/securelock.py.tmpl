@@ -142,9 +142,14 @@ class EtnySecureLock:
         # from its key set in the Image Registry.
         self.trustedzone_key = None
         self.trustedzone_key_version = None
-        # task.securelock's binding (order_id, challenge) and task caller.
+        # task.securelock's binding (order_id, challenge), task caller and
+        # declared counts (commits, new keys).
         self.task_binding = None
         self.task_caller = None
+        self.task_declared = None
+        # The block of the newest clock object taken (mark_start), the floor
+        # of the state registry's reads.
+        self.clock_block = None
         # The hand-over's PSK and psk_id, from task.securelock, until the
         # ready object is sealed; then the directions' keys (Kf, Kb) and
         # counters, held in memory alone.
@@ -486,8 +491,8 @@ class EtnySecureLock:
     def __open_task(self):
         """task.securelock as the bytes the store holds, opened as an
         envelope of kind 0x05 for this order under the securelock's suite-2
-        key: the task binding, the task caller, and the PSK and psk_id of the
-        ready object."""
+        key: the task binding, the task caller, the declared counts, and the
+        PSK and psk_id of the ready object."""
         if self.suite2_key is None:
             raise ValueError('this securelock holds no suite-2 key: task.securelock is not opened')
         binding, self.psk, self.psk_id = suite2_handover.open_task(
@@ -495,6 +500,7 @@ class EtnySecureLock:
             self.smart_contract_address)
         self.task_binding = {"order_id": binding.order_id, "challenge": binding.challenge}
         self.task_caller = binding.caller
+        self.task_declared = (binding.commits, binding.new_keys)
         logging.info(f"task.securelock opened: order {binding.order_id}, task caller {binding.caller}")
 
     def unsafe_road(self):
@@ -720,10 +726,11 @@ class EtnySecureLock:
         for this order (suite2_handover.clock_block); then the same bytes
         sealed once under Kb under the mark's name, the run's first back
         object, and put until the store takes them, again every second with
-        the same bytes, with no other end. None once the store took the
-        mark; CLOCK_END, with nothing sealed, where the store holds no clock
-        object or it does not open or is outside its form. Of the mark only
-        the block's number is logged."""
+        the same bytes, with no other end; the clock's block kept as the
+        floor of the state registry's reads (clock_block). None once the
+        store took the mark; CLOCK_END, with nothing sealed, where the store
+        holds no clock object or it does not open or is outside its form. Of
+        the mark only the block's number is logged."""
         data = self.__held_bytes(NAMES.clock)
         if data is None:
             logging.error(f'the store holds no {NAMES.clock}')
@@ -734,6 +741,7 @@ class EtnySecureLock:
         except ValueError as refused:
             logging.error(str(refused))
             return self.CLOCK_END
+        self.clock_block = block
         self.__put(NAMES.started, self.__back(NAMES.started, clock))
         logging.info(f'the program starts at block {block}')
         return None
@@ -1159,20 +1167,21 @@ class EtnySecureLock:
             answered.until_answered(lambda: answered.bucket_made(self.swift_stream_service, self.etny_bucket),
                                     f'the creation of the bucket {self.etny_bucket}')
     def execute(self):
-        self.configure_state_registry()
         # Interactive session: the request's input string names one (the
         # node cannot change it), and its config, read once the payload and
         # the input passed, ends the task under CONFIG_END where it is
-        # absent, does not open or is outside its form; the executor then
-        # marks the program's start (mark_start) before its first run, keeps
-        # the payload context alive, streams inputs/outputs, and finalizes
-        # with a SUCCESS summary when the running period completes (see
+        # absent, does not open or is outside its form; the state registry is
+        # configured once the config is read; the executor then marks the
+        # program's start (mark_start) before its first run, keeps the
+        # payload context alive, streams inputs/outputs, and finalizes with a
+        # SUCCESS summary when the running period completes (see
         # etny_session_exec). A plain task reads no config.
         if self._metadata.input_metadata_obj.session:
             config = self.session_config()
             if config is None:
                 self.task_code, self.task_result = self.CONFIG_END
                 raise ValueError(self.task_result)
+            self.configure_state_registry()
             from etny_session_exec import run_session
             logging.info('Interactive session mode')
             task_result = run_session(self, config)
@@ -1180,6 +1189,7 @@ class EtnySecureLock:
                 self.transferred = True
                 return
         else:
+            self.configure_state_registry()
             # The mark directly before the program, the heartbeat idle until
             # the store took it; a clock the mark refuses ends the task as a
             # payload that does not open does.
@@ -1270,9 +1280,15 @@ class EtnySecureLock:
     def configure_state_registry(self):
         """Make StateRegistry usable from payload code, if ESR is enabled.
 
-        Wires the module to this enclave's identity key, the SwiftStream client
-        and bucket the node shares with us, the registry address baked in at
-        build time, and web3. Payload code then just does:
+        Wires the module to this enclave's identity key, the SwiftStream
+        client and bucket the node shares with us, the registry address baked
+        in at build time, web3, the task caller, the baked chain id, the
+        order's id and its declared counts from task.securelock, whether the
+        order is a session, the one function of calls made again
+        (answered.until_answered) and its pause, the newest clock's block as
+        the floor of its reads, and the attested caller, the task caller this
+        securelock holds and never hands to the payload. Payload code then
+        just does:
 
             from ecld_state import StateRegistry
             StateRegistry().commit("key", lambda s: ...)
@@ -1290,13 +1306,22 @@ class EtnySecureLock:
         try:
             import ecld_state
 
+            caller = self.task_caller
             ecld_state.configure(
                 identity_priv=self.private_key_pem,
                 swift_stream_service=self.swift_stream_service,
                 bucket=self.etny_bucket,
                 contract_address=contract_address,
                 web3=self.w3,
-                caller=getattr(self, "task_caller", None),
+                caller=caller,
+                chain_id=self.chain_id,
+                order_id=self.order_id,
+                declared=self.task_declared,
+                session=self._metadata.input_metadata_obj.session,
+                answer=answered.until_answered,
+                wait=time.sleep,
+                floor=lambda: self.clock_block or 0,
+                attested=lambda: caller,
             )
             logging.info(f"StateRegistry ready (ESR {contract_address})")
         except Exception as e:

@@ -7,6 +7,7 @@ pushes)."""
 import base64
 import importlib
 import io
+import json
 import sys
 import time
 from pathlib import Path
@@ -18,8 +19,12 @@ SRC = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py/commands/pyn
 # The local emulation beside the securelock's sources, outside its image:
 # esr_local and local_api.
 LOCAL = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py/commands/local"
-MODULES = ("suite2_key_set", "suite2_kem", "suite2_hpke", "suite2_handover", "etny_exec", "esr_wallet",
+MODULES = ("suite2_key_set", "suite2_kem", "suite2_hpke", "suite2_handover", "answered", "etny_exec", "esr_wallet",
            "ecld_state", "esr_local", "securelock_probe", "etny_session_exec", "local_api")
+# The registry, chain id and order of the state module's runs in the tests
+# (spec session-commits.json registry, chainId, orderId).
+REGISTRY = "0x1dc58496ed1ca66fd1e0b51fa28a9e7451970843"
+CHAIN_ID = 31337
 
 ORDER_ID = 4101
 CHALLENGE = "k7p2x9qv4m1zr8t3hw6n"
@@ -192,3 +197,70 @@ class FakeApp:
 
     def pushed_names(self):
         return [n for n, _ in self.pushed]
+
+
+def answered_at_once(call, what):
+    """The one function of calls made again with no pause between two
+    attempts."""
+    answered = sys.modules["answered"]
+    return answered.until_answered(call, what, pause=0)
+
+
+class StateEnv:
+    """The state module of fresh securelock modules over esr_local's store
+    and registry: run() configures a run of order ORDER_ID on CHAIN_ID and
+    REGISTRY, every envelope it seals kept in `outputs`, in their numbers;
+    where the run lands, the records of each save envelope land once the
+    envelope is put, as the trustedzone puts each state object as
+    state.<cid>.enc and the PoX sends each record."""
+
+    def __init__(self, monkeypatch):
+        self.m = load_modules(monkeypatch)
+        self.ecld_state = self.m["ecld_state"]
+        self.esr_local = self.m["esr_local"]
+        self.etny_exec = self.m["etny_exec"]
+        self.swift = self.esr_local.MemSwift()
+        self.reg = self.esr_local.MemRegistry(address=REGISTRY, chain_id=CHAIN_ID)
+        self.web3 = self.esr_local.MemWeb3(self.reg)
+        self.outputs = []
+        self.unlanded = []
+
+    def run(self, session=False, land=True, caller=CALLER, **options):
+        def seal_output(text):
+            self.outputs.append(text)
+
+            def put():
+                if land:
+                    self.land(text)
+                else:
+                    self.unlanded.append(text)
+            return put
+        settings = dict(identity_priv=IDENTITY, swift_stream_service=self.swift, bucket=BUCKET,
+                        contract_address=REGISTRY, web3=self.web3, caller=caller, chain_id=CHAIN_ID,
+                        order_id=ORDER_ID, session=session, answer=answered_at_once, wait=lambda seconds: None,
+                        seal_output=seal_output)
+        settings.update(options)
+        self.ecld_state.configure(**settings)
+        return self.ecld_state.StateRegistry()
+
+    def land(self, text, objects=True):
+        """The records of the envelope `text` landed, each state object put
+        as state.<cid>.enc first where `objects`."""
+        esr = json.loads(text)["esr"]
+        for record in esr["commits"]:
+            if objects:
+                self.swift.put_file_content(BUCKET, f"state.{record['cid']}.enc", "",
+                                            io.BytesIO(base64.b64decode(esr["objects"][record["cid"]])))
+            self.reg.apply_commit(record["enclave"], bytes.fromhex(record["keyHash"][2:]), record["cid"],
+                                  record["expectedVersion"])
+
+    def land_pending(self):
+        while self.unlanded:
+            self.land(self.unlanded.pop(0))
+
+    def records(self, start=0):
+        """The first record of each envelope sealed from `start` on."""
+        return [json.loads(text)["esr"]["commits"][0] for text in self.outputs[start:]]
+
+    def names(self, prefix=""):
+        return names(self.swift, prefix)

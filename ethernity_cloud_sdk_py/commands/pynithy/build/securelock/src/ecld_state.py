@@ -1,4 +1,4 @@
-"""Enclave State Registry (ESR) — in-enclave state API.
+"""Enclave State Registry (ESR): the in-enclave state API.
 
 Gives payload code durable, encrypted state across tasks:
 
@@ -8,147 +8,286 @@ Gives payload code durable, encrypted state across tasks:
     data = state.get("my-key")                    # {} the first time
     state.commit("my-key", lambda s: {**s, "n": s.get("n", 0) + 1})
 
-State is encrypted inside the enclave, stored as an IPFS object, and only a
-POINTER (the CID's kind and digest) plus a version goes on-chain. The registry
-contract keeps one entry per (enclave, key) with monotonic versions and
-optimistic concurrency.
+State is encrypted inside the enclave and stored as an IPFS object; only its
+POINTER (the CID's kind and digest) and a version go on chain, through the
+EnclaveStateRegistry of pox-smart-contract-litvm (abi/EnclaveStateRegistry.json,
+esr.abi; spec/session-commits.json). The registry keeps one entry per
+(enclave, key) with monotonic versions.
 
-## Why the enclave computes the CID itself
+## A save
 
-The node is untrusted. If it told the enclave which CID to commit, a malicious
-operator could pin the enclave's blob but return the CID of DIFFERENT content;
-the enclave would sign that onto the chain, and clients would fetch
-attacker-chosen state believing the enclave authored it.
+A save is a record the enclave signs: the eight members of
+session-commits.json record.fields, its digest computed in the enclave
+(commit_digest, record.digestRule) over the baked chain id, the registry, the
+order, the key, the pointer of the state object's CID, the version the save
+is made on and the pointer it is made on (record.previousRule), signed as a
+personal message by the ESR wallet. The CID is the pointer the enclave
+computes from the bytes it encrypted (unixfs_cid), so the node pins and
+checks but never chooses it. A record and its state object leave the
+securelock in the sealed envelope of an output alone, {ack, code, data, esr:
+{wallet, commits, objects}} (envelope.layout): a save signed while a session
+step is in hand is that step's and leaves in its envelope (step_output); a
+save signed while no step is in hand leaves at once in a save envelope of its
+own (ack 0 on a plain task, -1 on a session, code 0, data empty). The
+trustedzone puts each state object as state.<cid>.enc and the PoX lands each
+record with the row that carries it.
 
-A CID is a hash of the content, so the enclave derives it from the bytes it just
-encrypted (CIDv1/raw = base32(0x01 0x55 0x12 0x20 || sha256(content))) and
-commits that. The node pins and verifies but never chooses. A hostile node can
-refuse to pin or pin something else, yet cannot change what was committed:
-substitution is impossible rather than merely detectable.
+The saves of a run are made one after the other, each in its turn, in the
+order they were asked: each is signed over the version and the pointer the
+one before it gave the key. The securelock refuses a save to the program,
+before it signs it, in this order: a save asked inside the mutate of another
+save, on the thread that runs that mutate (StateNestedError); a save once the
+registry is closed (StatePermissionError over CLOSED_TEXT); the permission
+(StatePermissionError); a number that is not the next one (StateNonceError
+over IDEMPOTENCY_TEXT); the 257th save of the run (StateLimitError); the
+declared counts (StateDeclaredError over DECLARED_TEXT); the envelope's bound
+(StateBoundError over TOO_LARGE_TEXT). The first two are made at the call.
+Once the registry is closed (close_commits, finish), a save not signed yet is
+refused as soon as it waits for its turn or its read, or once its mutate
+returns; closing the registry and dropping a step wait for no save.
 
-It also means the enclave never waits on the node — it writes the blob, writes
-the CID, commits, and moves on. Pinning is fire-and-forget.
+## A read
+
+getState(enclave, key) is the one read of a state, each attempt made at the
+block max(the newest block the RPC numbers, the newest clock's block, the
+newest block this run read the registry at); an answer of a key below the
+newest answer of the registry this run has seen is a replica behind and is
+asked again (session-commits.json reads). The pointer tells another order's
+save: where the registry answers a version at which this run holds the
+answered pointer, the program gets the run's own newest state of the key;
+else the registry's. The object of a state is asked for by state.want.<cid>
+and taken from state.<cid>.enc, whose bytes have to give the CID
+(agent-objects.json states).
 
 ## Encryption
 
-State is encrypted with a key derived from the enclave identity under a SECOND
-domain separator (distinct from the ESR wallet's), so the state key cannot
-collide with the wallet key. State therefore inherits exactly the identity's
-security: on a CAS-attested network it is CAS-provisioned and enclave-only; on
-an -unsafe network the identity is reproducible, so state there is readable by
-anyone who can reproduce it.
+State is encrypted with a key derived from the enclave identity under a
+second domain separator (distinct from the ESR wallet's), so the state key
+and the wallet key are unrelated. State has the identity's protection: on a
+CAS-attested network it is CAS-provisioned and enclave-only; on an -unsafe
+network the identity is reproducible, so state there is readable by anyone
+who can reproduce it.
 
-SECURITY: the state encryption key and the wallet key never leave this module.
-Only the address and the CID are ever emitted.
+The state key and the wallet key never leave this module: only the address
+and the CID are emitted.
+
+The module's scope imports the standard library alone; the packages of the
+image (eth-abi, eth-account, pycryptodome) and the securelock's answered are
+imported where they are used.
 """
 
 import base64
 import hashlib
-import io
 import json
-import logging
-import os
+import threading
 import time
 
 DOMAIN_SEP_STATE = b"ethernity-cloud/esr-encryption/v1"
 
-# Set by the securelock at startup: the enclave identity key (PEM/DER bytes) and
-# the SwiftStream client + bucket the node shares with this enclave.
-_identity_priv = None
-_swift = None
-_bucket = None
-_contract_address = None
-_web3 = None
-
-# The enclave signs each commit's authorization (commitFor) and stages it; the
-# node relays it, and the chain fee of the commits and the new keys a request
-# declares is fixed at its add and held in its escrow (pox-smart-contract-litvm
-# spec/gas-table.json rules.declared). The securelock does no gas math. It
-# records every signed authorization of the order so the node can relay them
-# and the trustedzone can adjudicate the whole set.
-_esr_evidence = []              # order-wide ledger of signed authorizations
-
-# Task-scoped ledger of every state key this execution touched, recorded by
-# get()/commit(). ecld_result() snapshots it to attach the fresh state to the
-# task result, so callers (and the runner's state cache) get current state in
-# the same result -- no separate read task needed. Reset per task in configure().
-_task_ledger = {}
-
-# Per-task memo of the last idempotency nonce ACCEPTED per key, so a
-# get_nonce() right after a commit in the SAME task returns the fresh value
-# even though the node's relay (and thus the chain) has not landed yet.
-_task_nonces = {}
-# Per-task memo of this task's last commit per key, (acl, data, version, cid)
-# as the chain shows them once the node's relay lands. A read prefers it while
-# the chain still shows an older version, so get() after commit() returns the
-# committed state and a second commit to the key builds on the first.
-_task_writes = {}
-# Per-task memo of the NEXT relay nonce per key hash (hex), so multiple
-# commits to the same key within one task sign sequential relay nonces even
-# while the node is still relaying the earlier ones.
-_task_relay_nonces = {}
-# A session step's hold: between begin_step() and stage_step_commits() every
-# authorization _send_commit signs is appended here and nothing is written;
-# the step's output stages them as session.commit.<n>.<key16>.<relayNonce>.json
-# and discard_step_commits() drops them. None while no step is open (a plain
-# task): the authorization is then staged at once.
-_held = None
-# (_task_ledger, _task_nonces, _task_writes, _task_relay_nonces) as they were
-# at begin_step, restored by discard_step_commits().
-_held_memos = None
+# The most saves of a run (session-commits.json faults.declared: the 257th
+# save of a run is the securelock's 38). The refused save is not signed;
+# earlier saves stand.
+MAX_COMMITS_PER_TASK = 256
+# The most bytes of an envelope's plaintext the trustedzone takes in
+# (handover.json objects.backMaxBytes).
+BACK_MAX_BYTES = 8388608
+# A read of a state's object looks for state.<cid>.enc every LOOK_SECONDS and
+# raises at the first look answered absent STATE_WANT_SECONDS or more after
+# its want was taken.
+STATE_WANT_SECONDS = 120
+LOOK_SECONDS = 1
+# The texts of the refusals of a save (session-commits.json idempotency.text,
+# gas-table.json declared.text, handover.json texts.tooLarge).
+IDEMPOTENCY_TEXT = "ESR_IDEMPOTENCY: number {n} is not the next one; the next is {next}."
+DECLARED_TEXT = ("ESR_GAS_LIMIT_EXCEEDED: the task authorized {n} state commits, {m} of them a state key's first; "
+                 "its request declared {c} commits and {k} new state keys.")
+TOO_LARGE_TEXT = "CONTENT_TOO_LARGE: the program handed back more than the enclave takes in."
+CLOSED_TEXT = "the run ended; the state registry signs no further save"
+NESTED_TEXT = ("a save asked inside the mutate of another save is refused: the mutate returns the state to save, "
+               "and another save is asked once that commit has answered")
+# The code and the text of a step whose record carried another callerUsed
+# than the attested caller, and the code of a step above the bound.
+SECURITY_VIOLATION = 35
+FORGED_CALLER_TEXT = ("SECURITY_VIOLATION: the task attempted to forge the state commit caller. "
+                      "The attested submitter was re-asserted.")
+CONTENT_TOO_LARGE = 61
+# The answers of a save envelope (session-commits.json envelope.rules[0]): a
+# plain task has no input object, a session's -1 names none.
+PLAIN_SAVE_ACK = 0
+SESSION_SAVE_ACK = -1
+# The signature of a record as its bound is tested, before it is signed: 0x
+# and 130 hex digits.
+SIGNATURE_PLACEHOLDER = "0x" + "0" * 130
+# The domain of the registry's commitDigest (record.digestRule).
+COMMIT_DOMAIN = "EnclaveStateRegistry.commitFor"
+_ADDRESS_FORM = "0123456789abcdef"
 
 
-def _ledger_record(key, version, cid, state):
-    _task_ledger[key] = {
-        "key": key, "version": int(version), "cid": cid, "state": state}
+class StatePermissionError(RuntimeError):
+    """A state operation the task caller has no permission for, or a save
+    once the registry is closed (CLOSED_TEXT)."""
 
 
-def ledger_snapshot(include_state=True, keys=None):
-    """The `esr` attachment for ecld_result: wallet + entries.
-
-    Entries default to every key touched this task; `keys` restricts the
-    attachment to those keys and force-reads any of them the task did not
-    touch (so a pure fetch task can attach state it never mutated).
-    """
-    reg = StateRegistry()
-    if keys:
-        for k in keys:
-            if k not in _task_ledger:
-                reg.get(k)      # records into the ledger as a side effect
-        wanted = list(keys)
-    else:
-        wanted = list(_task_ledger.keys())
-    entries = []
-    for k in wanted:
-        entry = _task_ledger.get(k)
-        if entry is None:
-            continue
-        entry = dict(entry)
-        if not include_state:
-            entry.pop("state", None)
-        entries.append(entry)
-    return {"wallet": reg.wallet_address, "entries": entries}
+class StateNonceError(RuntimeError):
+    """A save under an idempotency number that is not the next one: its
+    message is IDEMPOTENCY_TEXT."""
 
 
-def ledger_attestation():
-    """The ledger this securelock staged, for the securelock to attest inside
-    the signed result envelope AFTER restamp_ledger_caller: the enclave's ESR
-    wallet plus the signed authorization records (the same objects written to
-    esr.authorizations.json). The trustedzone adjudicates from this copy,
-    which the node's storage cannot delete, truncate or edit. Never called
-    from payload code. wallet is None when the registry was never configured.
-    """
-    import esr_wallet
-
-    wallet = esr_wallet.derive_wallet_address(_identity_priv) if _identity_priv else None
-    return {"wallet": wallet, "commits": [dict(e) for e in _esr_evidence]}
+class StateLimitError(RuntimeError):
+    """The 257th save of a run (MAX_COMMITS_PER_TASK)."""
 
 
-# The authenticated task caller: the wallet that placed the DO request, read
-# from the PoX contract by the TRUSTEDZONE and forwarded as the caller of
-# task.securelock, which the securelock opens under its suite-2 key before
-# configure (spec handover.json task). None cannot claim ownership or touch
-# owned state.
+class StateDeclaredError(RuntimeError):
+    """A save past the commits or the new keys task.securelock declares: its
+    message is DECLARED_TEXT."""
+
+
+class StateBoundError(RuntimeError):
+    """A save that would bring its envelope past BACK_MAX_BYTES: its message
+    is TOO_LARGE_TEXT."""
+
+
+class StateNestedError(RuntimeError):
+    """A save asked inside the mutate of another save, on the thread that
+    runs that mutate: its message is NESTED_TEXT."""
+
+
+class ReplicaBehind(Exception):
+    """An answer of the registry below the newest answer of the key the run
+    has seen: no answer, asked again."""
+
+
+# The lock of every run's state: its keys, counts, step, turn and the puts of
+# its save envelopes; held over no wait. _changed tells the waits of a turn,
+# of a step's end, of a read of a save and of the puts that the state moved.
+_lock = threading.RLock()
+_changed = threading.Condition(_lock)
+# The thread that runs the program's mutate of a save holds active True
+# while it runs.
+_mutating = threading.local()
+
+
+class _State:
+    """A key's state as a read or a save takes it: its version, its CID ("" at
+    version 0), its ACL and its data."""
+
+    __slots__ = ("version", "cid", "acl", "data")
+
+    def __init__(self, version, cid, acl, data):
+        self.version = version
+        self.cid = cid
+        self.acl = acl
+        self.data = data
+
+
+class _Key:
+    """The run's view of one key: seen, the newest answer of the registry
+    (version, cid); pointers, the pointer the run holds at each version, the
+    registry's answers and the run's own saves; own, the run's own newest
+    state of the key while the registry has shown no other order's save of
+    it."""
+
+    __slots__ = ("seen", "pointers", "own")
+
+    def __init__(self, seen=None, pointers=None, own=None):
+        self.seen = seen
+        self.pointers = {} if pointers is None else pointers
+        self.own = own
+
+
+class _Step:
+    """The step in hand: its ack, its records and its objects (CID -> base64)
+    in the order made, and the run as it stood when it began."""
+
+    __slots__ = ("ack", "records", "objects", "before")
+
+    def __init__(self, ack, before):
+        self.ack = ack
+        self.records = []
+        self.objects = {}
+        self.before = before
+
+
+class _Run:
+    """One run of the module, from configure to the next: what it was given
+    and what it holds."""
+
+    def __init__(self, identity_priv, swift, bucket, address, web3, chain_id, order_id, declared, session,
+                 answer, wait, floor, seal_output, attested):
+        self.identity_priv = identity_priv
+        self.swift = swift
+        self.bucket = bucket
+        self.address = address
+        self.web3 = web3
+        self.chain_id = chain_id
+        self.order_id = order_id
+        self.declared = declared
+        self.session = session
+        self.answer = answer
+        self.wait = wait
+        self.floor = floor
+        self.seal_output = seal_output
+        self.attested = attested
+        # By key hash, the run's view of the key (_Key).
+        self.keys = {}
+        # The (acl, data) of each state object the run read or wrote, by CID.
+        self.objects = {}
+        # The newest block this run read the registry at.
+        self.read_floor = 0
+        # The saves the run made, and the first saves of a key among them.
+        self.made = 0
+        self.new_keys = 0
+        # The turns of the saves: a save takes the next ticket at its call
+        # and is made where `serving` is its ticket; `passed` holds the
+        # tickets above `serving` whose saves ended.
+        self.tickets = 0
+        self.serving = 0
+        self.passed = set()
+        self.step = None
+        self.closed = False
+        # The puts of save envelopes not taken by the store yet.
+        self.leaving = 0
+        # Set where a save envelope's record carried another callerUsed than
+        # the attested caller.
+        self.tampered = False
+        # Every key the run touched: key -> {key, version, cid, state}.
+        self.ledger = {}
+
+    def key(self, kh):
+        if kh not in self.keys:
+            self.keys[kh] = _Key()
+        return self.keys[kh]
+
+    def snapshot(self):
+        """The run's keys, counts and ledger, which a step that ends under 61
+        or is dropped restores."""
+        keys = {kh: _Key(k.seen, dict(k.pointers), k.own) for kh, k in self.keys.items()}
+        return keys, self.made, self.new_keys, dict(self.ledger)
+
+    def restore(self, snapshot):
+        self.keys, self.made, self.new_keys, self.ledger = snapshot
+
+    def idle(self):
+        """Whether no save waits for its turn or is in it."""
+        return self.serving == self.tickets
+
+    def pass_turn(self, ticket):
+        """The save of `ticket` ended: the turns move past every ended
+        save."""
+        self.passed.add(ticket)
+        while self.serving in self.passed:
+            self.passed.discard(self.serving)
+            self.serving += 1
+
+
+# The run configure wired; None before the first.
+_run = None
+
+# The authenticated task caller: the wallet that placed the DO request, the
+# caller of task.securelock, which the securelock opens under its suite-2 key
+# before configure. None cannot claim ownership or touch owned state. Records
+# carry it as callerUsed; the attested caller configure was given restamps
+# them as their envelope is made.
 _task_caller = None
 
 
@@ -158,360 +297,103 @@ def task_caller():
 
 
 def configured():
-    """True once configure() wired a registry address and a bucket."""
-    return bool(_contract_address) and _swift is not None
+    """True once configure() wired a registry."""
+    return _run is not None
 
 
 def _norm_addr(addr):
-    return addr.lower() if isinstance(addr, str) else None
+    return addr.lower() if isinstance(addr, str) and addr else None
 
 
-def restamp_ledger_caller(trusted_caller):
-    """Post-payload: re-assert the trusted caller across the ESR ledger.
-
-    Called by the SECURELOCK after the payload returns, with the attested
-    caller it captured BEFORE the payload ran (held on the securelock instance,
-    which the payload's exec globals never receive). We overwrite `callerUsed`
-    (and re-fix `enclave` to the real signer) in every ledger entry with that
-    trusted value and RE-STAGE the ledger, so a payload that had forged the
-    in-enclave caller cannot leave a false `callerUsed` for the trustedzone.
-
-    Returns True if any entry's callerUsed differed from the trusted caller
-    before re-stamping -- i.e. tampering was detected -- so the securelock can
-    fail the task locally in addition to the trustedzone catching it.
-
-    Bounds: this runs in the same process the payload subverted; a determined
-    payload could also patch THIS function. It is defence in depth, not the
-    sound layer -- the trustedzone (a separate enclave) is the authoritative
-    judge, and the caller is ALSO bound into each commit's CID (signed).
-    """
-    if not _esr_evidence:
-        return False
-    tampered = _restamp(_esr_evidence, trusted_caller)
-    try:
-        _write_ledger()
-    except Exception as e:
-        # Logged by class, as the securelock logs an error (log_text).
-        logging.error(f"esr.authorizations.json not restaged: {type(e).__name__}")
-    return tampered
+def _wait_seconds(seconds):
+    time.sleep(seconds)
 
 
-def _restamp(records, trusted_caller):
-    """Overwrites callerUsed of every owned record with the trusted caller
-    and enclave with the signer's address; True when a callerUsed differed."""
-    trusted = _norm_addr(trusted_caller)
-    tampered = False
-    try:
-        signer_addr = StateRegistry()._signer().address.lower()
-    except Exception:
-        signer_addr = None
-    for entry in records:
-        if not entry.get("owned"):
-            continue
-        prior = _norm_addr(entry.get("callerUsed"))
-        if prior != trusted:
-            tampered = True
-        entry["callerUsed"] = trusted or ""
-        if signer_addr:
-            entry["enclave"] = signer_addr
-    return tampered
+def _until_answered(call, what):
+    import answered
+
+    return answered.until_answered(call, what)
 
 
-def _put(name, data):
-    """Writes `data` to the order's bucket as `name`; raises on a refused put."""
-    ok, message = _swift.put_file_content(_bucket, name, "", io.BytesIO(data))
-    if not ok:
-        raise RuntimeError(f"could not write {name} to the bucket: {message}")
+def configure(identity_priv, swift_stream_service, bucket, contract_address, web3=None, caller=None,
+              chain_id=None, order_id=None, declared=(MAX_COMMITS_PER_TASK, MAX_COMMITS_PER_TASK),
+              session=False, answer=None, wait=None, floor=None, seal_output=None, attested=None):
+    """Wires the registry for one run: the enclave's identity key, the store
+    and its bucket, the registry's address (0x and 40 hex digits, held in
+    lower case; ValueError otherwise), the provider, the task caller, the
+    baked chain id, the order's id, the declared counts (commits, new keys)
+    of task.securelock, whether the order is a session, `answer(call, what)`
+    the one function of calls made again (answered.until_answered) and
+    `wait(seconds)` its pause, `floor()` the block of the newest clock the run
+    took, `seal_output(text)` that seals an envelope as the run's next
+    session.output.<n> and returns the function that puts its bytes until
+    the store takes them, and `attested()` the attested task caller, the
+    caller given here where none is given. The run before it is closed.
+    Called by the securelock at a run's start; payload code never calls
+    this."""
+    global _run, _task_caller
+    address = str(contract_address)
+    if not (len(address) == 42 and address[:2] == "0x" and all(c in _ADDRESS_FORM for c in address[2:].lower())):
+        raise ValueError("the state registry's address is not 0x and 40 hex digits")
+    caller = _norm_addr(caller)
+    run = _Run(identity_priv, swift_stream_service, bucket, address.lower(), web3, chain_id, order_id,
+               (int(declared[0]), int(declared[1])), bool(session), answer or _until_answered,
+               wait or _wait_seconds, floor or (lambda: 0), seal_output, attested or (lambda: caller))
+    with _lock:
+        if _run is not None:
+            _run.closed = True
+        _run = run
+        _task_caller = caller
+        _changed.notify_all()
 
 
-def _records_json(records):
-    return json.dumps(records, separators=(",", ":")).encode("utf-8")
-
-
-def _write_ledger():
-    """esr.authorizations.json: the compact JSON array of every staged
-    authorization in staging order."""
-    _put("esr.authorizations.json", _records_json(_esr_evidence))
-
-
-def _commit_file_name(auth, prefix):
-    return f"{prefix}.{auth['keyHash'][2:18]}.{auth['relayNonce']}.json"
-
-
-def _stage_commit(auth, prefix="esr.commit"):
-    """Appends `auth` to the ledger, rewrites esr.authorizations.json and
-    writes the authorization as <prefix>.<key16>.<relayNonce>.json for the
-    node to relay."""
-    _esr_evidence.append(auth)
-    _write_ledger()
-    _put(_commit_file_name(auth, prefix), _records_json(auth))
-
-
-def begin_step():
-    """Opens a session step's hold: the authorizations signed from now on
-    are held until stage_step_commits() or dropped by discard_step_commits()."""
-    global _held, _held_memos
-    _held = []
-    _held_memos = (dict(_task_ledger), dict(_task_nonces), dict(_task_writes), dict(_task_relay_nonces))
-
-
-def stage_step_commits(n, trusted_caller):
-    """Stages the held authorizations with session output `n`: restamped with
-    the trusted caller as restamp_ledger_caller restamps the ledger, each
-    written as session.commit.<n>.<key16>.<relayNonce>.json (the record's
-    compact JSON) in signing order, appended to the ledger, which
-    esr.authorizations.json is rewritten from; the hold then reopens for the
-    next step. Returns (names, records, tampered); ([], [], False) while no
-    step is open."""
-    if _held is None:
-        return [], [], False
-    records = _held
-    tampered = _restamp(records, trusted_caller)
-    names = []
-    for auth in records:
-        name = _commit_file_name(auth, f"session.commit.{int(n)}")
-        _put(name, _records_json(auth))
-        names.append(name)
-    _esr_evidence.extend(records)
-    begin_step()
-    _write_ledger()
-    return names, [dict(auth) for auth in records], tampered
-
-
-def flush_held_commits(trusted_caller):
-    """A session closing before any output: the held authorizations are
-    staged as a plain task's, each as esr.commit.<key16>.<relayNonce>.json
-    with the ledger rewritten, and the hold closes. Returns tampered."""
-    global _held, _held_memos
-    if _held is None:
-        return False
-    records, _held, _held_memos = _held, None, None
-    tampered = _restamp(records, trusted_caller)
-    for auth in records:
-        _stage_commit(auth)
-    return tampered
-
-
-def discard_step_commits():
-    """Drops the held authorizations and restores _task_ledger, _task_nonces,
-    _task_writes and _task_relay_nonces to their values at begin_step, so
-    the dropped commits leave no trace; the hold stays open."""
-    global _held, _task_ledger, _task_nonces, _task_writes, _task_relay_nonces
-    if _held is None:
-        return
-    _held = []
-    _task_ledger, _task_nonces, _task_writes, _task_relay_nonces = (dict(m) for m in _held_memos)
-
-
-def _owner_op(key, mutator):
-    """Owner-only ACL mutation. An unowned key is claimed first (owner =
-    caller), so management on fresh keys works without a prior data commit.
-    Relays like any state write; no contract involvement beyond commitFor."""
-    if _task_caller is None:
-        raise StatePermissionError(
-            "state management requires an authenticated caller "
-            "(the trustedzone supplied none)")
-    reg = StateRegistry()
-
-    def transform(acl, data, version):
-        if acl is None:
-            acl = _new_acl(_task_caller)
-        if _norm_addr(acl.get("owner")) != _task_caller:
-            raise StatePermissionError(
-                f"caller {_task_caller} is not the owner of state key '{key}' "
-                f"(owner: {acl.get('owner')})")
-        return mutator(dict(acl)), data
-
-    acl, _data = reg._commit_transform(key, transform)
-    return dict(acl)
-
-
-def esr_grant(key, address, level="read"):
-    """Owner-only: grant `address` read or write access to `key`."""
-    if level not in ("read", "write"):
-        raise ValueError("level must be 'read' or 'write'")
-    addr = _norm_addr(address)
-    if not addr:
-        raise ValueError("a grantee address is required")
-
-    def mut(acl):
-        members = {a for a in (_norm_addr(x) for x in (acl.get(level) or [])) if a}
-        members.add(addr)
-        acl[level] = sorted(members)
-        return acl
-    return _owner_op(key, mut)
-
-
-def esr_revoke(key, address, level="read"):
-    """Owner-only: revoke `address`'s read or write access to `key`."""
-    if level not in ("read", "write"):
-        raise ValueError("level must be 'read' or 'write'")
-    addr = _norm_addr(address)
-
-    def mut(acl):
-        acl[level] = sorted(
-            a for a in (_norm_addr(x) for x in (acl.get(level) or []))
-            if a and a != addr)
-        return acl
-    return _owner_op(key, mut)
-
-
-def esr_set_public_read(key, enabled=True):
-    """Owner-only: make `key` readable by any caller (or revert to private)."""
-    def mut(acl):
-        acl["public_read"] = bool(enabled)
-        return acl
-    return _owner_op(key, mut)
-
-
-def esr_transfer(key, new_owner):
-    """Owner-only: transfer ownership of `key`. The old owner keeps nothing
-    unless separately granted."""
-    addr = _norm_addr(new_owner)
-    if not addr:
-        raise ValueError("a new owner address is required")
-
-    def mut(acl):
-        acl["owner"] = addr
-        return acl
-    return _owner_op(key, mut)
-
-
-def esr_nonce(key):
-    """The last accepted idempotency nonce for `key` (0 if none). See
-    StateRegistry.get_nonce / commit(nonce=...)."""
-    return StateRegistry().get_nonce(key)
-
-
-def esr_owner(key):
-    """The owner address of `key`, or None while unowned. Does not expose the
-    state or the grant lists."""
-    acl, _data, _version, _cid = StateRegistry()._read_container(key)
-    return acl.get("owner") if acl else None
-
-
-def esr_acl(key):
-    """Owner-only: the full ACL of `key`."""
-    reg = StateRegistry()
-    acl, _data, _version, _cid = reg._read_container(key)
-    if acl is None:
-        return None
-    if _task_caller is None or _norm_addr(acl.get("owner")) != _task_caller:
-        raise StatePermissionError(
-            f"caller {_task_caller or '<anonymous>'} is not the owner of "
-            f"state key '{key}'")
-    return dict(acl)
-
-
-def configure(identity_priv, swift_stream_service, bucket, contract_address,
-              web3=None, caller=None):
-    """Wire the registry to the enclave's identity, storage and chain access.
-
-    Called by securelock during startup; payload code never calls this.
-    `caller` MUST only ever be the trustedzone-attested DO owner -- never a
-    value from the client payload or the node's .env.
-    """
-    global _identity_priv, _swift, _bucket, _contract_address, _web3, _esr_evidence
-    global _task_ledger, _task_nonces, _task_writes, _task_relay_nonces, _task_caller
-    global _held, _held_memos
-    _identity_priv = identity_priv
-    _swift = swift_stream_service
-    _bucket = bucket
-    _contract_address = contract_address
-    _web3 = web3
-    _task_ledger = {}
-    _task_nonces = {}
-    _task_writes = {}
-    _task_relay_nonces = {}
-    _esr_evidence = []
-    _held = None
-    _held_memos = None
-    _task_caller = _norm_addr(caller)
+def _current():
+    if _run is None:
+        raise RuntimeError(
+            "ESR is not enabled for this enclave. Enable it in .config.json (or ECLD_ESR_ENABLE) and rebuild, "
+            "so the registry address is baked into the image.")
+    return _run
 
 
 """State container + ACL.
 
-Stored blobs are either legacy (the raw state JSON -- "unowned") or an owned
-container:
+Stored blobs are either the raw state JSON ("unowned") or an owned container:
 
-    {"_ecld_state": 1, "acl": {...}, "data": <the state>}
+    {"_ecld_state": 1, "acl": {...}, "data": <the state>, "committedBy": <caller>}
 
 acl = {"owner": addr, "read": [addr...], "write": [addr...],
-       "public_read": bool}. Enforcement happens HERE, inside the enclave,
+       "public_read": bool}. Enforcement happens here, inside the enclave,
 against the trustedzone-attested caller:
 
-  read   -- owner, read/write members, or public_read; unowned reads freely
-            (legacy semantics).
+  read   -- owner, read/write members, or public_read; unowned reads freely.
   write  -- owner or write members; an unowned key is writable and is CLAIMED
             (owner = caller) on the first write that carries a caller.
-  None-caller (older trustedzone): may read unowned/public state and write
-            unowned state (never claiming) -- but can never touch owned state.
+  None-caller: may read unowned/public state and write unowned state (never
+            claiming), and never touches owned state.
+
+A state object holds no copy of a number.
 """
 
 _CONTAINER_MARK = "_ecld_state"
 
 
-class StatePermissionError(RuntimeError):
-    """Raised when the task caller lacks permission for a state operation."""
-
-
-# Per-run cap on state commits: bounds the number of relayed transactions the
-# node must track/pay and the size of the adjudicated ledger bound into the
-# result transaction. 256 so the on-chain count fits ONE BYTE (bias-1:
-# 0x00 = 1 commit ... 0xFF = 256; an all-zero root means no commits at all).
-MAX_COMMITS_PER_TASK = 256
-
-# How long a read waits for the node to stage a state object the chain names
-# before the task fails, and how often it looks for it: the node writes the
-# objects pinned on it within seconds of the order's start and the ones it
-# has to fetch from the network as they arrive.
-STATE_STAGE_WAIT_SECONDS = 120
-STATE_STAGE_POLL_SECONDS = 2
-
-
-class StateLimitError(RuntimeError):
-    """Raised when a task tries to make more than MAX_COMMITS_PER_TASK state
-    commits. The over-limit commit is NOT applied; earlier commits stand."""
-
-
-class StateNonceError(RuntimeError):
-    """Raised when a commit's idempotency nonce is out of sequence.
-
-    The dApp supplied `nonce=` on commit() and that nonce is not exactly the
-    last accepted nonce for the key + 1 -- i.e. this is a duplicate, stale, or
-    skipped-ahead submission. The state was NOT changed."""
-
-
 def _unwrap(stored):
-    """(acl, data) from a stored blob; legacy blobs carry no acl.
-
-    `committedBy` (the caller that authored the commit) is metadata, not part
-    of get()'s returned data -- it is dropped here on read.
-    """
+    """(acl, data) of a stored blob; an unowned blob carries no acl. The
+    committedBy member is no part of the data."""
     if isinstance(stored, dict) and stored.get(_CONTAINER_MARK) == 1:
         return (stored.get("acl") or None), stored.get("data")
     return None, stored
 
 
-def _wrap(acl, data, committed_by=None, nonce=None):
-    """Stored container. For owned state, bind the authoring caller
-    (`committedBy`) INTO the blob, so it lands in the CID -- which is the field
-    the securelock signs. That makes the caller cryptographically bound to the
-    commit, not merely a re-stampable sidecar. Unowned state keeps the bare
-    shape (no ACL, no binding) -- unless a nonce must be carried, which forces
-    the container shape.
-
-    `nonce` is a REPORTING COPY of the registry's stored idempotency nonce as
-    of this commit. The on-chain value (getNonce) is always the primary; the
-    blob copy exists so the signed CID cryptographically commits to the nonce
-    the enclave intended, and reads verify the two match (_read_container)."""
-    if acl is None and nonce is None:
+def _wrap(acl, data, committed_by=None):
+    """The stored form: the bare data while unowned, else the container with
+    the authoring caller (committedBy) inside the blob, so that it is part of
+    the CID the record signs."""
+    if acl is None:
         return data
     container = {_CONTAINER_MARK: 1, "acl": acl, "data": data}
     if committed_by:
         container["committedBy"] = committed_by
-    if nonce is not None:
-        container["nonce"] = int(nonce)
     return container
 
 
@@ -543,6 +425,42 @@ def _new_acl(owner):
     return {"owner": owner, "read": [], "write": [], "public_read": False}
 
 
+def _copied(data):
+    """A copy of a state's data, as its object stores it: what the program
+    reads or changes is never the run's own copy."""
+    return json.loads(json.dumps(data))
+
+
+def _ledger_record(run, key, version, cid, state):
+    run.ledger[key] = {"key": key, "version": int(version), "cid": cid, "state": state}
+
+
+def ledger_snapshot(include_state=True, keys=None):
+    """The `esr` attachment of ecld_result: the wallet and the entries.
+
+    Entries default to every key the run touched; `keys` restricts the
+    attachment to those keys and reads any of them the run did not touch."""
+    reg = StateRegistry()
+    run = _current()
+    if keys:
+        for k in keys:
+            if k not in run.ledger:
+                reg.get(k)
+        wanted = list(keys)
+    else:
+        wanted = list(run.ledger.keys())
+    entries = []
+    for k in wanted:
+        entry = run.ledger.get(k)
+        if entry is None:
+            continue
+        entry = dict(entry)
+        if not include_state:
+            entry.pop("state", None)
+        entries.append(entry)
+    return {"wallet": reg.wallet_address, "entries": entries}
+
+
 def _keccak256(data: bytes) -> bytes:
     try:
         from Crypto.Hash import keccak
@@ -557,24 +475,21 @@ def _keccak256(data: bytes) -> bytes:
 
 
 def _state_key() -> bytes:
-    """AES key for state, derived under its own domain separator.
-
-    A separate separator from the wallet's means the two keys are provably
-    unrelated: compromising one does not yield the other.
-    """
-    if not _identity_priv:
+    """The AES key of state, keccak256 of DOMAIN_SEP_STATE and the identity
+    key's bytes: a separator of its own, apart from the wallet's."""
+    run = _current()
+    if not run.identity_priv:
         raise RuntimeError("StateRegistry is not configured (no enclave identity)")
-    material = _identity_priv if isinstance(_identity_priv, bytes) else str(_identity_priv).encode()
+    material = run.identity_priv if isinstance(run.identity_priv, bytes) else str(run.identity_priv).encode()
     return _keccak256(DOMAIN_SEP_STATE + material)
 
 
 # A state object is stored as the node's Kubo stores it with `add
 # --cid-version=1 --raw-leaves` and its default chunker: in raw sha256 blocks
 # of BLOCK_SIZE bytes (the last one shorter), a single block as it is, several
-# under a balanced UnixFS tree of at most LINKS_PER_NODE blocks per node.
-# unixfs_cid() computes the resulting CID from the bytes, so the enclave
-# commits a CID it derived itself rather than one a node handed it, and the
-# node stores the object under that CID (mvp-pox-node utils.py unixfs_cid).
+# under a balanced UnixFS tree of at most LINKS_PER_NODE blocks per node
+# (session-commits.json objects.cid). unixfs_cid() computes the resulting CID
+# from the bytes, so the enclave signs a CID it derived itself.
 BLOCK_SIZE = 262144
 LINKS_PER_NODE = 174
 
@@ -714,19 +629,44 @@ def cidv1_raw(content: bytes) -> str:
     return _cid_b32(_pb_raw_cid(content))
 
 
-# AES-GCM nonce length, pinned explicitly. PyCryptodome defaults to 16 bytes
-# while 12 is the more common convention -- relying on the default would make the
-# blob layout depend on the library version, so encrypt and decrypt must agree
-# on a fixed value here.
+def previous_digest(previous: str) -> bytes:
+    """The digest of `previous` (record.previousRule): the digest of its
+    pointer, 32 zero bytes for the empty text."""
+    return bytes(32) if previous == "" else cid_pointer(previous)[1]
+
+
+def pointer_digest(chain_id, registry, order_id, enclave, key_hash, kind, digest, expected_version, previous):
+    """keccak256(abi.encode("EnclaveStateRegistry.commitFor", uint256 chainId,
+    address registry, uint256 orderId, address enclave, bytes32 keyHash,
+    uint8 kind, bytes32 digest, uint64 expectedVersion, bytes32
+    previousDigest)), `previous` the 32 bytes of previousDigest: the
+    registry's commitDigest."""
+    from eth_abi import encode
+
+    return _keccak256(encode(
+        ["string", "uint256", "address", "uint256", "address", "bytes32", "uint8", "bytes32", "uint64", "bytes32"],
+        [COMMIT_DOMAIN, int(chain_id), str(registry).lower(), int(order_id), str(enclave).lower(), bytes(key_hash),
+         int(kind), bytes(digest), int(expected_version), bytes(previous)]))
+
+
+def commit_digest(chain_id, registry, order_id, enclave, key_hash, cid, expected_version, previous):
+    """The digest a record of order `order_id` is signed over on the network
+    of `chain_id` with the registry `registry` (record.digestRule): its CID's
+    pointer and the digest of its previous."""
+    kind, digest = cid_pointer(cid)
+    return pointer_digest(chain_id, registry, order_id, enclave, key_hash, kind, digest, expected_version,
+                          previous_digest(previous))
+
+
+# AES-GCM nonce and tag lengths, pinned: nonce(_NONCE_LEN) || tag(_TAG_LEN) ||
+# ciphertext.
 _NONCE_LEN = 12
 _TAG_LEN = 16
 
 
 def _encrypt(plaintext: bytes) -> bytes:
-    """AES-256-GCM under the state key.
-
-    Layout: nonce(_NONCE_LEN) || tag(_TAG_LEN) || ciphertext
-    """
+    """AES-256-GCM under the state key: nonce(_NONCE_LEN) || tag(_TAG_LEN) ||
+    ciphertext."""
     from Crypto.Cipher import AES
     from Crypto.Random import get_random_bytes
 
@@ -753,398 +693,578 @@ def _key_hash(key: str) -> bytes:
     return _keccak256(key.encode("utf-8"))
 
 
+def _wallet_address(run):
+    import esr_wallet
+
+    return esr_wallet.derive_wallet_address(run.identity_priv)
+
+
+def _contract(run):
+    """The registry on the run's provider, of the ABI esr.abi."""
+    import os
+
+    if run.web3 is None:
+        raise RuntimeError("StateRegistry has no web3 provider")
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "esr.abi"), encoding="utf-8") as f:
+        abi = f.read()
+    return run.web3.eth.contract(address=run.web3.to_checksum_address(run.address), abi=abi)
+
+
+def _registry_answer(run, kh):
+    """(version, cid) the registry answers for the key hash `kh`, cid "" at
+    version 0: getState(wallet, kh), each attempt at the block max(the newest
+    block the RPC numbers, floor(), the newest block this run read the
+    registry at), made again until answered (the run's answer); an answer
+    below the newest answer of the key the run has seen is no answer
+    (ReplicaBehind). A pointer of no CID kind raises RuntimeError."""
+    contract = _contract(run)
+    enclave = _wallet_address(run)
+
+    def attempt():
+        newest = int(run.web3.eth.block_number)
+        block = max(newest, int(run.floor() or 0), run.read_floor)
+        kind, digest, version, _committed = contract.functions.getState(enclave, kh).call(block_identifier=block)
+        version = int(version)
+        with _lock:
+            seen = run.key(kh).seen
+            if seen is not None and version < seen[0]:
+                raise ReplicaBehind(f"the registry answered version {version} of 0x{kh.hex()} below {seen[0]}")
+            run.read_floor = max(run.read_floor, block)
+        return version, int(kind), bytes(digest)
+
+    version, kind, digest = run.answer(attempt, f"the state of 0x{kh.hex()}")
+    if version == 0:
+        return 0, ""
+    try:
+        return version, pointer_cid(kind, digest)
+    except ValueError as refused:
+        raise RuntimeError(f"ESR entry 0x{kh.hex()} holds a pointer of no CID kind (kind {kind}): {refused}") from None
+
+
+def _object_of(run, cid):
+    """(acl, data) of the state object `cid`: the run's own where it wrote or
+    read it; else asked for by state.want.<cid> (its body the CID) and taken
+    from state.<cid>.enc, looked for every LOOK_SECONDS, whose bytes have to
+    give the CID (unixfs_cid). The want's put and each look are made again
+    until the store answers. A look answered absent STATE_WANT_SECONDS or
+    more after the want was taken raises; bytes that do not give the CID are
+    not taken and the look goes on."""
+    import answered
+
+    with _lock:
+        if cid in run.objects:
+            return run.objects[cid]
+    want = f"state.want.{cid}"
+    run.answer(lambda: answered.taken(run.swift, run.bucket, want, cid.encode("ascii")), f"the put of {want}")
+    since = time.monotonic()
+    name = f"state.{cid}.enc"
+    while True:
+        data = run.answer(lambda: answered.stored(run.swift, run.bucket, name), f"the read of {name}")
+        if data is not None and unixfs_cid(data) == cid:
+            value = _unwrap(json.loads(_decrypt(data).decode("utf-8")))
+            with _lock:
+                run.objects[cid] = value
+            return value
+        if data is None and time.monotonic() - since >= STATE_WANT_SECONDS:
+            raise RuntimeError(f"the state object {cid} did not come within {STATE_WANT_SECONDS} s of its want")
+        run.wait(LOOK_SECONDS)
+
+
+def _state_of(run, kh, fallback=None, with_object=True):
+    """The state of the key hash `kh` a read and a save of this run take
+    (session-commits.json reads): the registry's answer; where the run holds
+    the answered pointer at the answered version, the run's own newest state
+    of the key; else the registry's state, the run's own state of the key
+    given up. The object is read where `with_object` (_object_of);
+    `fallback` is the data of a key at version 0."""
+    version, cid = _registry_answer(run, kh)
+    with _lock:
+        k = run.key(kh)
+        held = k.pointers.get(version)
+        k.seen = (version, cid)
+        if held is not None and held == cid:
+            if k.own is not None:
+                return k.own
+        else:
+            k.own = None
+            k.pointers = {version: cid}
+    if version == 0:
+        return _State(0, "", None, {} if fallback is None else fallback)
+    if not with_object:
+        return _State(version, cid, None, None)
+    acl, data = _object_of(run, cid)
+    return _State(version, cid, acl, data)
+
+
+def _refuse_closed(run):
+    if run.closed:
+        raise StatePermissionError(CLOSED_TEXT)
+
+
+def _until_closed(run, call):
+    """call()'s value, run on a thread of its own; StatePermissionError over
+    CLOSED_TEXT as soon as the registry closes before it returns."""
+    box = {}
+
+    def work():
+        try:
+            box["value"] = call()
+        except BaseException as error:
+            box["error"] = error
+        with _lock:
+            box["done"] = True
+            _changed.notify_all()
+
+    threading.Thread(target=work, name="ecld-state-read", daemon=True).start()
+    with _lock:
+        while "done" not in box and not run.closed:
+            _changed.wait()
+        if "done" not in box:
+            raise StatePermissionError(CLOSED_TEXT)
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+def text_bytes(text):
+    """The bytes a text leaves the securelock as: UTF-8, a lone surrogate as
+    its backslash escape (etny_exec.text_bytes)."""
+    return text.encode("utf-8", "backslashreplace")
+
+
+def _wallet_of(run):
+    """The ESR wallet's address in lower case, None where no identity is
+    configured."""
+    return _wallet_address(run).lower() if run is not None and run.identity_priv else None
+
+
+def envelope_text(ack, code, data, records, objects, run=None):
+    """The text of the envelope of an output (session-commits.json
+    envelope.layout): its members ack, code, data and esr in this order with
+    no white space, esr the members wallet (the ESR wallet's address in lower
+    case, null where no identity is configured; the run configure wired where
+    `run` is None), commits (the records) and objects (each state object's
+    base64 under its CID); a text beyond ASCII as it stands."""
+    wallet = _wallet_of(_run if run is None else run)
+    return json.dumps({"ack": ack, "code": code, "data": data,
+                       "esr": {"wallet": wallet, "commits": records, "objects": objects}},
+                      separators=(",", ":"), ensure_ascii=False)
+
+
+def envelope_bytes(ack, code, data, records, objects, run=None):
+    """The bytes of the envelope envelope_text writes, as text_bytes writes
+    it, counted without writing the objects' text: each member of
+    esr.objects is its CID and its base64 quoted, a colon between them, a
+    comma between two members."""
+    size = len(text_bytes(envelope_text(ack, code, data, records, {}, run)))
+    return size + sum(len(cid) + len(b64) + 5 for cid, b64 in objects.items()) + max(0, len(objects) - 1)
+
+
+def _restamped(run, records):
+    """The owned records of `records` restamped with the attested caller, the
+    callerUsed the trustedzone requires; whether one carried another."""
+    attested = _norm_addr(run.attested())
+    tampered = False
+    for record in records:
+        if not record["owned"]:
+            continue
+        if _norm_addr(record["callerUsed"]) != attested:
+            tampered = True
+        record["callerUsed"] = attested or ""
+    return tampered
+
+
+def _sign(run, digest):
+    """The EIP-191 personal signature of the digest's 32 bytes by the ESR
+    wallet (encode_defunct), 0x and 130 lower-case hex digits."""
+    import esr_wallet
+    from eth_account import Account
+    from eth_account.messages import encode_defunct
+
+    signed = Account.from_key(esr_wallet._derive_wallet_private_key(run.identity_priv)).sign_message(
+        encode_defunct(primitive=bytes(digest)))
+    return "0x" + bytes(signed.signature).hex()
+
+
 class StateRegistry:
     """Durable encrypted state for enclave payload code."""
 
     def __init__(self):
-        if not _contract_address:
-            raise RuntimeError(
-                "ESR is not enabled for this enclave. Enable it in .config.json "
-                "(or ECLD_ESR_ENABLE) and rebuild, so the registry address is "
-                "baked into the image."
-            )
-        self._priv = None
-
-    # -- identity -------------------------------------------------------
+        _current()
 
     @property
     def wallet_address(self) -> str:
-        """The enclave's on-chain address — safe to publish and to fund."""
-        import esr_wallet
-
-        return esr_wallet.derive_wallet_address(_identity_priv)
+        """The enclave's on-chain address."""
+        return _wallet_address(_current())
 
     @property
     def enclave_address(self) -> str:
-        """Alias of wallet_address — the ENCLAVE's own on-chain address (its
-        identity, and the namespace all its state keys live under). Preferred
-        name in new code; wallet_address remains for compatibility."""
+        """Alias of wallet_address: the enclave's own on-chain address, the
+        namespace all its state keys live under."""
         return self.wallet_address
 
-    def _signer(self):
-        """eth_account signer for the ESR wallet. Never leaves this class."""
-        if self._priv is None:
-            import esr_wallet
-
-            self._priv = esr_wallet._derive_wallet_private_key(_identity_priv)
-        from eth_account import Account
-
-        return Account.from_key(self._priv)
-
-    # -- reads ----------------------------------------------------------
-
     def get_version(self, key: str) -> int:
-        """Current on-chain version for `key`; 0 when never committed."""
-        contract = self._contract()
-        return int(contract.functions.getVersion(self.wallet_address, _key_hash(key)).call())
+        """The version the registry answers for `key`; 0 when never
+        committed."""
+        return _registry_answer(_current(), _key_hash(key))[0]
 
     def get(self, key: str, default=None):
-        """Decrypted state for `key`, or `default` ({} if unset) when absent.
-
-        Reads the CID from the chain, fetches the object, decrypts it. A CID the
-        enclave cannot fetch (nothing pinned it yet, or the node is offline)
-        raises rather than silently returning empty state — treating "cannot
-        read" as "no state" would let a commit overwrite good data.
-        """
-        if default is None:
-            default = {}
-        acl, data, version, cid = self._read_container(key, default)
-        if not _can_read(acl):
+        """A copy of the decrypted state of `key`, or `default` ({} where
+        None) where the key was never committed. A pointer of no CID kind and
+        a state object that does not come raise: a state that cannot be read
+        is not taken for no state."""
+        run = _current()
+        state = _state_of(run, _key_hash(key), default)
+        if not _can_read(state.acl):
             raise StatePermissionError(
                 f"caller {_task_caller or '<anonymous>'} has no read permission "
-                f"on state key '{key}' (owner: {acl.get('owner')})")
-        if version:
-            _ledger_record(key, version, cid, data)
-        else:
-            _ledger_record(key, 0, None, data)
-        return data
+                f"on state key '{key}' (owner: {state.acl.get('owner')})")
+        with _lock:
+            _ledger_record(run, key, state.version, state.cid if state.version else None, state.data)
+        return _copied(state.data)
 
-    def _read_container(self, key: str, default=None, block_identifier=None):
-        """(acl, data, version, cid) for `key`; NO permission check here.
-        `block_identifier` pins the chain reads to a block; the chain head
-        when None."""
-        if default is None:
-            default = {}
-        contract = self._contract()
-        kh = _key_hash(key)
-        kind, digest, version, _committed_block = contract.functions.getState(
-            self.wallet_address, kh).call(block_identifier=block_identifier)
-        own = _task_writes.get(key)
-        if own is not None and own[2] > int(version or 0):
-            return own
-        if not version or not kind:
-            return None, default, 0, None
-        try:
-            cid = pointer_cid(int(kind), digest)
-        except ValueError as refused:
-            # Fail loudly rather than returning `default`: treating a broken
-            # pointer as "no state" would let the next commit overwrite state
-            # that may still be recoverable.
-            raise RuntimeError(f"ESR entry for '{key}' holds no pointer of a CID ({refused})") from None
-        blob = self._fetch(key, cid)
-        stored = json.loads(_decrypt(blob).decode("utf-8"))
-        acl, data = _unwrap(stored)
-        if isinstance(stored, dict) and stored.get(_CONTAINER_MARK) == 1                 and "nonce" in stored:
-            # The blob carries a REPORTING COPY of the idempotency nonce; the
-            # chain is primary. Both were written by the same commit (the CID
-            # the chain points at IS this blob), so they must agree -- a
-            # mismatch means the registry entry and the state object have been
-            # tampered with or torn apart. Compare against the RAW chain value
-            # (not the task memo): the blob we fetched is the chain's cid.
-            chain_nonce = int(contract.functions.getNonce(
-                self.wallet_address, kh).call(block_identifier=block_identifier))
-            blob_nonce = int(stored.get("nonce") or 0)
-            if blob_nonce != chain_nonce:
-                raise RuntimeError(
-                    f"ESR nonce mismatch for '{key}': the state object reports "
-                    f"nonce {blob_nonce} but the registry records {chain_nonce} "
-                    f"-- refusing to use this state")
-        return acl, data, int(version), cid
+    def get_nonce(self, key: str) -> int:
+        """The version the run's next save of `key` is made on: the version
+        its own last save gave the key, where the registry has shown no other
+        order's save of it since, else the version the registry answers. A
+        save under the idempotency number n is made where n - 1 is that
+        version (session-commits.json idempotency). No state object is read
+        for it."""
+        run = _current()
+        return _state_of(run, _key_hash(key), with_object=False).version
 
-    # -- writes ---------------------------------------------------------
-
-    def commit(self, key: str, mutate, attempts: int = 3, nonce=None):
-        """Read-modify-write `key` under optimistic concurrency.
-
-        `mutate` receives the current state (the DATA, never the ACL
-        container) and returns the new state. Write permission is enforced
-        against the trustedzone-attested caller; the first write that carries
-        a caller CLAIMS an unowned key (owner = caller).
-
-        `nonce` (optional int): the per-key sequence advances by exactly 1 on
-        EVERY commit (1, 2, 3, ... -- no gaps, no reuse; see get_nonce).
-
-        - Omitted: the SDK takes the next value in sequence automatically.
-          The commit always succeeds (subject to permissions/versioning) but
-          carries NO exactly-once guarantee -- a resubmitted task simply
-          picks a fresh number.
-        - Explicit: it must be EXACTLY the last accepted nonce + 1, pinned by
-          the CLIENT before submitting (read it with a free eth_call and pass
-          +1). Anything else raises StateNonceError (task code 36) and the
-          state is NOT changed -- so a resubmitted task cannot apply the same
-          commit twice.
-
-        Returns the new state.
-        """
-        def transform(acl, data, version):
+    def commit(self, key: str, mutate, nonce=None):
+        """Read-modify-write `key`: `mutate` receives a copy of the current
+        state (the data, never the ACL container) and returns the new state,
+        which is saved and returned. The current state is the one a read
+        gives: mutate is called on it, and where the save's turn finds another
+        state of the key (a save of this run made before it, or another
+        order's save), mutate is called again on that state, nothing raised
+        for it. Write permission is checked against the attested caller; the
+        first write that carries a caller claims an unowned key (owner =
+        caller). With `nonce` n the save is made where n is the next number
+        (StateNonceError otherwise)."""
+        def transform(acl, data):
             if not _can_write(acl):
                 raise StatePermissionError(
                     f"caller {_task_caller or '<anonymous>'} has no write "
                     f"permission on state key '{key}' (owner: {acl.get('owner')})")
             if acl is None and _task_caller:
                 acl = _new_acl(_task_caller)   # first-writer-owns
-            return acl, mutate(data)
+            _mutating.active = True
+            try:
+                return acl, mutate(data)
+            finally:
+                _mutating.active = False
 
-        _acl, new_data = self._commit_transform(key, transform, attempts,
-                                                nonce=nonce)
+        _acl, new_data = self._commit_transform(key, transform, nonce)
         return new_data
 
-    def get_nonce(self, key: str) -> int:
-        """The last accepted idempotency nonce for `key` (0 if none was ever
-        used). A dApp that wants duplicate suppression reads this and passes
-        get_nonce(key) + 1 to commit() -- the contract accepts EXACTLY the
-        next value in sequence, nothing else.
-
-        The nonce is PUBLIC data: the registry records it on-chain next to the
-        version, and anyone can read it with a free eth_call (getNonce) -- so
-        no read-ACL applies here, and web3 clients see the same value via the
-        runner's esrNonce.
-
-        Reads the chain (authoritative, post-relay), merged with this task's
-        own accepted commits so `commit(nonce=N); get_nonce()` returns N even
-        before the node's relay lands."""
-        contract = self._contract()
-        chain = int(contract.functions.getNonce(
-            self.wallet_address, _key_hash(key)).call())
-        return max(chain, int(_task_nonces.get(key, 0)))
-
-    def _commit_transform(self, key: str, transform, attempts: int = 3,
-                          nonce=None):
-        """Optimistic-concurrency commit of transform(acl, data, version).
-
-        `transform` returns (new_acl, new_data); the stored blob is the
-        wrapped container (or the bare data while unowned). If another commit
-        lands in between, the contract rejects ours (VersionMismatch) and we
-        re-read and retry, so concurrent tasks cannot silently lose updates.
-        The nonce check re-runs on every retry against the freshly read state,
-        so a racing commit that consumed the same nonce fails this one.
-        """
-        made = len(_esr_evidence) + len(_held or [])
-        if made >= MAX_COMMITS_PER_TASK:
-            raise StateLimitError(
-                f"this task already made {made} state commits -- "
-                f"the per-run limit is {MAX_COMMITS_PER_TASK}. Batch your "
-                f"writes (one commit can update a whole object) or split the "
-                f"work across tasks.")
-        last_error = None
-        for _attempt in range(attempts):
-            acl, data, current_version, _cid = self._read_container(key)
-            if nonce is not None:
-                # Pre-check against the freshest visible nonce (chain merged
-                # with this task's own accepted commits) so a duplicate fails
-                # in-enclave with task code 36 instead of as a failed relay.
-                # The contract re-enforces the same rule on-chain either way.
-                final_nonce = int(nonce)
-                if final_nonce == 0:
-                    raise StateNonceError(
-                        f"nonce=0 is reserved for 'not set' (the registry "
-                        f"then assigns the next value itself) -- omit the "
-                        f"nonce on commit('{key}', ...) instead of passing 0. "
-                        f"Pinned nonces start at 1: use get_nonce() + 1.")
-                stored_nonce = self.get_nonce(key)
-                if final_nonce != stored_nonce + 1:
-                    raise StateNonceError(
-                        f"nonce {final_nonce} is out of sequence for state "
-                        f"key '{key}' (last accepted: {stored_nonce}, "
-                        f"expected: {stored_nonce + 1}); commit suppressed, "
-                        f"state unchanged")
-            else:
-                # No explicit nonce: the CONTRACT assigns the next value in
-                # sequence itself (wire nonce 0 = "omitted"); this predicted
-                # value feeds the blob's reporting copy and the task memo.
-                # The sequence advances on EVERY commit; only an EXPLICIT
-                # nonce carries the exactly-once guarantee (an omitted one is
-                # auto-assigned a fresh number, so it cannot deduplicate --
-                # by design).
-                final_nonce = self.get_nonce(key) + 1
-            new_acl, new_data = transform(acl, data, current_version)
-            # The blob carries a REPORTING COPY of the nonce the registry will
-            # store for this key after this commit. Chain stays primary;
-            # reads verify the two match.
-            # Bind the authoring caller into the blob (hence the CID/signature)
-            # for owned state.
-            stored = _wrap(new_acl, new_data,
-                           committed_by=_task_caller if new_acl else None,
-                           nonce=final_nonce)
-
-            blob = _encrypt(json.dumps(stored, separators=(",", ":")).encode("utf-8"))
-            # Compute the CID from OUR bytes -- never accept one from the node.
-            cid = unixfs_cid(blob)
-
-            # Hand the blob and the CID to the node for pinning. It verifies the
-            # CID matches; it does not get to choose it. Fire-and-forget: the
-            # commit below does not wait for pinning to finish.
-            self._publish(key, blob, cid)
-
+    def _commit_transform(self, key: str, transform, nonce=None):
+        """One save of transform(acl, data) -> (new_acl, new_data): the state
+        read and transform called on it at the call; then, in the save's
+        turn, the state read again, transform called again where it is
+        another (its version or its pointer), and the securelock's own
+        refusals, each before the save is signed, in the module's order. The
+        record is signed over the version and the pointer the save was made
+        on and leaves with the step in hand, or at once in a save envelope of
+        its own, the call returning once the store took it. A save asked
+        inside a mutate on the thread that runs it, and a save once the
+        registry is closed, are refused at the call; once the registry
+        closes, a save not signed yet is refused as soon as it waits for its
+        turn or its read, or once its transform returns."""
+        if getattr(_mutating, "active", False):
+            raise StateNestedError(NESTED_TEXT)
+        run = _current()
+        kh = _key_hash(key)
+        with _lock:
+            _refuse_closed(run)
+            ticket = run.tickets
+            run.tickets += 1
+        try:
             try:
-                owner_addr = _norm_addr(new_acl.get("owner")) if new_acl else None
-                # Wire value: the pinned nonce, or 0 = "omitted" -- the
-                # contract then assigns the next value atomically on-chain.
-                self._send_commit(_key_hash(key), cid, current_version,
-                                  owner_addr=owner_addr,
-                                  nonce=(int(nonce) if nonce is not None else 0))
-                # Record the POST-commit values: this is what the chain will
-                # show once the node's relay lands (version increments by one).
-                # The ledger records the DATA -- the ACL never leaves in results.
-                _ledger_record(key, current_version + 1, cid, new_data)
-                _task_nonces[key] = final_nonce
-                _task_writes[key] = (new_acl, new_data, current_version + 1, cid)
-                return new_acl, new_data
-            except Exception as e:
-                # A version race means someone else committed first: re-read and
-                # rebuild on top of their state rather than clobbering it.
-                if "VersionMismatch" in str(e) or "version" in str(e).lower():
-                    last_error = e
-                    continue
-                raise
-        raise RuntimeError(f"ESR commit failed after {attempts} attempts: {last_error}")
+                read = _until_closed(run, lambda: _state_of(run, kh))
+                early = (read, transform(read.acl, _copied(read.data)))
+            except StatePermissionError as refused:
+                if run.closed:
+                    raise
+                early = refused
+            except Exception as error:
+                early = error
+            with _lock:
+                while run.serving != ticket and not run.closed:
+                    _changed.wait()
+                _refuse_closed(run)
+            if isinstance(early, BaseException):
+                raise early
+            state = _until_closed(run, lambda: _state_of(run, kh))
+            read, made = early
+            if read.version != state.version or read.cid != state.cid:
+                made = transform(state.acl, _copied(state.data))
+            return self._sign_and_leave(run, key, kh, state, made, nonce)
+        finally:
+            with _lock:
+                run.pass_turn(ticket)
+                _changed.notify_all()
 
-    # -- plumbing -------------------------------------------------------
+    @staticmethod
+    def _sign_and_leave(run, key, kh, state, made, nonce):
+        """The refusals of the number, the 257th save, the declared counts
+        and the bound, then the record signed and placed in the step in hand
+        or sealed in a save envelope of its own, under the lock, after the
+        registry's closed state is read once more; then that envelope put
+        until the store takes it. From the last wait (the read, the
+        transform) to the record's place nothing waits."""
+        new_acl, new_data = made
+        blob = _encrypt(json.dumps(_wrap(new_acl, new_data, _task_caller if new_acl else None),
+                                   separators=(",", ":")).encode("utf-8"))
+        cid = unixfs_cid(blob)
+        b64 = base64.b64encode(blob).decode("ascii")
+        enclave = _wallet_address(run).lower()
+        put = None
+        with _lock:
+            _refuse_closed(run)
+            if nonce is not None and not (type(nonce) is int and nonce - 1 == state.version):
+                raise StateNonceError(IDEMPOTENCY_TEXT.format(n=nonce, next=state.version + 1))
+            if run.made >= MAX_COMMITS_PER_TASK:
+                raise StateLimitError(
+                    f"this task already made {run.made} state commits -- the per-run limit is "
+                    f"{MAX_COMMITS_PER_TASK}. Batch your writes (one commit can update a whole object) or split "
+                    f"the work across tasks.")
+            first = state.version == 0
+            commits, new_keys = run.declared
+            if run.made + 1 > commits or (first and run.new_keys + 1 > new_keys):
+                raise StateDeclaredError(DECLARED_TEXT.format(
+                    n=run.made + 1, m=run.new_keys + (1 if first else 0), c=commits, k=new_keys))
+            record = {
+                "enclave": enclave,
+                "keyHash": "0x" + kh.hex(),
+                "cid": cid,
+                "expectedVersion": state.version,
+                "previous": "" if first else state.cid,
+                "signature": SIGNATURE_PLACEHOLDER,
+                "callerUsed": _task_caller or "",
+                "owned": bool(new_acl),
+            }
+            step = run.step
+            records = (step.records if step else []) + [record]
+            objects = dict(step.objects) if step else {}
+            objects[cid] = b64
+            ack = step.ack if step else (SESSION_SAVE_ACK if run.session else PLAIN_SAVE_ACK)
+            if envelope_bytes(ack, 0, "", records, objects, run) > BACK_MAX_BYTES:
+                raise StateBoundError(TOO_LARGE_TEXT)
+            record["signature"] = _sign(run, commit_digest(
+                run.chain_id, run.address, run.order_id, enclave, kh, cid, state.version, record["previous"]))
+            version = state.version + 1
+            k = run.key(kh)
+            k.own = _State(version, cid, new_acl, new_data)
+            k.pointers[version] = cid
+            run.objects[cid] = (new_acl, new_data)
+            run.made += 1
+            if first:
+                run.new_keys += 1
+            _ledger_record(run, key, version, cid, new_data)
+            if step:
+                step.records.append(record)
+                step.objects[cid] = b64
+            else:
+                if _restamped(run, [record]):
+                    run.tampered = True
+                if run.seal_output is not None:
+                    put = run.seal_output(envelope_text(ack, 0, "", [record], {cid: b64}, run))
+                    run.leaving += 1
+        if put is not None:
+            try:
+                put()
+            finally:
+                with _lock:
+                    run.leaving -= 1
+                    _changed.notify_all()
+        return new_acl, new_data
 
-    def _contract(self):
-        if _web3 is None:
-            raise RuntimeError("StateRegistry has no web3 provider")
-        abi_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "esr.abi")
-        with open(abi_path) as f:
-            abi = f.read()
-        return _web3.eth.contract(
-            address=_web3.to_checksum_address(_contract_address), abi=abi)
 
-    def _publish(self, key: str, blob: bytes, cid: str):
-        """Drop the blob + our CID in the bucket for the node to pin.
+def begin_step(ack):
+    """The step in hand begins: the saves signed from this call to its
+    step_output are the step's and leave in its envelope. `ack` is the input
+    object's number."""
+    run = _run
+    if run is None:
+        return
+    with _lock:
+        run.step = _Step(ack, run.snapshot())
 
-        The node pins every state.<name>.enc whose state.<name>.cid names its
-        bytes' CID; a refused put raises.
-        """
-        _put(f"state.{key}.enc", blob)
-        _put(f"state.{key}.cid", cid.encode("utf-8"))
 
-    def _fetch(self, key: str, cid: str) -> bytes:
-        """Read a state object back, verifying it against the on-chain CID.
+def step_output(ack, code, data, seal):
+    """The output that acks `ack`, the step in hand ended with `code` and
+    `data`: its envelope, made and sealed by `seal(text)` under the lock, and
+    the function seal returns, which puts it. The step's records are
+    restamped with the attested caller; a record whose callerUsed was
+    another gives the step code 35 over FORGED_CALLER_TEXT. A step that ends
+    under 61, or whose envelope with its data would pass BACK_MAX_BYTES,
+    hands over the envelope of its ack, code 61 and TOO_LARGE_TEXT with no
+    record and no object, and none of its saves counts as made: the run's
+    counts, keys and ledger are those before the step. Without a step in
+    hand, the envelope of the answer with no record. While the registry is
+    open the saves waiting for their turn or in it end first; once it is
+    closed the step's records are those signed before it closed. After it
+    no step is in hand."""
+    run = _run
+    with _lock:
+        if run is None:
+            return seal(envelope_text(ack, int(code), data, [], {}, None))
+        while not run.closed and not run.idle():
+            _changed.wait()
+        step = run.step
+        run.step = None
+        records = step.records if step else []
+        objects = step.objects if step else {}
+        if _restamped(run, records):
+            code, data = SECURITY_VIOLATION, FORGED_CALLER_TEXT
+        if int(code) == CONTENT_TOO_LARGE or envelope_bytes(ack, int(code), data, records, objects, run) > BACK_MAX_BYTES:
+            if step:
+                run.restore(step.before)
+            code, data, records, objects = CONTENT_TOO_LARGE, TOO_LARGE_TEXT, [], {}
+        return seal(envelope_text(ack, int(code), data, records, objects, run))
 
-        The enclave cannot reach IPFS (the Kubo API binds loopback on the host),
-        so the node stages the object in the bucket. That makes the node the
-        delivery path -- but not a trusted one: the content is checked against
-        the CID the chain records, so a substituted or corrupted blob is
-        rejected rather than decrypted and returned as state.
 
-        The node stages it as state.<cid>.enc, within seconds of the order's
-        start when the object is pinned on it and as it arrives when it has
-        to fetch it from the network, so the object is looked for every
-        STATE_STAGE_POLL_SECONDS for up to STATE_STAGE_WAIT_SECONDS.
-        state.<key>.enc is the last blob a commit of this key published,
-        which matches only while no later commit was published; one that
-        does not match is passed over.
-        """
-        deadline = time.monotonic() + STATE_STAGE_WAIT_SECONDS
-        while True:
-            mismatched = []
-            for name in (f"state.{cid}.enc", f"state.{key}.enc"):
-                ok, data = _swift.get_file_content_bytes(_bucket, name)
-                if ok and data:
-                    if unixfs_cid(data) == cid:
-                        return data
-                    mismatched.append(name)
-            if time.monotonic() >= deadline:
-                break
-            time.sleep(STATE_STAGE_POLL_SECONDS)
-        if mismatched:
-            raise RuntimeError(
-                f"State object {' and '.join(mismatched)} does not match the "
-                f"committed CID {cid} -- refusing to use it")
-        raise RuntimeError(
-            f"Could not read state object for '{key}' ({cid}): not staged "
-            f"within {STATE_STAGE_WAIT_SECONDS} s")
+def discard_step():
+    """Drops the step in hand: its records leave with nothing, and the run's
+    counts, keys and ledger are those before it (a step the transfer control
+    cut)."""
+    run = _run
+    if run is None:
+        return
+    with _lock:
+        if run.step is not None:
+            run.restore(run.step.before)
+            run.step = None
 
-    def _send_commit(self, key_hash: bytes, cid: str, expected_version: int,
-                     owner_addr: str = None, nonce: int = 0):
-        """Authorize a commit for the NODE to relay and pay (commitFor).
 
-        The enclave never pays gas and does NO gas math: it just SIGNS the
-        commit (bound to enclave, key, cid, version, relay nonce, chain,
-        contract) and stages the signed authorization for the node. The NODE
-        prices the gas (it is paying, and knows live fees) and enforces the
-        per-order budget; the TRUSTEDZONE independently re-prices and adjudicates
-        as the attested check on the node. Cost is not the securelock's concern
-        and nothing it could write about cost would be trusted anyway.
+def close_commits():
+    """Closes the registry for the rest of the run: no save is signed after
+    it, and every save not signed yet is refused."""
+    run = _run
+    if run is None:
+        return
+    with _lock:
+        run.closed = True
+        _changed.notify_all()
 
-        Outside a session step two artifacts are staged at once, both carrying
-        only signature-bound fields:
-          - esr.commit.<key16>.<relayNonce>.json -- the single authorization
-            for the node to relay; per (enclave, key) the relay nonces are
-            strictly sequential, and different keys relay independently;
-          - esr.authorizations.json  -- the append-only ledger of EVERY commit
-            this order, which the trustedzone adjudicates over so no commit can
-            escape the cumulative gas accounting by never being seen.
-        Inside a step (begin_step) the authorization is held for the step's
-        output, which stages it as session.commit.<n>.<key16>.<relayNonce>.json.
-        """
-        # Relay nonce is PER (enclave, key): same-key commits are strictly
-        # serialized network-wide, different keys relay in parallel. Merge the
-        # chain value with this task's own staged commits so a second commit
-        # to the same key in ONE task signs the next number even before (or
-        # while) the node relays the first.
-        kh_hex = key_hash.hex()
-        chain_rn = int(self._contract().functions.relayNonce(
-            self._signer().address, key_hash).call())
-        relay_nonce = max(chain_rn, int(_task_relay_nonces.get(kh_hex, 0)))
-        auth = self._sign_commit(key_hash, cid, expected_version, relay_nonce,
-                                 int(nonce or 0), owner_addr)
-        if _held is not None:
-            _held.append(auth)
-        else:
-            _stage_commit(auth)
-        _task_relay_nonces[kh_hex] = relay_nonce + 1
-        return {"relayed": _held is None, "relayNonce": relay_nonce}
 
-    def _sign_commit(self, key_hash: bytes, cid: str, expected_version: int,
-                     relay_nonce: int, nonce: int, owner_addr: str = None):
-        """The signed authorization record of one commitFor: the nine fields
-        of session-commits.json, the addresses lower-case."""
-        contract = self._contract()
-        acct = self._signer()
-        enclave = acct.address
-        # The idempotency nonce is SIGNATURE-BOUND (part of the digest): the
-        # relaying node can only broadcast, or not, exactly what was signed --
-        # it cannot alter the nonce the registry will record. 0 = no guard,
-        # preserve the stored value. NOTE: the recorded nonce is PUBLIC on-chain.
-        # The CID enters the digest as its pointer (kind, digest), as the
-        # registry holds it (spec/session-commits.json record.digestRule).
-        kind, cid_digest = cid_pointer(cid)
-        digest = contract.functions.commitDigest(
-            enclave, key_hash, kind, cid_digest, expected_version, relay_nonce, int(nonce)).call()
+def finish():
+    """The end of a run's saves, before its result is sealed: on an open
+    registry the saves waiting for their turn or in it end first, then the
+    registry is closed; then every save envelope is taken by the store. On a
+    registry already closed it waits for those puts alone. Answers whether a
+    save envelope's record carried another caller than the attested one."""
+    run = _run
+    if run is None:
+        return False
+    with _lock:
+        while not run.closed and not run.idle():
+            _changed.wait()
+        run.closed = True
+        _changed.notify_all()
+        while run.leaving:
+            _changed.wait()
+        return run.tampered
 
-        from eth_account.messages import encode_defunct
-        signature = acct.sign_message(encode_defunct(digest)).signature
 
-        return {
-            "enclave": enclave.lower(),
-            "keyHash": "0x" + key_hash.hex(),
-            "cid": cid,
-            "expectedVersion": int(expected_version),
-            "relayNonce": int(relay_nonce),
-            "nonce": int(nonce),
-            "signature": "0x" + signature.hex(),
-            # IMPERSONATION GUARD (see the trustedzone's re-adjudication):
-            # `callerUsed` is the caller this commit ran under; `owned` marks a
-            # commit to an owned key. The trustedzone requires callerUsed to
-            # equal the DO owner it reads from the PoX contract, so a payload
-            # that forged the in-enclave caller to IMPERSONATE another user is
-            # rejected outside the payload's process. It does NOT (and cannot,
-            # without reading the encrypted ACL) verify that this caller was a
-            # permitted writer of the key -- that stays an in-enclave check on
-            # honest payload code. Unowned commits carry no constraint.
-            "callerUsed": _task_caller or "",
-            "owned": bool(owner_addr),
-        }
+def _owner_op(key, mutator):
+    """Owner-only ACL mutation. An unowned key is claimed first (owner =
+    caller), so management on fresh keys works without a prior data
+    commit."""
+    if _task_caller is None:
+        raise StatePermissionError(
+            "state management requires an authenticated caller "
+            "(the trustedzone supplied none)")
+    reg = StateRegistry()
 
+    def transform(acl, data):
+        if acl is None:
+            acl = _new_acl(_task_caller)
+        if _norm_addr(acl.get("owner")) != _task_caller:
+            raise StatePermissionError(
+                f"caller {_task_caller} is not the owner of state key '{key}' "
+                f"(owner: {acl.get('owner')})")
+        return mutator(dict(acl)), data
+
+    acl, _data = reg._commit_transform(key, transform)
+    return dict(acl)
+
+
+def esr_grant(key, address, level="read"):
+    """Owner-only: grant `address` read or write access to `key`."""
+    if level not in ("read", "write"):
+        raise ValueError("level must be 'read' or 'write'")
+    addr = _norm_addr(address)
+    if not addr:
+        raise ValueError("a grantee address is required")
+
+    def mut(acl):
+        members = {a for a in (_norm_addr(x) for x in (acl.get(level) or [])) if a}
+        members.add(addr)
+        acl[level] = sorted(members)
+        return acl
+    return _owner_op(key, mut)
+
+
+def esr_revoke(key, address, level="read"):
+    """Owner-only: revoke `address`'s read or write access to `key`."""
+    if level not in ("read", "write"):
+        raise ValueError("level must be 'read' or 'write'")
+    addr = _norm_addr(address)
+
+    def mut(acl):
+        acl[level] = sorted(
+            a for a in (_norm_addr(x) for x in (acl.get(level) or []))
+            if a and a != addr)
+        return acl
+    return _owner_op(key, mut)
+
+
+def esr_set_public_read(key, enabled=True):
+    """Owner-only: make `key` readable by any caller (or revert to private)."""
+    def mut(acl):
+        acl["public_read"] = bool(enabled)
+        return acl
+    return _owner_op(key, mut)
+
+
+def esr_transfer(key, new_owner):
+    """Owner-only: transfer ownership of `key`. The old owner keeps nothing
+    unless separately granted."""
+    addr = _norm_addr(new_owner)
+    if not addr:
+        raise ValueError("a new owner address is required")
+
+    def mut(acl):
+        acl["owner"] = addr
+        return acl
+    return _owner_op(key, mut)
+
+
+def esr_nonce(key):
+    """The version the run's next save of `key` is made on
+    (StateRegistry.get_nonce): the idempotency number of that save is this
+    and 1."""
+    return StateRegistry().get_nonce(key)
+
+
+def esr_owner(key):
+    """The owner address of `key`, or None while unowned. Does not expose the
+    state or the grant lists."""
+    acl = _state_of(_current(), _key_hash(key)).acl
+    return acl.get("owner") if acl else None
+
+
+def esr_acl(key):
+    """Owner-only: the full ACL of `key`."""
+    acl = _state_of(_current(), _key_hash(key)).acl
+    if acl is None:
+        return None
+    if _task_caller is None or _norm_addr(acl.get("owner")) != _task_caller:
+        raise StatePermissionError(
+            f"caller {_task_caller or '<anonymous>'} is not the owner of "
+            f"state key '{key}'")
+    return dict(acl)

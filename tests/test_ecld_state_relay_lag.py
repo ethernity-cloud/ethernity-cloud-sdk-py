@@ -1,115 +1,86 @@
-"""The securelock's state registry while the node has not yet relayed a commit
-to the chain: a read in the same task sees the commit, a second commit builds
-on it, and a later task reads the committed object even though the bucket's
-state.<key>.enc holds a newer blob. The chain and the bucket are esr_local's
-in-memory stand-ins; commits reach the registry only when relay() runs, as
-they reach the chain only when the node relays them."""
-import importlib
-import sys
+"""The securelock's state registry while the records of a run's saves have
+not landed yet: a read in the same run gets the run's own state, a second
+save is made on the first (its version and its pointer), a later run reads
+the registry's state once they landed and the state they landed before that,
+and a state object above one block saves under its UnixFS root and reads
+back. The chain and the store are esr_local's in-memory stand-ins; a record
+lands only when land_pending() runs, as the trustedzone puts its object and
+the PoX sends it (tests/f_session_support.py StateEnv)."""
+import base64
+import json
 
 import pytest
 
-from tests.f_session_support import LOCAL, SRC
-
-CALLER = "0x" + "11" * 20
+from tests.f_session_support import StateEnv
 
 
 @pytest.fixture
-def esr(monkeypatch):
-    monkeypatch.syspath_prepend(str(LOCAL))
-    monkeypatch.syspath_prepend(str(SRC))
-    for name in ("ecld_state", "esr_local"):
-        sys.modules.pop(name, None)
-    ecld_state = importlib.import_module("ecld_state")
-    esr_local = importlib.import_module("esr_local")
-    wired = esr_local.install(ecld_state, caller=CALLER, file_prefix=None)
-    pending = []
-    esr_local.apply_as_staged(
-        ecld_state, lambda enclave, key_hash, cid, expected_version, nonce=0:
-            pending.append((enclave, key_hash, cid, expected_version, nonce)))
-
-    def relay():
-        while pending:
-            wired["registry"].apply_commit(*pending.pop(0))
-
-    def new_task():
-        ecld_state.configure(
-            identity_priv=b"ecld-local-test-identity-key-0001",
-            swift_stream_service=wired["swift"], bucket="ecld-local",
-            contract_address="0xLOCAL", web3=wired["web3"], caller=CALLER)
-        return ecld_state.StateRegistry()
-
-    return ecld_state, wired, relay, new_task
+def env(monkeypatch):
+    return StateEnv(monkeypatch)
 
 
 def increment(state):
     return {**(state or {}), "n": (state or {}).get("n", 0) + 1}
 
 
-def test_a_read_after_a_commit_in_the_same_task_returns_the_commit(esr):
-    _, _, _, new_task = esr
-    registry = new_task()
+def test_a_read_after_a_save_in_the_same_run_gets_the_run_s_own_state(env):
+    registry = env.run(land=False)
     registry.commit("counter", increment)
+    assert len(env.unlanded) == 1
     assert registry.get("counter") == {"n": 1}
+    assert registry.get_nonce("counter") == 1
 
 
-def test_a_second_commit_in_the_same_task_builds_on_the_first(esr):
-    _, _, relay, new_task = esr
-    registry = new_task()
+def test_a_second_save_in_the_same_run_is_made_on_the_first_its_version_and_its_pointer(env):
+    registry = env.run(land=False)
     registry.commit("counter", increment)
     registry.commit("counter", increment)
-    relay()
-    assert new_task().get("counter") == {"n": 2}
+    first, second = env.records()
+    assert (first["expectedVersion"], first["previous"]) == (0, "")
+    assert (second["expectedVersion"], second["previous"]) == (1, first["cid"])
+    env.land_pending()
+    assert env.run(land=False).get("counter") == {"n": 2}
 
 
-def test_a_later_task_commits_and_reads_while_its_commit_is_unrelayed(esr):
-    """Bloxberg testnet orders 2006 and 2007: the commit overwrote
-    state.<key>.enc, and the read that followed checked it against the
-    chain's previous CID."""
-    _, _, relay, new_task = esr
-    new_task().commit("counter", increment)
-    relay()
-    registry = new_task()
+def test_a_later_run_reads_the_state_that_landed_before_the_run_s_saves_land_the_one_before_them(env):
+    env.run(land=False).commit("counter", increment)
+    env.land_pending()
+    env.run(land=False).commit("counter", increment)
+    assert env.run(land=False).get("counter") == {"n": 1}
+    env.land_pending()
+    assert env.run(land=False).get("counter") == {"n": 2}
+
+
+def test_a_run_whose_read_saw_its_own_save_landed_keeps_its_own_newest_state(env):
+    registry = env.run(land=False)
     registry.commit("counter", increment)
+    registry.commit("counter", increment)
+    env.land_pending()
     assert registry.get("counter") == {"n": 2}
-    relay()
-    assert new_task().get("counter") == {"n": 2}
+    registry.commit("counter", increment)
+    assert registry.get("counter") == {"n": 3}
 
 
-def test_the_object_named_by_the_committed_cid_is_read_before_the_key_slot(esr):
-    ecld_state, wired, relay, new_task = esr
-    new_task().commit("counter", increment)
-    relay()
-    cid, _, _ = wired["registry"].state(new_task().wallet_address, ecld_state._key_hash("counter"))
-    committed = wired["swift"].get_file_content_bytes("ecld-local", "state.counter.enc")[1]
-    # The node stages the committed object by its CID; the key slot then
-    # holds a blob of a commit that never reached the chain.
-    wired["swift"].put_file_content("ecld-local", f"state.{cid}.enc", "", __import__("io").BytesIO(committed))
-    wired["swift"].put_file_content("ecld-local", "state.counter.enc", "", __import__("io").BytesIO(b"unrelayed"))
-    assert new_task().get("counter") == {"n": 1}
-
-
-def test_a_state_object_above_one_block_commits_under_its_unixfs_root_and_reads_back(esr):
-    """A state object is stored as IPFS blocks of 256 KiB; above one block its
-    CID is the root of the UnixFS tree over them, computed in the enclave as
-    the node's Kubo computes it, so the node stores the object under the
-    committed CID."""
-    ecld_state, wired, relay, new_task = esr
+def test_a_state_object_above_one_block_saves_under_its_unixfs_root_and_reads_back(env):
     payload = {"payload": "x" * 300000}
-    new_task().commit("big", lambda state: payload)
-    relay()
-    cid, version, _ = wired["registry"].state(new_task().wallet_address, ecld_state._key_hash("big"))
-    assert version == 1 and cid.startswith("bafybei")
-    stored = wired["swift"].get_file_content_bytes("ecld-local", "state.big.enc")[1]
-    assert len(stored) > ecld_state.BLOCK_SIZE
-    assert ecld_state.unixfs_cid(stored) == cid
-    assert new_task().get("big") == payload
+    env.run(land=False).commit("big", lambda state: payload)
+    envelope = json.loads(env.unlanded[0])
+    record = envelope["esr"]["commits"][0]
+    blob = base64.b64decode(envelope["esr"]["objects"][record["cid"]])
+    assert len(blob) > env.ecld_state.BLOCK_SIZE
+    assert record["cid"].startswith("bafybei")
+    assert env.ecld_state.unixfs_cid(blob) == record["cid"]
+    env.land_pending()
+    assert f"state.{record['cid']}.enc" in env.names("state.")
+    assert env.run(land=False).get("big") == payload
 
 
-def test_a_blob_that_matches_no_committed_cid_is_refused(esr):
-    _, wired, relay, new_task = esr
-    new_task().commit("counter", increment)
-    relay()
-    wired["swift"].put_file_content("ecld-local", "state.counter.enc", "", __import__("io").BytesIO(b"tampered"))
-    with pytest.raises(RuntimeError, match="does not match the committed CID"):
-        new_task().get("counter")
+def test_a_read_neither_reads_nor_writes_state_key_enc_or_state_key_cid(env):
+    reads = []
+    get = env.swift.get_file_content_bytes
+    env.swift.get_file_content_bytes = lambda bucket, name: reads.append(name) or get(bucket, name)
+    env.run(land=False).commit("counter", increment)
+    env.land_pending()
+    env.run(land=False).get("counter")
+    assert [n for n in env.names("state.") if n.startswith("state.counter.")] == []
+    assert [n for n in reads if n.startswith("state.counter.")] == []

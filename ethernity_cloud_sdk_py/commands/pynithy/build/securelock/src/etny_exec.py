@@ -176,13 +176,15 @@ class TaskStatus:
     # securelock when it detects a forged commit caller, and independently by
     # the trustedzone re-adjudication.
     SECURITY_VIOLATION = 35
-    # A commit's idempotency nonce was already used -- duplicate suppressed,
-    # state unchanged (StateNonceError).
+    # A save under an idempotency number that is not the next one: state
+    # unchanged (StateNonceError, spec session-commits.json idempotency).
     ESR_NONCE_VIOLATION = 36
-    # More than MAX_COMMITS_PER_TASK (256, ecld_state.py) state commits in one
-    # run -- the per-run cap that bounds relayed transactions and the result
-    # size.
+    # The 257th save of a run (StateLimitError; MAX_COMMITS_PER_TASK of
+    # ecld_state.py).
     ESR_COMMIT_LIMIT_EXCEEDED = 38
+    # A save that would bring its envelope past the bound the trustedzone
+    # takes (StateBoundError, spec handover.json texts.tooLarge).
+    CONTENT_TOO_LARGE = 61
 
 
 def _empty_required_config():
@@ -412,21 +414,33 @@ def _own_text(error):
         return _described(error)
 
 
+# The refusals of a save that end a task or a step over their text whole,
+# by the name of their class, and their codes.
+_STATE_REFUSALS = {
+    "StateNonceError": TaskStatus.ESR_NONCE_VIOLATION,
+    "StateDeclaredError": TaskStatus.ESR_GAS_LIMIT_EXCEEDED,
+    "StateBoundError": TaskStatus.CONTENT_TOO_LARGE,
+}
+
+
 def _failure(error):
     """(code, text) of the program's failure `error`, an exit or an error
     that is no result, raised in the handler that calls this, under the
-    code of its class: StateNonceError ESR_NONCE_VIOLATION and
-    StateLimitError ESR_COMMIT_LIMIT_EXCEEDED, matched by name so that a
-    build without the state registry needs no import, over their messages;
-    SystemExit and SystemError SYSTEM_ERROR, KeyError KEY_ERROR over its
-    first argument, SyntaxWarning SYNTAX_WARNING over its first argument,
-    every other BASE_EXCEPTION, each of the first two and the last over its
-    repr and the traceback. The log names the error's class alone: its repr,
-    arguments and traceback can quote the payload, the input and what they
-    computed."""
+    code of its class, the state module's refusals matched by name so that a
+    build without the state registry needs no import: StateNonceError
+    ESR_NONCE_VIOLATION, StateDeclaredError ESR_GAS_LIMIT_EXCEEDED and
+    StateBoundError CONTENT_TOO_LARGE over their texts whole,
+    StateLimitError ESR_COMMIT_LIMIT_EXCEEDED over its text after
+    "ESR_COMMIT_LIMIT_EXCEEDED: "; SystemExit and SystemError SYSTEM_ERROR,
+    KeyError KEY_ERROR over its first argument, SyntaxWarning SYNTAX_WARNING
+    over its first argument, every other (StatePermissionError and
+    StateNestedError among them) BASE_EXCEPTION, each of the first two and
+    the last over its repr and the traceback. The log names the error's
+    class alone: its repr, arguments and traceback can quote the payload,
+    the input and what they computed."""
     name = error_class(error)
-    if name == "StateNonceError":
-        return TaskStatus.ESR_NONCE_VIOLATION, f"ESR_NONCE_VIOLATION: {_own_text(error)}"
+    if name in _STATE_REFUSALS:
+        return _STATE_REFUSALS[name], _own_text(error)
     if name == "StateLimitError":
         return TaskStatus.ESR_COMMIT_LIMIT_EXCEEDED, f"ESR_COMMIT_LIMIT_EXCEEDED: {_own_text(error)}"
     if isinstance(error, KeyError):

@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.f_session_support import BUCKET, CALLER, IDENTITY, FakeApp, load_modules, session_env
+from tests.f_session_support import CALLER, FakeApp, StateEnv, load_modules, session_env
 from tests.securelock_main import CHALLENGE, ORDER_ID, run_main
 
 
@@ -156,11 +156,20 @@ HANDLERS = {
     "a BaseException of its own": ("class Stop(BaseException):\n    pass\ndef h(data):\n    raise Stop(data)\n"
                                    "ecld.on_input = h\n", 4, "BASE_EXCEPTION: Stop('q')\nTraceback"),
     "a nonce refused": ("class StateNonceError(RuntimeError):\n    pass\ndef h(data):\n"
-                        "    raise StateNonceError('the next is 6')\necld.on_input = h\n", 36,
-                        "ESR_NONCE_VIOLATION: the next is 6"),
+                        "    raise StateNonceError('the next is 6')\necld.on_input = h\n", 36, "the next is 6"),
     "the commits' limit": ("class StateLimitError(RuntimeError):\n    pass\ndef h(data):\n"
                            "    raise StateLimitError('256')\necld.on_input = h\n", 38,
                            "ESR_COMMIT_LIMIT_EXCEEDED: 256"),
+    "the declared counts": ("class StateDeclaredError(RuntimeError):\n    pass\ndef h(data):\n"
+                            "    raise StateDeclaredError('declared')\necld.on_input = h\n", 34, "declared"),
+    "the envelope's bound": ("class StateBoundError(RuntimeError):\n    pass\ndef h(data):\n"
+                             "    raise StateBoundError('too large')\necld.on_input = h\n", 61, "too large"),
+    "a save refused once the registry closed": ("class StatePermissionError(RuntimeError):\n    pass\ndef h(data):\n"
+                                                "    raise StatePermissionError('closed')\necld.on_input = h\n", 4,
+                                                "BASE_EXCEPTION: StatePermissionError('closed')\nTraceback"),
+    "a nested save": ("class StateNestedError(RuntimeError):\n    pass\ndef h(data):\n"
+                      "    raise StateNestedError('nested')\necld.on_input = h\n", 4,
+                      "BASE_EXCEPTION: StateNestedError('nested')\nTraceback"),
 }
 
 
@@ -192,24 +201,19 @@ def test_a_session_s_first_run_ends_as_a_task_s(monkeypatch):
 # ------------------------------------------------------------------ esr_fetch
 
 def test_esr_fetch_raises_what_its_reads_raise_and_ecld_result_s_attachment_stays_best_effort(monkeypatch):
-    env = session_env(monkeypatch)
-    st, etny_exec = env.ecld_state, env.exec_mod.etny_exec
-    st.StateRegistry().commit("profile", lambda s: {"n": 1})
-
-    def configured(web3, caller):
-        st.configure(identity_priv=IDENTITY, swift_stream_service=env.swift, bucket=BUCKET,
-                     contract_address="0xLOCAL", web3=web3, caller=caller)
-
-    configured(env.web3, "0x" + "22" * 20)
+    env = StateEnv(monkeypatch)
+    etny_exec = env.etny_exec
+    env.run().commit("profile", lambda s: {"n": 1})
+    env.run(caller="0x" + "22" * 20)
     code, text = etny_exec.execute_task_v3("esr_fetch('profile')", "")
     assert code == 4 and text.startswith("BASE_EXCEPTION: StatePermissionError(")
     broken = SimpleNamespace(to_checksum_address=lambda address: address, eth=SimpleNamespace(
         contract=lambda **kwargs: _raise(ConnectionError("the RPC did not answer"))))
-    configured(broken, CALLER)
+    env.run(web3=broken)
     code, text = etny_exec.execute_task_v3("esr_fetch('profile')", "")
     assert code == 4 and text.startswith("BASE_EXCEPTION: ConnectionError('the RPC did not answer')")
     code, text = etny_exec.execute_task_v3("ecld.result('done', keys=['profile'])", "")
     assert code == 0 and _strict(text)["esr"] is None
-    configured(env.web3, CALLER)
+    env.run()
     code, text = etny_exec.execute_task_v3("esr_fetch('profile')", "")
     assert code == 0 and [entry["state"] for entry in _strict(text)["esr"]["entries"]] == [{"n": 1}]
