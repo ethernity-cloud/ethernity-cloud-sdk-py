@@ -390,9 +390,12 @@ release's.
   which fetches the image from your node or the bootnode and reports its
   progress) and writes it from the same wallet
   (`setImageCert`). Keep the publish running until it prints the registration:
-  your node is the image's first source, named on chain by its peer id. A
-  publish that ends in between (an extraction that failed, an interrupt)
-  leaves its node running, the docker container `ecld-kubo-<project>`, so
+  your node is the image's first source, named on chain by its peer id. An
+  interrupt, end or hang-up signal ends the publish as Ctrl+C does, a
+  publish started in the background with the interrupt ignored included: the
+  build's registry and the harvest's container are removed and the node is
+  released. A publish that ends in between (an extraction that failed, an
+  interrupt) leaves its node running, the docker container `ecld-kubo-<project>`, so
   the registered image stays fetchable from the peer id on chain; the next
   publish of the project takes that node over ("IPFS node of the previous
   publish kept", starting it again when a restart of docker stopped it),
@@ -489,9 +492,13 @@ release's.
   ecld-run --ipfs http://127.0.0.1:5001 'hello("World")'
   ecld-run --ipfs http://127.0.0.1:5001 --file payload.py
   ecld-run --ipfs http://127.0.0.1:5001 --input data.json 'process(___etny_data_set___)'
-  ecld-run --ipfs http://127.0.0.1:5001 --bid-wei 5000000000000000000 --max-gflops 100 'hello("World")'
+  ecld-run --ipfs http://127.0.0.1:5001 --bid-wei 5000000000000000000 'hello("World")'
   ecld-run --ipfs http://127.0.0.1:5001 --json 'hello("World")'
   ```
+  A node whose offer is above a request's ceiling (`--max-gflops`) does not
+  take the request, and with no ceiling the escrow is counted for the
+  pricing's default; the part of it the order does not use comes back at the
+  settlement.
   This is the network-side sibling of `ecld-test`: instead of executing locally
   it drives the runner (ethernity-cloud-runner-py) end to end — encrypt →
   add the request on chain → wait for a node → download and decrypt the
@@ -526,12 +533,20 @@ release's.
   GFLOPS x hours / 100 with GFLOPS the `--max-gflops` ceiling or, where it is
   0, the network's `gflopsMaxDefault`, then the network's, the validators'
   and the two images' fees of it and the chain fee of the request's rows,
-  commits and new keys. Every request is sent through the runner's `run()`,
-  whatever the execution's mode. The run ends itself (the runner waits for a
+  commits and new keys. A request of mode `task` is sent through the runner's
+  `run()`. A session through `ecld-run` (`--mode session`, or a mode
+  `session` of the execution object) comes with a later version of this SDK:
+  `ecld-run` ends with status 2 before anything is read from the chain or
+  sent, and names the runner's own session calls,
+  `EthernityCloudRunner.run_session()` and the session's `send_input()`,
+  `poll_outputs()` and `close()`. The run ends itself (the runner waits for a
   node's order and then for the result, each to its own bound); `--timeout
   <seconds>` ends `ecld-run`'s own wait sooner. With `--json` the standard
   output holds the result's JSON alone, as the runner gives it, and every
-  other line goes to the error output.
+  other line goes to the error output. Each line is written as it is
+  printed, so a run whose output is a pipe or a file keeps the lines printed
+  before it ends; an interrupt, end or hang-up signal ends it as Ctrl+C does,
+  with status 130.
   `--input <file>` / `--input-text <string>` send the task's input dataset, read
   as `___etny_data_set___` (`ecld.input`); it travels encrypted, and the
   trustedzone checks it against the sha256 the request carries.
@@ -661,10 +676,23 @@ release's.
   ecld-info esr state --enclave <ESR wallet> --key <key>
   ecld-info esr list --enclave <ESR wallet>
   ```
+  Each image's lines are `published: yes|no   certified: yes|no   key set:
+  yes|no` and `session: <name or none>` (`--json`: `published`,
+  `certified`, `key_set`, `session`): an image is published where it is
+  certified with its suite-2 key set and, on a network that is not unsafe,
+  its session. The securelock is the image `--ipfs`, else the newest
+  certified image of `--name`, else `.config.json`'s `IPFS_HASH`, else the
+  newest certified image of the name the publish registers it by
+  (`<project>-unsafe` on an unsafe network); the trustedzone is the newest
+  certified image of `TRUSTED_ZONE_IMAGE`; a name with none is answered `no
+  certified image of '<name>' on this network`.
 
 ## Usage
 
 To use the SDK:
+- `ecld-init`, `ecld-build` and `ecld-publish` print their use for `--help`
+  or `-h` and end with status 0 before anything is read from a chain or
+  `.config.json` is loaded or written
 - after installation, run `ecld-init` to initialize the project
 - in you workspace, you will find the `scr/serverless` directory, this contains a `backend.py` file. This file will be imported in the dApp images to provide the backend functions for calling from the frontend of your application, eg.:
 ```py

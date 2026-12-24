@@ -57,6 +57,9 @@ def ecld_run(monkeypatch, tmp_path):
     monkeypatch.setenv("ECLD_PRIVATE_KEY", KEY)
     monkeypatch.delenv("ECLD_IPFS_TOKEN", raising=False)
     monkeypatch.setattr("ethernity_cloud_runner_py.runner.EthernityCloudRunner", _Runner)
+    # The signal handlers are the process's; test_run_task.py checks that
+    # main installs them.
+    monkeypatch.setattr(run, "exit_on_interrupt", lambda: None)
     _Runner.calls = []
     return lambda *argv: run.main(["--network", "BLOXBERG_TESTNET", "--securelock", "demo", *argv, "hello()"])
 

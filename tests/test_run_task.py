@@ -92,6 +92,10 @@ def ecld_run(monkeypatch, tmp_path):
     monkeypatch.delenv("ECLD_IPFS_TOKEN", raising=False)
     monkeypatch.setattr("ethernity_cloud_runner_py.runner.EthernityCloudRunner", _Runner)
     monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
+    # The signal handlers are the process's: main's installing them is
+    # recorded, not made.
+    installed = []
+    monkeypatch.setattr(run, "exit_on_interrupt", lambda: installed.append(True))
 
     def ecld_run(*argv, outcome=SUCCESS, ipfs=IPFS):
         _Runner.state, _Runner.result = outcome
@@ -100,6 +104,7 @@ def ecld_run(monkeypatch, tmp_path):
         _Runner.quote = QUOTE
         storage = ["--ipfs", ipfs] if ipfs is not None else []
         return run.main(["--network", "BLOXBERG_TESTNET", "--securelock", "demo", *storage, *argv, "f()"])
+    ecld_run.installed = installed
     return ecld_run
 
 
@@ -330,9 +335,9 @@ def test_duration_sets_execution_duration_hours(ecld_run):
 
 def test_the_config_block_is_read_and_the_flags_override_it(ecld_run, tmp_path):
     (tmp_path / ".config.json").write_text(json.dumps({
-        "EXECUTION": {"mode": "session", "durationHours": 3, "session": {"expectedInputs": 4}}}), encoding="utf-8")
+        "EXECUTION": {"mode": "task", "durationHours": 3, "session": {"expectedInputs": 4}}}), encoding="utf-8")
     assert ecld_run() == 0
-    assert _resources()["execution"]["mode"] == "session"
+    assert _resources()["execution"]["mode"] == "task"
     assert _resources()["execution"]["session"]["expectedInputs"] == 4
     assert ecld_run("--expected-inputs", "9", "--duration-hours", "2") == 0
     assert _resources()["execution"]["session"]["expectedInputs"] == 9
@@ -381,13 +386,37 @@ def test_a_stored_block_that_is_not_an_object_is_named_and_not_replaced(ecld_run
 
 
 def test_every_execution_flag_is_parsed_and_the_boolean_flags_stand_alone(ecld_run):
-    assert ecld_run("--mode", "session", "--parallelism", "2", "--max-gflops", "150", "--headroom", "10",
+    assert ecld_run("--mode", "task", "--parallelism", "2", "--max-gflops", "150", "--headroom", "10",
                     "--expected-inputs", "5", "--keep-open", "--renew", "--max-renewals", "2",
                     "--expected-commits", "4", "--expected-new-keys", "3") == 0
     assert _resources()["execution"] == {
-        "mode": "session", "durationHours": 1, "parallelism": 2, "maxGflops": 150, "headroomPercent": 10,
+        "mode": "task", "durationHours": 1, "parallelism": 2, "maxGflops": 150, "headroomPercent": 10,
         "session": {"expectedInputs": 5, "keepOpen": True, "renew": True, "maxRenewals": 2},
         "esr": {"expectedCommits": 4, "expectedNewKeys": 3}}
+
+
+@pytest.mark.parametrize("config", [None, {"EXECUTION": {"mode": "session"}}], ids=["--mode session",
+                                                                                   "a session block"])
+def test_a_session_ends_ecld_run_with_status_2_before_anything_is_read_or_sent(ecld_run, tmp_path, capsys, config,
+                                                                               monkeypatch):
+    if config is not None:
+        (tmp_path / ".config.json").write_text(json.dumps(config), encoding="utf-8")
+    keys = []
+    monkeypatch.setattr(run, "_resolve_private_key", lambda cfg: keys.append(cfg) or KEY)
+    argv = ("--mode", "session") if config is None else ()
+    assert ecld_run(*argv) == 2
+    out, err = capsys.readouterr()
+    assert _Runner.calls == [] and keys == [] and out == ""
+    assert err == f"ecld-run: {run.SESSION_LATER}\n"
+    assert ("a session through ecld-run comes with a later version of this SDK: open one with the runner's own "
+            "session calls, EthernityCloudRunner.run_session() and the session's send_input(), poll_outputs() "
+            "and close(). Nothing was read from the chain or sent.") == run.SESSION_LATER
+
+
+def test_ecld_run_takes_the_interrupt_signal_as_the_publish_does(ecld_run):
+    import inspect
+    assert ecld_run() == 0 and ecld_run.installed == [True]
+    assert "from ethernity_cloud_sdk_py.commands.pynithy.local_kubo import exit_on_interrupt" in inspect.getsource(run)
 
 
 def test_new_keys_above_the_commits_are_a_usage_error_with_the_schemas_message(ecld_run, capsys):
@@ -447,8 +476,8 @@ def test_relays_per_hour_is_printed_by_the_file_s_rule_and_a_given_value_wins(ec
     assert "relays/h  : 0" in capsys.readouterr().out
     assert ecld_run("--expected-commits", "3", "--duration-hours", "2") == 0
     assert "relays/h  : 2" in capsys.readouterr().out
-    assert ecld_run("--mode", "session", "--expected-inputs", "5", "--duration-hours", "3") == 0
-    assert "relays/h  : 2" in capsys.readouterr().out
+    assert ecld_run("--mode", "session", "--expected-inputs", "5", "--duration-hours", "3") == 2
+    assert "relays/h" not in capsys.readouterr().out, "a session ends before its figure is printed"
     assert ecld_run("--relays-per-hour", "20") == 0
     assert "relays/h  : 20" in capsys.readouterr().out
     assert _resources()["relays_per_hour"] == 20

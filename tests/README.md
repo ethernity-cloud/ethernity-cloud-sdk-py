@@ -54,7 +54,8 @@ emulated registry's `commitFor`, `commitDigest`, views and logs against
 `session-commits.json`, `refused.sequence` among them, and
 `test_info_recent_commits.py` `ecld-info`'s reads of it.
 `test_local_api_origins.py` serves the local API on a port the system gives
-and holds its rule of `Host` and `Origin`; `test_publish_key_export.py` what
+and holds its rule of `Host` and `Origin`, a refused request's body sent only
+once its answer has come; `test_publish_key_export.py` what
 `ecld-publish` writes of the key to `src/.env`.
 
 ## `unattended_acceptance.sh` — release gate
@@ -495,9 +496,22 @@ an unknown stored key or an unknown `ECLD_EXEC_*` variable;
 held to `EthernityState20.sol` and `runner-terms.json`, the bid of the
 runner's `quote_task` without `--bid-wei`, `--json` and `--timeout`, the
 execution flags over the `EXEC_*` variables over the `.config.json` block,
-and the usage error of an unknown option or `EXEC_*` variable;
+the usage error of an unknown option or `EXEC_*` variable, a session (the
+flag or the block's mode) ending with status 2 before a key is read or the
+runner made, and the signal handlers installed;
 `test_run_ipfs.py` the IPFS API a request needs; `test_template_task.py` the
 template's task, which sends the same way.
+`test_command_help_and_signals.py` holds `--help` and `-h` of `ecld-init`,
+`ecld-build` and `ecld-publish` (the use printed, status 0, the command's
+module not imported, no file written, `VERSION` as it stood), `ecld-run` on a
+pipe ended by a signal after its first lines (the pipe holds them), and, on a
+platform that sends SIGINT to one process, a publish started with SIGINT
+ignored ending on it through its `finally`. `test_info_registration_v4.py`
+holds `ecld-info`'s registrations on ECImageRegistryV4 over a stand-in
+registry: the lookups by name, `--name` before the configured hash, the
+published, certified and key set lines and the session's, a twin's
+`<project>-unsafe`, the trustedzone under `TRUSTED_ZONE_IMAGE`, a name with
+no certified image, and the JSON's members.
 `test_publish_execution.py` covers the publish's gate on the stored block
 and `write_env` leaving exactly the `ENV_KEYS` variables in `src/.env`;
 `test_publish_saved_state.py` the publish's notice, with saved state on, that

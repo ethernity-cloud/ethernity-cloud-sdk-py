@@ -3,7 +3,9 @@ port: an Origin whose host is localhost, 127.0.0.1 or [::1], at any port,
 http or https, passes and is echoed; every other Origin, `null` among them,
 is answered 403 before the body is read, and so is a Host that is not
 loopback; a request without an Origin, a program's, passes with a loopback
-Host. The payload of a refused request writes nothing. No chain."""
+Host. The payload of a refused request writes nothing. A refused request's
+body is sent only once its answer has come (_answered_before_its_body): the
+answer comes before the body is read, or not at all. No chain."""
 import http.client
 import json
 import threading
@@ -47,6 +49,34 @@ def _ask(port, method, path, host=None, origin=None, body=None, content_type="ap
     return status, headers, text
 
 
+def _answered_before_its_body(port, method, path, host=None, origin=None, body="", content_type="application/json"):
+    """A request whose headers announce `body` (Content-Length) and which
+    sends it only once the answer has come: a server that reads a body
+    before it answers waits for it until the client's timeout, and a server
+    that answers first closes a connection that holds no unread byte, which
+    the client then reads whole on every platform. Answers (status,
+    headers)."""
+    data = body.encode("utf-8")
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+    if host is not None:
+        conn.putheader("Host", host)
+    if origin is not None:
+        conn.putheader("Origin", origin)
+    conn.putheader("Content-Type", content_type)
+    conn.putheader("Content-Length", str(len(data)))
+    conn.endheaders()
+    answer = conn.getresponse()
+    status, headers = answer.status, dict(answer.getheaders())
+    answer.read()
+    try:
+        conn.sock.sendall(data)
+    except (OSError, AttributeError):
+        pass
+    conn.close()
+    return status, headers
+
+
 def _writing_payload(path):
     return json.dumps({"payload": f"open({str(path)!r}, 'w').write('x')"})
 
@@ -68,8 +98,8 @@ def test_a_loopback_origin_passes_and_is_echoed(served, origin):
 def test_another_origin_is_refused_before_its_body_is_read_and_its_payload_writes_nothing(served, origin):
     port, written = served
     # A form a page posts as text/plain, which a browser sends without a preflight.
-    status, headers, _ = _ask(port, "POST", "/v1/task", f"127.0.0.1:{port}", origin, _writing_payload(written),
-                              content_type="text/plain")
+    status, headers = _answered_before_its_body(port, "POST", "/v1/task", f"127.0.0.1:{port}", origin,
+                                                _writing_payload(written), content_type="text/plain")
     assert status == 403 and not written.exists()
     assert "Access-Control-Allow-Origin" not in headers
     for method in ("GET", "OPTIONS"):
@@ -80,7 +110,7 @@ def test_another_origin_is_refused_before_its_body_is_read_and_its_payload_write
                                   "evil.example@127.0.0.1", "127.0.0.1:port", None])
 def test_a_host_that_is_not_loopback_is_refused(served, host):
     port, written = served
-    status, _, _ = _ask(port, "POST", "/v1/task", host, None, _writing_payload(written))
+    status, _ = _answered_before_its_body(port, "POST", "/v1/task", host, None, _writing_payload(written))
     assert status == 403 and not written.exists()
     assert _ask(port, "GET", "/v1/health", host)[0] == 403
 

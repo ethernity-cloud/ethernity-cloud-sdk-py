@@ -1,5 +1,7 @@
 import sys
 
+from ethernity_cloud_sdk_py.command_help import exit_on_help
+
 
 def _utf8_stdio():
     """Piped/redirected stdio on Windows defaults to cp1252, which cannot
@@ -15,6 +17,7 @@ def _utf8_stdio():
 
 def main_init():
     _utf8_stdio()
+    exit_on_help("ecld-init", sys.argv[1:])
     from ethernity_cloud_sdk_py.commands.init import main
 
     main()
@@ -22,6 +25,7 @@ def main_init():
 
 def main_build():
     _utf8_stdio()
+    exit_on_help("ecld-build", sys.argv[1:])
     from ethernity_cloud_sdk_py.commands.build import main
 
     main()
@@ -29,6 +33,7 @@ def main_build():
 
 def main_publish():
     _utf8_stdio()
+    exit_on_help("ecld-publish", sys.argv[1:])
     from ethernity_cloud_sdk_py.commands.publish import main
 
     main()

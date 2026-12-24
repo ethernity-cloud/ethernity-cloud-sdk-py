@@ -315,10 +315,11 @@ def test_a_kubo_serving_a_registered_image_is_kept_on_release(monkeypatch, capsy
     assert f"\t   Publish again to retry; `docker rm -f -v {kubo.container}` stops it.\n" in out
 
 
-def test_a_sigterm_or_sighup_ends_the_publish_as_ctrl_c_does():
-    signals = [s for s in (signal.SIGTERM, getattr(signal, "SIGHUP", None)) if s is not None]
+def test_a_sigint_sigterm_or_sighup_ends_the_publish_as_ctrl_c_does_sigint_ignored_at_the_start_included():
+    signals = [s for s in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", None)) if s is not None]
     previous = {s: signal.getsignal(s) for s in signals}
     try:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         local_kubo.exit_on_interrupt()
         for s in signals:
             handler = signal.getsignal(s)

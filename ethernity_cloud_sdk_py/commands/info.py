@@ -5,7 +5,7 @@ Reads your project's identity from .config.json (or --name / --ipfs) and reports
 
   NETWORK       name, type, chain id, RPC, contract addresses, live block/health
   TRUSTEDZONE   the gatekeeper enclave's Image Registry record (published,
-                validated, image hash, MRENCLAVE session, reward address)
+                certified, key set, image hash, reward address, session)
   SECURELOCK    the executor enclave's Image Registry record
   ESR           registry address, its number of commits, and -- with
                 --enclave <wallet> -- this enclave's number of keys and its
@@ -35,10 +35,18 @@ the securelock's copy of its ABI (esr.abi); a key's CID is held as its
 pointer (kind, digest), turned back into the CID's text by the securelock's
 ecld_state.pointer_cid.
 
-Registration lookup: the Image Registry is keyed by the image's IPFS hash.
-Pass --ipfs <hash> for an exact record, or --name <n> to resolve the latest
-registered version of that image name. With neither, .config.json's IPFS_HASH /
-PROJECT_NAME are used.
+Registration lookup (ECImageRegistryV4, read with the publish's copy of its
+ABI): the record of an image hash, its details, the session the registry
+binds it to (getImageSession, getTrustedZoneImageSession) and its suite-2 key
+set (imageKeySet, trustedZoneImageKeySet). The hash is --ipfs <hash>, else
+that of the newest certified image of --name <n> (getLatestImageVersionPublicKey,
+getLatestTrustedZoneImageCertPublicKey), else, for the securelock,
+.config.json's IPFS_HASH, else the newest certified image of the name the
+publish registers it by (PROJECT_NAME, <PROJECT_NAME>-unsafe on an -unsafe
+network); the trustedzone is looked up as the publish admits it, under
+.config.json's TRUSTED_ZONE_IMAGE. An image is published where it is
+certified with its key set and, on a network that is not -unsafe, its
+session.
 
 Network: --network NAME, else ESR_NETWORK env, else .config.json
 BLOCKCHAIN_NETWORK, else BLOXBERG_TESTNET.
@@ -52,6 +60,7 @@ import sys
 from pathlib import Path
 
 from ethernity_cloud_sdk_py.commands import execution
+from ethernity_cloud_sdk_py.commands.enums import dAppTypes
 
 SECURELOCK_SRC = Path(__file__).resolve().parent / "pynithy" / "build" / "securelock" / "src"
 
@@ -63,28 +72,11 @@ SECURELOCK_SRC = Path(__file__).resolve().parent / "pynithy" / "build" / "secure
 LOG_RANGE_BLOCKS = 3000
 COMMITS_LOOKBACK_BLOCKS = 500_000
 
-IMAGE_REGISTRY_ABI = [
-    {"name": "imageDetails", "stateMutability": "view", "type": "function",
-     "inputs": [{"type": "string"}], "outputs": [
-        {"name": "owner", "type": "address"}, {"name": "ipfsHash", "type": "string"},
-        {"name": "version", "type": "string"}, {"name": "session", "type": "string"},
-        {"name": "fee", "type": "uint256"}, {"name": "rewardAddress", "type": "address"},
-        {"name": "validated", "type": "bool"}, {"name": "published", "type": "bool"},
-        {"name": "certPublicKey", "type": "string"}, {"name": "dockerComposeHash", "type": "string"},
-        {"name": "name", "type": "string"}]},
-    {"name": "trustedZoneImageDetails", "stateMutability": "view", "type": "function",
-     "inputs": [{"type": "string"}], "outputs": [
-        {"name": "owner", "type": "address"}, {"name": "ipfsHash", "type": "string"},
-        {"name": "version", "type": "string"}, {"name": "session", "type": "string"},
-        {"name": "fee", "type": "uint256"}, {"name": "rewardAddress", "type": "address"},
-        {"name": "validated", "type": "bool"}, {"name": "published", "type": "bool"},
-        {"name": "certPublicKey", "type": "string"}, {"name": "dockerComposeHash", "type": "string"},
-        {"name": "name", "type": "string"}]},
-    {"name": "imageVersions", "stateMutability": "view", "type": "function",
-     "inputs": [{"type": "string"}, {"type": "uint256"}], "outputs": [{"type": "string"}]},
-    {"name": "trustedZoneImageVersions", "stateMutability": "view", "type": "function",
-     "inputs": [{"type": "string"}, {"type": "uint256"}], "outputs": [{"type": "string"}]},
-]
+# ECImageRegistryV4's ABI, the publish's copy.
+IMAGE_REGISTRY_ABI = json.loads((Path(__file__).resolve().parent / "pynithy" / "run" / "image_registry.abi")
+                                .read_text(encoding="utf-8"))
+# The suite of the key sets ecld-info reads.
+KEY_SET_SUITE = 2
 
 def _securelock_state():
     """The securelock's ecld_state, loaded by its file path; its module scope
@@ -147,57 +139,51 @@ def _reg_contract(w3, details):
         abi=IMAGE_REGISTRY_ABI)
 
 
-def _decode_details(d, fallback_name):
-    (owner, ipfs, version, session, fee, reward, validated, published,
-     cert, compose, name) = d
+def _decode_details(d, fallback_name, session, key_set, twin):
+    """The record of an image as V4 holds it: `d` its details, `session` the
+    session the registry binds it to, `key_set` whether it holds a suite-2
+    key set; published where it is certified with its key set and, on a
+    network that is not -unsafe (`twin` false), its session."""
+    (owner, ipfs, version, _session, _fee, reward, _validated, _published, cert, compose, name) = d
+    certified = bool(cert)
     return {
         "name": name or fallback_name,
-        "published": bool(published),
-        "validated": bool(validated),
+        "published": certified and key_set and (twin or bool(session)),
+        "certified": certified,
+        "key_set": key_set,
+        "session": session or None,
         "image_ipfs_hash": ipfs or None,
         "image_version": version or None,
         "reward_address": reward,
         "owner": owner,
         "docker_compose_hash": compose or None,
-        "attestation_session": bool(session),
-        "cert_present": bool(cert),
     }
 
 
-def _lookup_registration(reg, kind, ipfs, name):
-    """kind: 'trustedzone' | 'securelock'. Prefer an explicit IPFS hash; else
-    resolve the latest registered version of `name`."""
-    details_fn = (reg.functions.trustedZoneImageDetails if kind == "trustedzone"
-                  else reg.functions.imageDetails)
-    versions_fn = (reg.functions.trustedZoneImageVersions if kind == "trustedzone"
-                   else reg.functions.imageVersions)
-    # 1) exact IPFS hash
-    if ipfs:
-        try:
-            return _decode_details(details_fn(ipfs).call(), ipfs)
-        except Exception as e:
-            return {"found": False, "error": str(e)}
-    # 2) name -> its most recent registered version hash -> details
-    if name:
-        latest = None
-        for i in range(0, 64):
+def _lookup_registration(reg, kind, ipfs, name, twin):
+    """The record of `kind` ('trustedzone' | 'securelock'): of the image
+    `ipfs`, else of the newest certified image of `name`; then its session
+    and its suite-2 key set (_decode_details)."""
+    trustedzone = kind == "trustedzone"
+    functions = reg.functions
+    try:
+        image = ipfs
+        if not image and name:
+            latest = (functions.getLatestTrustedZoneImageCertPublicKey if trustedzone
+                      else functions.getLatestImageVersionPublicKey)
             try:
-                v = versions_fn(name, i).call()
+                image = latest(name, "v3").call()[0]
             except Exception:
-                break
-            if not v:
-                break
-            latest = v
-        if latest:
-            try:
-                return _decode_details(details_fn(latest).call(), name)
-            except Exception as e:
-                return {"found": False, "error": str(e)}
-        return {"found": False,
-                "note": "no registered version found for name '%s' -- the "
-                        "Image Registry is keyed by the image IPFS hash; pass "
-                        "--ipfs <hash> for an exact lookup" % name}
-    return {"found": False, "note": "no --ipfs or --name to look up"}
+                return {"found": False, "note": "no certified image of '%s' on this network" % name}
+        if not image:
+            return {"found": False, "note": "no --ipfs or --name to look up"}
+        details = (functions.trustedZoneImageDetails if trustedzone else functions.imageDetails)(image).call()
+        session = (functions.getTrustedZoneImageSession if trustedzone else functions.getImageSession)(image).call()
+        key_set = (functions.trustedZoneImageKeySet if trustedzone else functions.imageKeySet)(
+            image, KEY_SET_SUITE).call()
+        return _decode_details(details, name or image, session, len(bytes(key_set)) > 0, twin)
+    except Exception as e:
+        return {"found": False, "error": str(e)}
 
 
 # ---- sections ---------------------------------------------------------------
@@ -224,7 +210,7 @@ def section_network(w3, net_name, details, esr_addr):
 
 def section_registration(w3, details, kind, ipfs, name):
     reg = _reg_contract(w3, details)
-    return _lookup_registration(reg, kind, ipfs, name)
+    return _lookup_registration(reg, kind, ipfs, name, details.is_unsafe)
 
 
 def section_esr(w3, esr_addr, enclave_wallet, events_n):
@@ -389,15 +375,13 @@ def _print_full(info):
     for label, key in (("TRUSTEDZONE", "trustedzone"), ("SECURELOCK", "securelock")):
         r = info.get(key, {})
         print(label)
-        if r.get("published") or r.get("validated") or r.get("image_ipfs_hash"):
-            print("  published:    %s   validated: %s"
-                  % ("yes" if r.get("published") else "no",
-                     "yes" if r.get("validated") else "no"))
+        if r.get("image_ipfs_hash"):
+            print("  published:    %s   certified: %s   key set: %s"
+                  % tuple("yes" if r.get(flag) else "no" for flag in ("published", "certified", "key_set")))
             print("  image hash:   %s" % r.get("image_ipfs_hash"))
             print("  version:      %s" % r.get("image_version"))
             print("  reward addr:  %s" % r.get("reward_address"))
-            print("  attestation:  %s" % ("MRENCLAVE session present"
-                                          if r.get("attestation_session") else "none"))
+            print("  session:      %s" % (r.get("session") or "none"))
         else:
             print("  not found     (%s)" % (r.get("error") or r.get("note") or "not registered"))
 
@@ -519,24 +503,34 @@ def _run(args):
 
     net_name, details, esr_addr = _resolve_network(args.network, cfg)
     w3 = _w3(details.rpc_url)
-    ipfs = getattr(args, "ipfs", None) or cfg.get("IPFS_HASH")
-    name = getattr(args, "name", None) or cfg.get("PROJECT_NAME")
+    ipfs_given = getattr(args, "ipfs", None)
+    name_given = getattr(args, "name", None)
+    name = name_given or cfg.get("PROJECT_NAME")
+    # The securelock: --ipfs, else --name, else the configuration's hash,
+    # else the name the publish registers it by.
+    securelock = (ipfs_given or (None if name_given else cfg.get("IPFS_HASH")),
+                  name_given or (details.securelock_name(name) if name else None))
+    # The trustedzone as the publish admits it: under TRUSTED_ZONE_IMAGE, the
+    # network's trustedzone of the Pynithy template where none is configured.
+    trustedzone_name = (cfg.get("TRUSTED_ZONE_IMAGE")
+                        or details.template_image[dAppTypes.PYNITHY.value].trusted_zone_image)
 
     section = getattr(args, "section", None)
     if section == "network":
         _emit(section_network(w3, net_name, details, esr_addr), args.json); return 0
     if section == "trustedzone":
-        _emit(section_registration(w3, details, "trustedzone", ipfs, name), args.json); return 0
+        _emit(section_registration(w3, details, "trustedzone", ipfs_given, name_given or trustedzone_name),
+              args.json); return 0
     if section == "securelock":
-        _emit(section_registration(w3, details, "securelock", ipfs, name), args.json); return 0
+        _emit(section_registration(w3, details, "securelock", *securelock), args.json); return 0
 
     # full summary
     info = {
         "project": {"name": name or "(unknown)", "dapp_type": cfg.get("DAPP_TYPE"),
                     "version": cfg.get("VERSION")},
         "network": section_network(w3, net_name, details, esr_addr),
-        "trustedzone": section_registration(w3, details, "trustedzone", ipfs, name),
-        "securelock": section_registration(w3, details, "securelock", ipfs, name),
+        "trustedzone": section_registration(w3, details, "trustedzone", None, trustedzone_name),
+        "securelock": section_registration(w3, details, "securelock", *securelock),
         "esr": section_esr(w3, esr_addr, getattr(args, "enclave", None),
                            getattr(args, "events", 10)),
         "execution": section_execution(cfg),

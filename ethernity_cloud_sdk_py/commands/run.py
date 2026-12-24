@@ -33,8 +33,10 @@ EXEC_* variables of the environment over it, and the flags over both:
 --mode, --duration-hours (or --duration), --parallelism, --max-gflops,
 --headroom, --expected-inputs, --keep-open, --renew, --max-renewals,
 --expected-commits, --expected-new-keys. It is validated before the runner
-is constructed and passed nested as resources["execution"]. Every request
-is sent through the runner's run(), whatever the execution's mode.
+is constructed and passed nested as resources["execution"]. A request of
+mode task is sent through the runner's run(); one of mode session ends
+ecld-run with status 2 before anything is read from the chain or sent
+(SESSION_LATER).
 
 The resources are the flat cpu, memory, storage and bandwidth, the execution
 and the runner's settings (ethernity-cloud-runner-py request_terms.SETTINGS)
@@ -44,16 +46,25 @@ headroomPercent of it), prints the price, the bid and the escrow, and sends
 that bid as max_price_per_cu_hour_wei.
 
 With --json the standard output holds the result's JSON alone, as the
-runner gives it; every other line goes to the error output. --timeout ends
-ecld-run's own wait; without it ecld-run waits until the runner's run ends.
+runner gives it; every other line goes to the error output. Each line is
+written as it is printed, so a run whose output is a pipe or a file and that
+ends on a signal leaves the lines printed before it. --timeout ends ecld-run's
+own wait; without it ecld-run waits until the runner's run ends. An interrupt,
+end or hang-up signal ends the run as Ctrl+C does (exit_on_interrupt), with
+status 130.
 
 Usage, from the project root (where .config.json lives):
 
     ecld-run --ipfs http://127.0.0.1:5001 'hello("World")'
     ecld-run --ipfs http://127.0.0.1:5001 --file payload.py
     ecld-run --ipfs http://127.0.0.1:5001 --input data.json 'process(___etny_data_set___)'
-    ecld-run --ipfs http://127.0.0.1:5001 --bid-wei 1200000000000000000 --max-gflops 100 'hello("World")'
+    ecld-run --ipfs http://127.0.0.1:5001 --bid-wei 1200000000000000000 'hello("World")'
     ecld-run --ipfs http://127.0.0.1:5001 --json 'hello("World")'
+
+A node whose offer is above a request's ceiling (--max-gflops) does not
+take the request; with no ceiling the escrow is counted for the pricing's
+default, and the part of it the order does not use comes back at the
+settlement.
 
 Exit code 0 on a SUCCESS task result, 1 otherwise, 2 for a usage error.
 """
@@ -68,12 +79,19 @@ import time
 from urllib.parse import urlparse
 
 from ethernity_cloud_sdk_py.commands import execution
+from ethernity_cloud_sdk_py.commands.pynithy.local_kubo import exit_on_interrupt
 
 
 # The protocol version run() takes, the key the image registry records an
 # image's latest version under (getLatestImageVersionPublicKey(name, "v3")),
 # not the project's VERSION.
 SECURELOCK_PROTOCOL_VERSION = "v3"
+
+# The end of a run of mode session: the runner's sessions are opened with its
+# own calls.
+SESSION_LATER = ("a session through ecld-run comes with a later version of this SDK: open one with the runner's own "
+                 "session calls, EthernityCloudRunner.run_session() and the session's send_input(), poll_outputs() "
+                 "and close(). Nothing was read from the chain or sent.")
 
 # The refusal of a run that names no IPFS API.
 NO_IPFS = ("a request's files go to an IPFS API you name: pass --ipfs <Kubo RPC API URL>, e.g. "
@@ -328,10 +346,10 @@ def _print_progress(runner, timeout, out):
         phase = state.get("progress")
         if phase != seen:
             seen = phase
-            print(f"[{phase}] {state.get('status')}", file=out)
+            print(f"[{phase}] {state.get('status')}", file=out, flush=True)
         if timeout is not None and (time.monotonic() - started) > timeout:
             print(f"[timeout] no result after {timeout}s; the order may still "
-                  f"process on-chain. Check later with the runner.", file=sys.stderr)
+                  f"process on-chain. Check later with the runner.", file=sys.stderr, flush=True)
             break
         time.sleep(0.5)
     return runner.get_state()
@@ -347,9 +365,9 @@ def quoted_bid(runner, resources, securelock, trustedzone, out):
     except Exception as e:
         raise RuntimeError(f"the quote failed: {e}")
     bid = quote["bid_wei"]
-    print(f"price     : {quote['price_per_cu_hour_wei']} wei per CU-hour", file=out)
-    print(f"bid       : {bid} wei per CU-hour (the price and headroomPercent of it)", file=out)
-    print(f"escrow    : {quote['escrow_wei']} wei", file=out)
+    print(f"price     : {quote['price_per_cu_hour_wei']} wei per CU-hour", file=out, flush=True)
+    print(f"bid       : {bid} wei per CU-hour (the price and headroomPercent of it)", file=out, flush=True)
+    print(f"escrow    : {quote['escrow_wei']} wei", file=out, flush=True)
     if not 1 <= bid <= MAX_PRICE:
         raise RuntimeError(f"the quoted bid {bid} is outside the PoX's bounds, 1 to {MAX_PRICE}")
     return bid
@@ -403,8 +421,9 @@ def build_parser():
     # checked against the schema.
     ex = parser.add_argument_group("execution",
                                    "override .config.json's EXECUTION block and the EXEC_* variables")
-    ex.add_argument("--mode", choices=("task", "session"), help="execution.mode; the request is sent "
-                    "through the runner's run() in either mode")
+    ex.add_argument("--mode", choices=("task", "session"), help="execution.mode; a task is sent through the "
+                    "runner's run(), a session ends ecld-run with status 2 before anything is read or sent "
+                    "(a session through ecld-run comes with a later version)")
     ex.add_argument("--duration-hours", "--duration", dest="duration_hours", metavar="HOURS",
                     help="the order duration, 1-65535")
     ex.add_argument("--parallelism", metavar="N", help="orders opened at once, each its own enclave")
@@ -451,6 +470,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not (args.ipfs or "").strip():
         parser.error(NO_IPFS)
+    # An interrupt, end or hang-up signal raises KeyboardInterrupt, a run
+    # started in the background with the interrupt ignored included.
+    exit_on_interrupt()
     # With --json the standard output holds the result's JSON alone.
     out = sys.stderr if args.json else sys.stdout
 
@@ -506,6 +528,9 @@ def main(argv=None):
         run_execution = _build_execution(args, cfg, os.environ)
     except execution.ExecutionError as e:
         parser.error(str(e))
+    if run_execution["mode"] == "session":
+        print(f"ecld-run: {SESSION_LATER}", file=sys.stderr, flush=True)
+        return 2
     relays_per_hour = _relays_per_hour(args, run_execution)
 
     try:
@@ -514,13 +539,13 @@ def main(argv=None):
         print(f"ecld-run: {e}", file=sys.stderr)
         return 1
 
-    print(f"network   : {network_name}_{network_type}", file=out)
-    print(f"securelock: {securelock}  (protocol {SECURELOCK_PROTOCOL_VERSION})", file=out)
-    print(f"trustedzone: {trustedzone if trustedzone else '(runner default)'}", file=out)
-    print(f"payload   : {code!r}", file=out)
-    print(f"input     : {'<empty>' if input_data is None else repr(input_data[:80])}", file=out)
-    print(f"execution : {json.dumps(run_execution)}", file=out)
-    print(f"relays/h  : {relays_per_hour}", file=out)
+    print(f"network   : {network_name}_{network_type}", file=out, flush=True)
+    print(f"securelock: {securelock}  (protocol {SECURELOCK_PROTOCOL_VERSION})", file=out, flush=True)
+    print(f"trustedzone: {trustedzone if trustedzone else '(runner default)'}", file=out, flush=True)
+    print(f"payload   : {code!r}", file=out, flush=True)
+    print(f"input     : {'<empty>' if input_data is None else repr(input_data[:80])}", file=out, flush=True)
+    print(f"execution : {json.dumps(run_execution)}", file=out, flush=True)
+    print(f"relays/h  : {relays_per_hour}", file=out, flush=True)
 
     # ---- drive the runner ----
     try:
@@ -547,8 +572,8 @@ def main(argv=None):
             except RuntimeError as e:
                 print(f"ecld-run: {e}. Nothing was sent.", file=sys.stderr)
                 return 1
-        print(f"resources : {resources}", file=out)
-        print("submitting the request... (it is added on chain and costs gas)", file=out)
+        print(f"resources : {resources}", file=out, flush=True)
+        print("submitting the request... (it is added on chain and costs gas)", file=out, flush=True)
 
         runner.run(resources, securelock, SECURELOCK_PROTOCOL_VERSION, code, args.node,
                    trustedzone_enclave=trustedzone, input_data=input_data)
@@ -565,19 +590,19 @@ def main(argv=None):
     status = state.get("status")
     result = runner.get_result()
     if args.json:
-        print(json.dumps(result, indent=2, default=str))
+        print(json.dumps(result, indent=2, default=str), flush=True)
     if isinstance(result, dict):
         # The order this result came from, so the run can be followed on
         # chain: the CAS validators' verdict is keyed by order id. A run that
         # ends in ERROR with a result is a task the enclave reported with a
         # non-zero task code; the result's value is its error report.
-        print(f"order     : {runner.order_id} (DO request {runner.do_request_id})", file=out)
+        print(f"order     : {runner.order_id} (DO request {runner.do_request_id})", file=out, flush=True)
         if not args.json:
             task_code = result.get("result_task_code_int")
             if task_code not in (None, 0):
-                print(f"task code : {task_code} ({result.get('result_task_code')})")
-            print("result    :")
-            print(result.get("value"))
+                print(f"task code : {task_code} ({result.get('result_task_code')})", flush=True)
+            print("result    :", flush=True)
+            print(result.get("value"), flush=True)
         if status == "SUCCESS":
             return 0
         print(f"error     : {state.get('last_error') or 'unknown error'}", file=sys.stderr)

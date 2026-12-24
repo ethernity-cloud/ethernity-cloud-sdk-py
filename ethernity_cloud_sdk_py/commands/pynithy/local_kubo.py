@@ -7,7 +7,8 @@ add's parameters fix the CIDs, so a build gives the same CIDs on any Kubo),
 peers the Kubo with the bootnode, whose mirror pins every registered image
 and from which the certificate extraction service fetches, and releases it
 when the publish ends (the finally of publish.main; `exit_on_interrupt` makes
-a SIGTERM or SIGHUP reach it as Ctrl+C does). The release removes the Kubo,
+a SIGINT, SIGTERM or SIGHUP reach it as Ctrl+C does, and ecld-run ends on
+them the same way). The release removes the Kubo,
 unless the publish ends with the image registered and its certificate not on
 chain: the registry entry names this Kubo's peer id as the image's source, so
 the Kubo keeps running and the next publish of the project takes it over
@@ -82,14 +83,16 @@ def _port_free(port):
 
 
 def exit_on_interrupt():
-    """Make a SIGTERM, and a SIGHUP where the platform has one, end the
-    publish as Ctrl+C does: the handler raises KeyboardInterrupt, which the
-    finally of publish.main sees (the registry is removed and the Kubo
-    released there). Python installs no handler for either signal, so the
-    process would otherwise end without reaching it."""
+    """Make a SIGINT, a SIGTERM, and a SIGHUP where the platform has one,
+    end the publish as Ctrl+C does: the handler raises KeyboardInterrupt,
+    which the finally of publish.main sees (the registry is removed and the
+    Kubo released there). Python installs no handler for SIGTERM and SIGHUP,
+    and none for SIGINT in a process started with SIGINT ignored (in the
+    background of a shell without job control); the handler is installed
+    for all three."""
     def interrupted(signum, frame):
         raise KeyboardInterrupt
-    for name in ("SIGTERM", "SIGHUP"):
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):
         signum = getattr(signal, name, None)
         if signum is not None:
             signal.signal(signum, interrupted)

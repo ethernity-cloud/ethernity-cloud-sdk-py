@@ -21,13 +21,14 @@ NO_IPFS_API = ("IPFS_API is not set: a task's files go to an IPFS API you name. 
 
 
 def print_progress(runner):
-    """Prints each new progress phase of the run until it ends."""
+    """Prints each new progress phase of the run until it ends, each line
+    written as it is printed."""
     seen = None
     while runner.is_running():
         state = runner.get_state()
         if state["progress"] != seen:
             seen = state["progress"]
-            print(f"[{seen}] {state['status']}")
+            print(f"[{seen}] {state['status']}", flush=True)
         time.sleep(0.5)
 
 
