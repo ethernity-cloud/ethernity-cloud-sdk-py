@@ -8,8 +8,9 @@ harvest line, the seed zeroed; the key held by the app alone until
 task.securelock is opened, and on every way out of the opening (an envelope
 that opens, one refused, one whose opening raises) no name of the module or
 the app and no frame holds it; a second opening answers that the securelock
-holds no suite-2 key; the identity key held by the app until the state
-registry is configured; the order of the module's steps from its start to
+holds no suite-2 key; on a start that names a state registry the identity
+key held by the app until the state registry is configured, and on one that
+names none held by nothing; the order of the module's steps from its start to
 the program's first line. The template's methods are compiled from its
 source; the whole securelock runs as its __main__ block over one order
 (tests/securelock_main.py); the hand-over's vectors are
@@ -258,7 +259,7 @@ def test_after_a_hand_over_that_opens_no_name_and_no_frame_holds_the_seed_or_the
     for when, names, holders in run.held:
         assert holders == [[]], when
     _, at_payload, _ = run.held[0]
-    assert _names_none(at_payload, but=("app.private_key_pem",)) and at_payload["app.private_key_pem"] == SL_KEY
+    assert _names_none(at_payload), "at the read of the payload no name holds a seed or a key"
     assert _names_none(run.held[1][1]), "at the program's first line the module and the app hold no key"
     app = run.namespace["app"]
     assert (app.suite2_key, app.private_key_pem) == (None, None)
@@ -280,7 +281,7 @@ def test_after_a_hand_over_refused_or_whose_opening_raises_no_name_and_no_frame_
     assert _zero(run.seeds[0]) and all(_zero(b) for b in run.seed_opens[0].buffers)
     (when, names, holders), = run.held
     assert when == "exit" and holders == [[]], "while the failure is reported no frame holds the key"
-    assert _names_none(names, but=("app.private_key_pem",))
+    assert _names_none(names)
     assert run.namespace["app"].suite2_key is None and run.namespace["suite2_key"] is None
 
 
@@ -305,7 +306,9 @@ def test_the_identity_key_reaches_the_state_registry_and_neither_the_module_nor_
                    chain={esr: {"getState": lambda enclave, key_hash: [0, bytes(32), 0, 0]}},
                    environment={"ESR_CONTRACT_ADDRESS": esr}, backend=backend)
     assert run.code == "0"
-    assert _names_none(run.held[1][1]), "at the program's first line"
+    at_program = run.held[1][1]
+    assert _names_none(at_program, but=("ecld_state._run.identity_priv",)), "at the program's first line"
+    assert at_program["ecld_state._run.identity_priv"] == SL_KEY, "the state module's run holds the identity key"
     import json
     (commit,) = json.loads(run.opened("session.output.0"))["esr"]["commits"]
     assert commit["signature"].startswith("0x") and len(commit["signature"]) == 132
@@ -324,6 +327,8 @@ def test_the_module_s_steps_from_its_start_to_the_program_s_first_line():
     for step in steps:
         assert step in main[at:], step
         at = main.index(step, at) + len(step)
+    assert main.index("named_state_registry()") < main.index("open(key_file, 'r+b')"), \
+        "the start's answer is asked before the key's file is opened"
     prepare = ast.unparse(_method("prepare_task"))
     assert prepare.index("self.__open_task()") < prepare.index("self.__read_trustedzone_key()")
     opening = _method("__open_task").body

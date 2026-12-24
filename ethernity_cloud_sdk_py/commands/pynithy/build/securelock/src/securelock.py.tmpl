@@ -112,8 +112,10 @@ class EtnySecureLock:
         self.version = 'v3'
         logging.info(f'ETNY Pynithy [{self.version}]')
         self.__set_initializers()
-        # The certificate's private key, held until the state registry is
-        # configured (configure_state_registry), None from then on.
+        # The identity key, the certificate's private key: on a start that
+        # names a state registry held until configure_state_registry takes
+        # it, None from then on; None from the start on a start that names
+        # none.
         self.private_key_pem = private_key_pem
         self.cert_pem = cert_pem
         # The securelock's suite-2 decapsulation key (suite2_kem), held in
@@ -1410,9 +1412,11 @@ class EtnySecureLock:
         The registry is the one the start names (named_state_registry); on
         a start that names none the module is not configured.
 
-        The object holds the identity key no more from here, on every road:
-        the state registry's run holds it where ESR is enabled, and nothing
-        where it is not.
+        On a start that names a state registry the object holds the identity
+        key no more from here, on every road: the state registry's run holds
+        it where the module is configured, and nothing where configure
+        refuses the address. On a start that names none the object holds no
+        identity key.
 
         Never raises: a state-registry setup problem must not stop the task from
         running. Code that then uses StateRegistry gets a clear error from the
@@ -1515,9 +1519,18 @@ if __name__ == '__main__':
     cas_provisioned = bool(validator_registry) and not validator_registry.startswith('__')
     if cas_provisioned and os.path.exists(key_file) and os.path.exists(cert_file):
         logging.info("Loading key and cert from session")
-        with open(key_file, 'r+b') as f:
-            private_key_pem = f.read()
-            f.truncate(0)
+        # The identity key's file is emptied on every start: read as bytes
+        # first on a start that names a state registry
+        # (named_state_registry, asked before the file is opened), opened
+        # for writing and emptied unread on one that names none.
+        if named_state_registry():
+            with open(key_file, 'r+b') as f:
+                private_key_pem = f.read()
+                f.truncate(0)
+        else:
+            with open(key_file, 'r+b') as f:
+                f.truncate(0)
+            private_key_pem = None
         with open(cert_file, 'rb') as f:
             cert_pem = f.read()
         suite2_seed = None
@@ -1527,7 +1540,12 @@ if __name__ == '__main__':
                 f.truncate(0)
     elif network_type == 'testnet' and not cas_provisioned:
         logging.info("No existing key/cert files found")
-        private_key_pem, cert_pem = EtnySecureLock.generate_cert_from_mrenclave()
+        # The certificate's key is kept on a start that names a state
+        # registry and bound to no name on one that names none.
+        if named_state_registry():
+            private_key_pem, cert_pem = EtnySecureLock.generate_cert_from_mrenclave()
+        else:
+            private_key_pem, cert_pem = None, EtnySecureLock.generate_cert_from_mrenclave()[1]
         suite2_seed = EtnySecureLock.unsafe_suite2_seed()
     else:
         logging.error(f"Invalid encalve session or network type")
@@ -1611,8 +1629,9 @@ if __name__ == '__main__':
         app = EtnySecureLock(cert_pem, private_key_pem, suite2_key, swiftStreamClient)
         # The module holds neither key from here: the app holds the suite-2
         # key until task.securelock is opened, before the order's payload is
-        # read, and the identity key until the state registry is configured,
-        # before the program's first line.
+        # read, and, on a start that names a state registry, the identity key
+        # until the state registry is configured, before the program's first
+        # line; on a start that names none the app holds no identity key.
         suite2_key = private_key_pem = None
 
         # The order metadata, task.securelock and the trustedzone's key set

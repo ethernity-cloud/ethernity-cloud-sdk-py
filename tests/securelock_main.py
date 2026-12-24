@@ -168,6 +168,40 @@ class _SeedFile:
         return self.file.truncate(size)
 
 
+class _SecretFile:
+    """A secret's file as the template opened it (the identity key's, or
+    the seed's under a _SeedFile): each read recorded in `reads`, each
+    truncate in `truncates`; a truncate raises OSError where `unemptied`."""
+
+    def __init__(self, file, opened, unemptied):
+        self.file = file
+        self.opened = opened
+        self.unemptied = unemptied
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.file.close()
+
+    def close(self):
+        self.file.close()
+
+    def read(self, *args):
+        self.opened.reads.append(args)
+        return self.file.read(*args)
+
+    def readinto(self, buffer):
+        self.opened.reads.append(len(buffer))
+        return self.file.readinto(buffer)
+
+    def truncate(self, size):
+        self.opened.truncates.append(size)
+        if self.unemptied:
+            raise OSError("the file system does not empty the file")
+        return self.file.truncate(size)
+
+
 def web3_modules(answers, events, block_number=CLOCK_BLOCK):
     """web3 and the modules of it the securelock imports, by name:
     Web3(provider).eth.contract(address=, abi=) answers the calls of
@@ -271,7 +305,7 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
              request_session=None, clock=CLOCK, flip=(), checksums=None, later=None, refuse=None,
              failing_checks=None, chain=None, validator_registry="", environment=None, declared=(0, 0),
              hold_beats=False, busy_wait=None, task_order=ORDER_ID, self_signing=False, before_start=None,
-             watch_key=False, backend=None):
+             watch_key=False, backend=None, unemptied=(), uncaught=False):
     """The template's securelock run as __main__ over one order: `payload`
     and `input_data` sealed under Kf as the trustedzone hands them over once
     the securelock's ready object opened, the order's metadata their
@@ -300,9 +334,15 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     loaded modules called before the template runs; where `watch_key`, at
     the read of the payload, at the program's start, at the put of the
     result and at exit(), held records (when, the module's and the app's
-    names of a seed or a key, the holders_of each private key the template
-    derived); `backend` the source of a backend staged for the executor
-    (stage_backend) under tmp_path/staged.
+    names of a seed or a key and the state module's run's identity key, the
+    holders_of each private key the template derived), and, of a build that
+    signs its own certificate, derived_held records (when, the holders_of
+    each key generate_cert_from_mrenclave answered); `backend` the source of
+    a backend staged for the executor (stage_backend) under tmp_path/staged;
+    `unemptied` the session paths (KEY_FILE, SEED_FILE) whose truncate
+    raises OSError; where `uncaught`, an exception that leaves the template,
+    which ends a process with status 1, is answered as `uncaught` in the
+    place of being raised.
 
     Returns what was written (text, and messages: the logging module's), the
     exit code, the keys of the hand-over, the store (its puts in order as
@@ -312,14 +352,16 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     trustedzone opens them under Kb (back(name) gives an object's text and
     counter); the template's module namespace, the seeds and the private
     keys of KEM.key_pair's calls in the run, the seed file's opens (their
-    arguments and the buffers read into), held, and the KeyModule."""
+    arguments and the buffers read into), the key file's and the seed file's
+    opens as secret_opens (path, arguments, reads, truncates), held,
+    derived and derived_held, and the KeyModule."""
     if backend is not None:
         stage_backend(monkeypatch, tmp_path / "staged", backend)
     mods = load_modules(monkeypatch)
     kem, handover, key_set = mods["suite2_kem"].KEM, mods["suite2_handover"], mods["suite2_key_set"]
     _, sl_public = kem.key_pair(SL_SEED)
     tz_private, tz_public = kem.key_pair(TZ_SEED)
-    seeds, key_pairs, watched = [], [], []
+    seeds, key_pairs, watched, derived, derived_held = [], [], [], [], []
     real_key_pair = kem.key_pair
 
     def recorded_key_pair(seed):
@@ -335,7 +377,9 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
         app = namespace.get("app")
         names = {name: namespace.get(name) for name in ("suite2_seed", "suite2_key", "private_key_pem")}
         names.update({f"app.{name}": getattr(app, name, None) for name in ("suite2_key", "private_key_pem")})
+        names["ecld_state._run.identity_priv"] = getattr(mods["ecld_state"]._run, "identity_priv", None)
         watched.append((when, names, [holders_of(key_pairs, index) for index in range(len(key_pairs))]))
+        derived_held.append((when, [holders_of(derived, index) for index in range(len(derived))]))
     for name in ("models", "log_text", "answered", "bounded_http", "chain_rpc"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     monkeypatch.setattr(mods["etny_session_exec"], "TICK_SECONDS", 0.02)
@@ -493,14 +537,18 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
         real_cdll = ctypes.CDLL
         monkeypatch.setattr(ctypes, "CDLL", lambda path, *args, **kwargs:
                             key_module if path == KEY_MODULE else real_cdll(path, *args, **kwargs))
-    seed_opens = []
+    seed_opens, secret_opens = [], []
 
     def open_mapped(path, *args, **kwargs):
         opened = builtins.open(files.get(path, path), *args, **kwargs)
-        if path != SEED_FILE:
+        if path not in (KEY_FILE, SEED_FILE):
             return opened
+        secret_opens.append(SimpleNamespace(path=path, args=args, kwargs=kwargs, reads=[], truncates=[]))
+        secret = _SecretFile(opened, secret_opens[-1], path in unemptied)
+        if path != SEED_FILE:
+            return secret
         seed_opens.append(SimpleNamespace(args=args, kwargs=kwargs, buffers=[]))
-        return _SeedFile(opened, seed_opens[-1].buffers)
+        return _SeedFile(secret, seed_opens[-1].buffers)
 
     def exit_with(code=None):
         watch("exit")
@@ -516,17 +564,34 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
                  "__builtins__": builtins, "open": open_mapped, "exit": exit_with}
     if before_start is not None:
         before_start(mods)
+
+    def record_derived(frame, event, arg):
+        """The key of each answer of generate_cert_from_mrenclave, recorded
+        in `derived` as the call returns."""
+        if event == "return" and frame.f_code.co_name == "generate_cert_from_mrenclave" and arg is not None:
+            derived.append(arg[0])
+    profile = sys.getprofile()
+    if self_signing and watch_key:
+        sys.setprofile(record_derived)
     with captured(capsys) as run:
+        run.uncaught = None
         try:
             exec(compile(source, str(TEMPLATE), "exec"), namespace)
             run.exit_code = None
         except SystemExit as stop:
             run.exit_code = stop.code
+        except Exception as error:
+            if not uncaught:
+                raise
+            run.exit_code, run.uncaught = None, error
+        finally:
+            sys.setprofile(profile)
     run.store = store
     run.keys = keys
     run.program_starts = program_starts
     run.namespace = namespace
     run.seeds, run.key_pairs, run.seed_opens, run.held = seeds, key_pairs, seed_opens, watched
+    run.secret_opens, run.derived, run.derived_held = secret_opens, derived, derived_held
     run.key_module = key_module
     run.harvest_line = key_set.harvest_line(sl_public)
     stored = lambda name: store._store.get(f"{BUCKET}/{name}")
