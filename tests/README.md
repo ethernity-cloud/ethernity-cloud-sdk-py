@@ -244,9 +244,11 @@ assignment, and the backend's table of a file's text and a loaded module.
 payloads run as their scripts run, the function called with the literal
 values and nothing of a payload evaluated, every form outside the grammar
 ended 5 over the refusal's text with no function called, a coroutine run to
-its end, a raised error's code, a refused payload's one log line, a
-session's assignment and its handler, and the form following the first
-answer. `test_securelock_identity_key.py` holds the identity key on each
+its end, a raised error's code, a session's assignment and its handler, and
+the form following the first answer; `test_f_log_confidentiality.py` holds a
+refused payload's one log line, which names nothing of the payload or of the
+parser's message, and a payload with an escape Python does not know, which
+writes no warning. `test_securelock_identity_key.py` holds the identity key on each
 start: emptied unread and held by nothing without a state registry, read
 and held by the state module with one, the three following one answer, and
 a key's or a seed's file that cannot be emptied ending the start before the

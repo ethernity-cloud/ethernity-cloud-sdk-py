@@ -16,6 +16,9 @@ while the template's securelock runs as its __main__ block:
     session.config the store takes from a session input, globals whose
     handle raises at the readiness handshake, and a handler that raises a
     BaseException on its thread;
+  - on a start that names a state registry, a payload outside the form
+    (logged without its text and the parser's message) and one with an
+    escape Python does not know (no warning written);
   - the uncaught-exception hooks the template installs.
 
 The template runs over one order through tests/securelock_main.py's
@@ -32,6 +35,7 @@ import re
 import sys
 import threading
 import tokenize
+import warnings
 
 import pytest
 
@@ -237,6 +241,33 @@ def test_a_handler_raising_a_base_exception_on_its_thread_is_logged_by_class(mon
     assert "BaseException in payload execution: _Refusal" in run.messages
     output = json.loads(run.opened("session.output.0"))
     assert output["code"] == 4 and output["data"].startswith(f"BASE_EXCEPTION: _Refusal('refused {SESSION_INPUT}')")
+
+
+# A start that names a state registry, and its backend.
+STATE_REGISTRY = {"ESR_CONTRACT_ADDRESS": "0x" + "e5" * 20}
+HELLO = 'def hello(msg="World"):\n    return "Hello " + msg\n'
+
+
+def test_a_refused_payload_is_logged_without_its_text_and_without_the_parser_s_message(monkeypatch, capsys, tmp_path):
+    unparsed = f'hello("{PAYLOAD_MARK}"'
+    with pytest.raises(SyntaxError) as parser:
+        compile(unparsed, "<payload>", "exec")
+    run = run_main(monkeypatch, capsys, tmp_path, unparsed, INPUT, environment=STATE_REGISTRY, backend=HELLO)
+    _assert_nothing_of(run, _secrets_of(run), "a refused payload")
+    assert run.code == "5" and parser.value.msg not in run.text
+    assert [m for m in run.messages if m.startswith("payload refused")] == [
+        "payload refused: it is not of the form a dApp that keeps saved state takes"]
+
+
+def test_a_payload_with_an_escape_python_does_not_know_writes_no_line_and_raises_no_warning(monkeypatch, capsys,
+                                                                                          tmp_path):
+    with warnings.catch_warnings(record=True) as raised:
+        warnings.simplefilter("always")
+        run = run_main(monkeypatch, capsys, tmp_path, f"hello('\\d {PAYLOAD_MARK}')", INPUT,
+                       environment=STATE_REGISTRY, backend=HELLO)
+    _assert_nothing_of(run, _secrets_of(run), "an escape Python does not know")
+    assert run.code == "0" and json.loads(run.result)["data"] == f"Hello \\d {PAYLOAD_MARK}"
+    assert [str(w.message) for w in raised] == [] and "escape" not in run.text
 
 
 def test_the_uncaught_exception_hooks_log_the_class_alone(monkeypatch, capsys, tmp_path):

@@ -13,7 +13,6 @@ the state module; the whole securelock as its __main__ block over one order
 import builtins
 import json
 import sys
-import warnings
 
 import pytest
 
@@ -304,30 +303,6 @@ def test_the_runner_s_own_payloads_pass_and_a_key_that_holds_a_quote_ends_5(monk
 
 
 # ------------------------------------------------------------------ the whole securelock
-
-PAYLOAD_MARK = "zq9PAYLOADsecret"
-
-
-def test_a_refused_payload_is_logged_without_its_text_and_without_the_parser_s_message(monkeypatch, capsys, tmp_path):
-    unparsed = f'hello("{PAYLOAD_MARK}"'
-    with pytest.raises(SyntaxError) as parser:
-        compile(unparsed, "<payload>", "exec")
-    run = run_main(monkeypatch, capsys, tmp_path, unparsed, "", environment={"ESR_CONTRACT_ADDRESS": ESR},
-                   backend=RECORDING)
-    assert (run.code, run.result) == ("5", REFUSED)
-    assert PAYLOAD_MARK not in run.text and parser.value.msg not in run.text
-    assert [m for m in run.messages if m.startswith("payload refused")] == [
-        "payload refused: it is not of the form a dApp that keeps saved state takes"]
-
-
-def test_an_escape_python_does_not_know_writes_no_line_and_raises_no_warning(monkeypatch, capsys, tmp_path):
-    with warnings.catch_warnings(record=True) as raised:
-        warnings.simplefilter("always")
-        run = run_main(monkeypatch, capsys, tmp_path, "hello('\\d')", "", environment={"ESR_CONTRACT_ADDRESS": ESR},
-                       backend=RECORDING)
-    assert run.code == "0" and json.loads(run.result)["data"] == "Hello \\d"
-    assert [str(w.message) for w in raised] == [] and "escape" not in run.text
-
 
 SESSION = {"order_id": ORDER_ID, "close_after_seconds": 1, "max_messages": 8}
 SESSION_BACKEND = '''CALLS = []
