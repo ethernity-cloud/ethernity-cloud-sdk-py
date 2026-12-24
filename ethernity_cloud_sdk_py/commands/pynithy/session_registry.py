@@ -35,6 +35,7 @@ from web3 import Web3
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from ethernity_cloud_sdk_py.commands import fees
+from ethernity_cloud_sdk_py.commands.pynithy import replica_lag
 
 try:
     from web3.middleware import ExtraDataToPOAMiddleware as _poa_middleware
@@ -301,20 +302,42 @@ def fee_fields(w3, network):
     return {"gasPrice": w3.to_wei(network.gas_price, "gwei")}
 
 
-def _send(w3, network, key, fn, label):
+class SessionRefusal(Exception):
+    """A simulation the SessionRegistry reverts; str() is the refusal."""
+
+
+def answers_before_registration(refusal):
+    """Whether the refusal text `refusal` is NotImageNameOwner(project, 0x0,
+    caller): the name's project without an owner, an answer from the state
+    before the image's registration."""
+    return bool(re.search(r"NotImageNameOwner\([^,]*, 0x0{40}, ", refusal, re.IGNORECASE))
+
+
+def _send(w3, network, key, fn, label, stale=lambda refusal: False, sleep=time.sleep, now=time.monotonic):
     """Simulate `fn` from the key's wallet, then sign and send it with its gas
     estimate plus 30% (a registration's cost grows with the length of the
     name) and the fees of `network`. A refusal is raised with the registry's
-    reason, which only the simulation reports."""
+    reason, which only the simulation reports; a refusal for which
+    stale(text) is true is an answer from the state before a mined send and
+    is simulated again (replica_lag.until_current, `sleep` and `now` its
+    pause and clock)."""
     acct = w3.eth.account.from_key(key)
+
+    def simulate():
+        try:
+            # web3 reads Parity's "Reverted 0x..." as a reason string and
+            # warns when a custom error is not UTF-8; _refusal decodes it
+            # instead.
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                fn.call({"from": acct.address})
+        except ContractLogicError as e:
+            raise SessionRefusal(f"SessionRegistry refuses {label}: {_refusal(e)}") from None
     try:
-        # web3 reads Parity's "Reverted 0x..." as a reason string and warns
-        # when a custom error is not UTF-8; _refusal decodes it instead.
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            fn.call({"from": acct.address})
-    except ContractLogicError as e:
-        raise SystemExit(f"SessionRegistry refuses {label}: {_refusal(e)}")
+        replica_lag.until_current(simulate, lambda error: isinstance(error, SessionRefusal) and stale(str(error)),
+                                  sleep=sleep, now=now)
+    except SessionRefusal as refusal:
+        raise SystemExit(str(refusal))
     gas = fn.estimate_gas({"from": acct.address}) * 13 // 10
     txn = fn.build_transaction({
         "from": acct.address,
@@ -330,7 +353,7 @@ def _send(w3, network, key, fn, label):
 
 
 def register(network, registry_address, rules_form, key, body, ipfs_api_url, image_cid="",
-             ipfs_headers=None):
+             ipfs_headers=None, sleep=time.sleep, now=time.monotonic):
     """Pin `body` through the IPFS API at `ipfs_api_url`, with `ipfs_headers`
     (the IPFS client's Authorization header) on the add, and register it
     under its own `name:` on `network` (a BlockchainNetworks member: its RPC,
@@ -338,7 +361,10 @@ def register(network, registry_address, rules_form, key, body, ipfs_api_url, ima
     (1 or 2), which require_form checks before anything is pinned. Returns
     (name, hash_hex, cid, registered): `registered` is False when the chain
     already held these exact bytes as the name's latest version, registered
-    by this wallet, which the contract would refuse as a duplicate."""
+    by this wallet, which the contract would refuse as a duplicate. A
+    simulation refused NotImageNameOwner(project, 0x0, caller) answers from
+    the state before the image's registration and is made again
+    (answers_before_registration; `sleep` and `now` its pause and clock)."""
     form = form_of(rules_form)
     text = body.decode("utf-8", "replace")
     name, rules = rules_of(text, form)
@@ -354,7 +380,7 @@ def register(network, registry_address, rules_form, key, body, ipfs_api_url, ima
         return name, digest.hex(), cid, False
     txh, rcpt = _send(w3, network, key,
                       reg.functions.register(digest, name, cid, image_cid, HASH_ALGO_SHA256, rules),
-                      label=name)
+                      label=name, stale=answers_before_registration, sleep=sleep, now=now)
     if rcpt.status != 1:
         raise SystemExit(f"SessionRegistry.register reverted for {name} (tx {txh.hex()})")
     return name, digest.hex(), cid, True

@@ -44,14 +44,18 @@ class BlockchainNetworks(Enum):
     below; ecld-build and ecld-publish refuse a network without them
     (commands/pox_check.py). The trustedzone of a network is its name in the
     agent's table of PoX 2.0 networks; an -unsafe network's is the name of
-    the network beside it with -unsafe after it."""
+    the network beside it with -unsafe after it. The network type is the
+    word the securelock bakes (`__NETWORK_TYPE__`) and the published compose
+    and ecld-info read: testnet_cas on a network whose trustedzone attests,
+    every network that is not -unsafe, as both trustedzone lines bake it,
+    and testnet on an -unsafe network."""
     BLOXBERG_TESTNET = (
         "Bloxberg Testnet", # Network display name
         "bloxberg", # Network short name
         # CAS-attested: SESSION_REGISTRY_ADDRESSES names a SessionRegistry for
         # this network, so the securelock is provisioned by the ethernity-cas
         # validator set (see `cas_provisioned`).
-        "testnet", # Network type
+        "testnet_cas", # Network type
         # PoX 2.0 (VERSION() answers "2.0"), deployed 2026-12-22.
         "0x692De5b4AB4f782a97CCBf795903824710D4DB71", # protocol contract address
         "0xB7542D799ACcC15b9d30254213C5FCB785402EBD", # Image Registry Contract Address (ECImageRegistryV4)
@@ -87,7 +91,7 @@ class BlockchainNetworks(Enum):
     POLYGON_AMOY = (
         "Polygon Amoy", # Network display name
         "polygon", # Network short name
-        "testnet", # Network type
+        "testnet_cas", # Network type
         "", # protocol contract address
         "", # Image Registry Contract Address
         "https://polygon-amoy-bor-rpc.publicnode.com",
@@ -119,7 +123,7 @@ class BlockchainNetworks(Enum):
     IOTEX_TESTNET = (
         "IoTeX Testnet", # Network display name
         "iotex", # Network short name
-        "testnet", # Network type
+        "testnet_cas", # Network type
         "", # protocol contract address
         "", # Image Registry Contract Address
         "https://babel-api.testnet.iotex.io",
@@ -134,10 +138,10 @@ class BlockchainNetworks(Enum):
     ETHEREUM_SEPOLIA = (
         "Ethereum Sepolia", # Network display name
         "ethereum", # Network short name
-        "testnet", # Network type
+        "testnet_cas", # Network type
         "", # protocol contract address
         "", # Image Registry Contract Address
-        "https://ethereum-sepolia-rpc.publicnode.com",
+        "https://sepolia.gateway.tenderly.co",
         11155111,  # Chain ID for Ethreum Sepolia
         True, # EIP 1559 SUPPORT
         5,   # Gas Price in Gwei
@@ -156,7 +160,7 @@ class BlockchainNetworks(Enum):
         "testnet", # Network type
         "", # protocol contract address
         "", # Image Registry Contract Address
-        "https://ethereum-sepolia-rpc.publicnode.com",
+        "https://sepolia.gateway.tenderly.co",
         11155111,  # Chain ID for Ethreum Sepolia
         True, # EIP 1559 SUPPORT
         5,   # Gas Price in Gwei
@@ -168,7 +172,7 @@ class BlockchainNetworks(Enum):
     LITVM_LITEFORGE = (
         "LitVM LiteForge", # Network display name
         "litvm", # Network short name
-        "testnet", # Network type
+        "testnet_cas", # Network type
         "", # protocol contract address
         "", # Image Registry Contract Address
         # The LiteForge HTTP RPC, hosted by Zeeve (docs.litvm.com
@@ -342,10 +346,12 @@ class BlockchainNetworks(Enum):
 
     @property
     def session_tag(self):
-        """The network part of the securelock session name: the network type,
-        and the variant on an -unsafe network, so the two testnet variants of
-        one project never share a session name."""
-        return f"{self.network_type}_unsafe" if self.is_unsafe else self.network_type
+        """The network part of the securelock session name
+        (<project>_SECURELOCK_V3_<session_tag>_<version>), apart from the
+        network type: testnet, and testnet_unsafe on an -unsafe network, so
+        the two testnet variants of one project never share a session name
+        and a project's sessions keep their names."""
+        return "testnet_unsafe" if self.is_unsafe else "testnet"
 
     @property
     def trustedzone_tag(self):

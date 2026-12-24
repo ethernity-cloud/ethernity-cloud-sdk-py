@@ -967,8 +967,9 @@ class EtnySecureLock:
         baked ValidatorRegistry names (keyStore(), multiaddrsOf), read
         through __cas_read. A multiaddr /<kind>/<host>/tcp/<enclave port>
         gives http://<host>:<8081 + (enclave port - 18765)>; the dns4, dns6,
-        dns, ip4 and ip6 entries come first, in their order, then the onion3
-        entries."""
+        dns and ip4 entries come first, in their order, then the onion3
+        entries; an entry of another kind (ip6 among them) gives none, as
+        both trustedzone lines and the JavaScript securelock read them."""
         registry_abi = [
             {"name": "keyStore", "type": "function", "stateMutability": "view",
              "inputs": [], "outputs": [{"type": "address"}]},
@@ -1003,7 +1004,7 @@ class EtnySecureLock:
             if kind == 'onion3':
                 host = host if host.endswith('.onion') else host + '.onion'
                 onion.append(f'http://{host}:{rest_port}')
-            elif kind in ('dns4', 'dns6', 'dns', 'ip4', 'ip6'):
+            elif kind in ('dns4', 'dns6', 'dns', 'ip4'):
                 rest.append(f'http://{host}:{rest_port}')
         return rest + onion
 

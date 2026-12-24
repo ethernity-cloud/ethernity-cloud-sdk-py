@@ -17,7 +17,8 @@ from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
 from ethernity_cloud_sdk_py.commands.pynithy import cas_resolver, key_set_publish, project_services, session_registry
 import ethernity_cloud_sdk_py.commands.pynithy.run.public_key_service as public_key_service
 from ethernity_cloud_sdk_py.commands.pynithy.run.image_registry import (EPC_SETTING, ImageRegistry,
-                                                                       epc_units_of_setting, seeding_refusal)
+                                                                       epc_units_of_setting, reward_address_of,
+                                                                       seeding_refusal)
 from ethernity_cloud_sdk_py.commands.pynithy.ipfs_client import PIN_WAIT_SECONDS, IPFSClient, wait_until_pinned
 from ethernity_cloud_sdk_py.commands.pynithy.local_kubo import PUBLIC_IPFS_API, LocalKubo, exit_on_interrupt, own_endpoint
 from ethernity_cloud_sdk_py.commands.pynithy.local_registry import LocalRegistry
@@ -1397,12 +1398,26 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
             print("\t\u2716  Error: Could not hash the enclave for IPFS")
             exit(1)
 
+    # REWARD_ADDRESS is held to an address that is not zero before the
+    # registration's send (reward_address_of).
+    try:
+        reward_address = reward_address_of(config.read("REWARD_ADDRESS"))
+    except ValueError as e:
+        print(f"\t\u2716  {e}")
+        exit(1)
     saved_state_notice(IPFS_HASH)
     ipfs_peer = ""
     if local_kubo is not None:
         ipfs_peer = local_kubo.peer_multiaddr()
     try:
-        image_registry.register_image(IPFS_HASH, IPFS_DOCKER_COMPOSE_HASH, ipfs_peer)
+        image_registry.register_image(IPFS_HASH, IPFS_DOCKER_COMPOSE_HASH, ipfs_peer,
+                                      int(config.read("DEVELOPER_FEE") or 0))
+        # The reward address with the registration and before the
+        # certificate, at every run where one is configured: the PoX keeps
+        # the reward address the registry answers at the first request that
+        # names the image, and a request by name needs the certificate.
+        if reward_address:
+            image_registry.set_reward_address(IPFS_HASH, reward_address)
     except Exception as e:
         print(f"\t\u2716  {e}")
         exit(1)
@@ -1473,10 +1488,10 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
     os.chdir(current_dir)
 
     # An image certified by a publish before is not harvested again: the
-    # publish goes on to its reward address and its link.
+    # publish goes on to its link.
     details = image_registry.get_image_details(IPFS_HASH)
     if details is not None and details.public_key:
-        print(f"\t\u2714  {IPFS_HASH} is certified: the publish goes on to its reward address and its link")
+        print(f"\t\u2714  {IPFS_HASH} is certified: the publish goes on to its link")
     else:
         os.chdir(build_dir)
         certificate, harvest_text = _extract_certificate(spinner, BLOCKCHAIN_CONFIG, IPFS_HASH, IPFS_DOCKER_COMPOSE_HASH)
@@ -1500,16 +1515,6 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
             exit(1)
     if local_kubo is not None:
         local_kubo.serving = False
-
-    # The image's fee is paid to REWARD_ADDRESS where one is configured, set
-    # at every run.
-    reward_address = config.read("REWARD_ADDRESS")
-    if reward_address:
-        try:
-            image_registry.set_reward_address(IPFS_HASH, reward_address)
-        except Exception as e:
-            print(f"\t\u2716  {e}")
-            exit(1)
 
     # The on-chain session points at the image it admits, so a validator can
     # pin the image beside the body it serves.

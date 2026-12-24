@@ -223,12 +223,12 @@ class _Chain:
     def holds_key_sets(self):
         return True
 
-    def register_image(self, ipfs_hash, docker_compose_hash, ipfs_peer):
+    def register_image(self, ipfs_hash, docker_compose_hash, ipfs_peer, fee):
         self.steps.append("register")
         self._refuse("register")
         if ipfs_hash in self.images:
             return False
-        self.images[ipfs_hash] = {"compose": docker_compose_hash, "peer": ipfs_peer, "session": SESSION}
+        self.images[ipfs_hash] = {"compose": docker_compose_hash, "peer": ipfs_peer, "session": SESSION, "fee": fee}
         self._sent("registerImage")
         return True
 

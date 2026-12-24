@@ -9,7 +9,9 @@ is a hard error (exit 2), never a hang.
 import os
 import sys
 
-TRUTHY = ("1", "true", "yes", "y", "on")
+# The texts a switch (ECLD_ASSUME_YES, ECLD_NON_INTERACTIVE) is on for, in any
+# case, as every command reads them; any other text is off.
+TRUTHY = ("1", "true", "yes")
 
 
 def env_str(name, default=None):

@@ -63,7 +63,7 @@ class _Registry2:
         self.reached.append("key sets")
         return self.holds
 
-    def register_image(self, ipfs_hash, docker_compose_hash, ipfs_peer):
+    def register_image(self, ipfs_hash, docker_compose_hash, ipfs_peer, fee):
         self.reached.append("register")
         raise _Stop("registered")
 
@@ -118,8 +118,9 @@ def _publish(monkeypatch, tmp_path, network, registry_, served=None, measured=No
 
 def test_the_compose_names_512m_for_the_trustedzone_on_a_pox_2_0_network(monkeypatch, tmp_path):
     """In both branches: the CAS-attested network's and the self-signing
-    testnet's, the local compose and the shipped one."""
-    for network in ("BLOXBERG_TESTNET", "IOTEX_TESTNET"):
+    twin's (the network type testnet), the local compose and the shipped
+    one."""
+    for network in ("BLOXBERG_TESTNET", "BLOXBERG_TESTNET_UNSAFE"):
         (tmp_path / network).mkdir()
         publish = _publish_module(monkeypatch, tmp_path / network, BLOCKCHAIN_NETWORK=network)
         monkeypatch.setattr(publish, "trustedzone_session_of", lambda name: TRUSTEDZONE_SESSION)

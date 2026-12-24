@@ -442,7 +442,22 @@ last 15, no line naming SGX; the extraction service on a twin with no SGX
 device alone (`always`, a question at a terminal, `ECLD_ASSUME_YES`, no
 terminal or `ECLD_NON_INTERACTIVE`: status 2, a no: status 1, `never`), the
 saved choice of an older publish read no more; `wait_visible` holding
-nothing once the version is visible.
+nothing once the version is visible. `test_publish_rows_and_reads.py` holds
+the reads made again after a mined `registerImage` (`replica_lag`, every
+15 s for up to 600 s: `getRewardAddress` answering `Image not found`, the
+EPC need's simulation reverting `ImageEpcRefused(hash, 1)` on a geth and a
+bloxberg node, the session's simulation reverting
+`NotImageNameOwner(project, 0x0, caller)`, each still a refusal after
+600 s and any other reason at once); the developer's fee held to
+`maximumFee()` before anything is started (15 kept and registered, 16, -1
+and `x` refused, a registry that does not answer, an unset fee asked at a
+terminal and 0 without one); the CAS of the published compose, the first
+`/dns4` or `/ip4` endpoint in registry order, and the error naming what a
+set publishes otherwise; `ECLD_ASSUME_YES` and `ECLD_NON_INTERACTIVE` on
+for 1, true or yes in any case, and off for `y` and `on`, at each place that
+reads them. `test_publish_registration.py` holds the reward address set
+with the registration, before the certificate, at every run, a zero or
+malformed one refused before a send.
 
 ## The networks of this release
 
@@ -450,7 +465,11 @@ nothing once the version is visible.
 testnets and their -unsafe twins and no mainnet, the bloxberg testnet's row
 to the contracts of its PoX 2.0 (PoX, ECImageRegistryV4, SessionRegistry of
 rules form 2, ValidatorRegistry, state registry, trustedzone and its tag),
-every other row without a contract, and each row's trustedzone name.
+every other row without a contract, each row's trustedzone name, each
+row's network type (`testnet_cas`, `testnet` on a twin) apart from its
+session tag (`testnet`, `testnet_unsafe` on a twin), and Ethereum Sepolia's
+RPC; `test_fixed_start.py` renders the securelock of the bloxberg testnet
+with `testnet_cas` and its twin's with `testnet`.
 `test_pox_check.py` holds `commands/pox_check.py`: the three views of the PoX
 to `spec/abi-selectors.json`, the refusal of a network the release holds no
 row of (with the 1.x package), of a row without its contracts (no read

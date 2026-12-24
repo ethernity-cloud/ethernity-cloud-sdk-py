@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import subprocess
 import getpass
@@ -7,7 +8,7 @@ from pathlib import Path
 from ethernity_cloud_sdk_py.commands.config import Config, config
 from web3 import Web3
 
-from ethernity_cloud_sdk_py.commands import execution, fees, pox_check
+from ethernity_cloud_sdk_py.commands import cli_env, execution, fees, pox_check
 from ethernity_cloud_sdk_py.commands.cli_env import die
 from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
 from ethernity_cloud_sdk_py.commands.private_key import PrivateKeyManager
@@ -112,6 +113,48 @@ def write_env(key, value, env_file=envfile):
                     f.write(line)
             if not replaced:
                 f.write(f"{key}={value}\n")
+
+
+def fee_of(text, maximum):
+    """The fee `text` gives: a whole number of one to three digits from 0
+    to `maximum`; None for any other text."""
+    if not re.fullmatch(r"[0-9]{1,3}", text) or int(text) > maximum:
+        return None
+    return int(text)
+
+
+def developer_fee(registry, value):
+    """The publisher's fee, in percent of each task's base price, held to the
+    image registry's own bound (maximumFee()), which is read first: `value`
+    (DEVELOPER_FEE of .config.json) where it is a whole number from 0 to that
+    bound; where it is unset or empty, the answer at a terminal (an empty
+    answer 0, any other that is no such number asked again), and 0 without a
+    terminal (cli_env.non_interactive), said in one line. A value that is
+    set and is no such number, and a registry that does not answer, end the
+    publish with status 1."""
+    try:
+        maximum = registry.maximum_fee()
+    except Exception as e:
+        print(f"\t\u2718  the image registry {registry.image_registry_address} could not be read: {e}")
+        exit(1)
+    text = "" if value is None else str(value)
+    if text != "":
+        fee = fee_of(text, maximum)
+        if fee is None:
+            print(f"\t\u2718  DEVELOPER_FEE is '{text}', no whole number from 0 to {maximum}, the most the image "
+                  f"registry {registry.image_registry_address} takes (maximumFee()).")
+            exit(1)
+        return fee
+    if cli_env.non_interactive():
+        print("DEVELOPER_FEE is not set and there is no terminal to ask for it: the fee is 0.")
+        return 0
+    while True:
+        answer = input(f"Your fee as the publisher of this image, in % of each task's base price, 0 to {maximum} "
+                       f"(default 0): ").strip()
+        fee = 0 if answer == "" else fee_of(answer, maximum)
+        if fee is not None:
+            return fee
+        print(f"{answer} is no whole number from 0 to {maximum}.")
 
 
 def remove_env(key, env_file=envfile):
@@ -241,8 +284,11 @@ def main():
 
     image_registry.set_private_key(PRIVATE_KEY)
 
+    # The publisher's fee, held to the registry's maximumFee() before
+    # anything is started (no docker, no IPFS node, no send), and kept in
+    # .config.json for the next publish, as the JavaScript publish keeps it.
+    config.write("DEVELOPER_FEE", developer_fee(image_registry, DEVELOPER_FEE))
 
-    
     print("\n\u276f\u276f Initializing")
 
     if image_registry == None:
@@ -284,7 +330,7 @@ def main():
 
     # A build published before goes through the publish again: each step
     # that stands on chain is passed over (pynithy/publish.py), and a
-    # certified image goes on to its reward address and its link.
+    # certified image goes on to its link.
 
     if DAPP_TYPE == "Nodenithy":
         print("Adding prerequisites for Nodenithy...")

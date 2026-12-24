@@ -103,7 +103,7 @@ def test_register_image_set_image_cert_and_the_reward_address_take_the_estimate_
         getRewardAddress=lambda ipfs_hash: types.SimpleNamespace(call=lambda: OWNER))
     monkeypatch.setattr(registry, "image_name_owner", lambda name: None)
     monkeypatch.setattr(registry, "get_image_details", lambda ipfs_hash: None)
-    assert registry.register_image("QmImage", "QmCompose", "") is True
+    assert registry.register_image("QmImage", "QmCompose", "", 0) is True
     monkeypatch.setattr(registry, "get_image_details",
                         lambda ipfs_hash: types.SimpleNamespace(owner=registry.acct.address, public_key=""))
     assert registry.set_image_cert("QmImage", "certificate") is True

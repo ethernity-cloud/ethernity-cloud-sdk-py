@@ -40,6 +40,7 @@ def _run(tmp_path, monkeypatch, answer, env, stored, env_file=None):
     monkeypatch.setattr(pox_check, "read_pox", lambda rpc_url, address, state: (
         "2.0", row.image_registry_contract_address, BlockchainNetworks.get_esr_contract_address(row.name)))
     publish = importlib.import_module("ethernity_cloud_sdk_py.commands.publish")
+    monkeypatch.setattr(publish.image_registry, "maximum_fee", lambda: 15)
     monkeypatch.setattr(publish.image_registry, "check_balance", lambda: 1)
     monkeypatch.setattr(publish.image_registry, "check_image_permissions", lambda: "ok")
     fake = types.ModuleType("ethernity_cloud_sdk_py.commands.pynithy.publish")

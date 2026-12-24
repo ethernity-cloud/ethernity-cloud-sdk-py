@@ -210,8 +210,18 @@ release's.
   where it stood. A network that is neither CAS-attested nor `-unsafe` is
   refused before anything starts: a self-signing image of it would get no
   key set and no certificate. An image certified by an earlier publish is
-  not harvested again: the publish goes on to its reward address
-  (`REWARD_ADDRESS`, set at every run) and its link.
+  not harvested again: the publish goes on to its link. `REWARD_ADDRESS`,
+  where it is set, is held to an address that is not the zero address
+  before the registration is sent, and is set with the registration, before
+  the certificate, at every run, sent only where the registry holds
+  another: the PoX keeps the reward address the registry answers at the
+  first request that names the image, and a request by name needs the
+  certificate. Directly after the registration the RPC can answer from the
+  state before it: the reward address's read answering `Image not found`,
+  the EPC need's simulation reverting `ImageEpcRefused(<hash>, 1)` and the
+  session's simulation reverting `NotImageNameOwner(<project>, 0x0,
+  <wallet>)` are made again every 15 s for up to 600 s before they are taken
+  as refusals.
   The local harvest reads the securelock's output as it comes and ends the
   run, removing its container, once it holds the certificate and the
   `SUITE2_KEY:0051:` line, or 900 s after it began. On a CAS-attested
@@ -230,7 +240,9 @@ release's.
   or yes) the question cannot be asked: the publish stops with status 2 and
   says to set `ECLD_REMOTE_CERT_EXTRACTION=always`. The service's answer is
   read by its two members: `publicKey`, the certificate, and `suite2Key`, the
-  harvest's line.
+  harvest's line. `ECLD_ASSUME_YES` and `ECLD_NON_INTERACTIVE` are on for
+  `1`, `true` or `yes`, in any case, in every command that reads them; any
+  other text is off.
 
   The fixed start: `build/securelock/fixed-start/fixed_start.c` is linked into
   the extension the signer measures (`/lib/libbinary-fs.so`) with the
@@ -352,8 +364,13 @@ release's.
   `DEVELOPER_FEE` in `.config.json` is your fee as the image's publisher, in
   percent of each task's base price (the node's price): the network adds it to
   what the dApp user pays and pays it to the image's reward address when the
-  task is validated. Default 0; the registry accepts up to 15, and the fee is
-  fixed once the image is registered. The reward address is the publishing
+  task is validated. Its bound is the registry's own, `maximumFee()` (15 on
+  ECImageRegistryV4), read before anything is started: a `DEVELOPER_FEE`
+  that is no whole number from 0 to it ends the publish with nothing
+  started. Unset or empty, it is asked at a terminal (an empty answer is 0,
+  any other outside the bound is asked again) and is 0 without one, said in
+  one line; the publish keeps it in `.config.json`. The fee is fixed once
+  the image is registered. The reward address is the publishing
   wallet unless `REWARD_ADDRESS` names another one; the image's owner can
   change it later with the registry's `changeImageRewardAddress`.
 

@@ -404,6 +404,18 @@ def test_the_rendered_dockerfile_links_the_launcher_with_the_session_s_name_and_
     assert f"ENV SECURELOCK_SESSION={SESSION_NAME}" in lines
 
 
+@pytest.mark.parametrize("network, word, session", [
+    ("BLOXBERG_TESTNET", "testnet_cas", "demo_SECURELOCK_V3_testnet_1"),
+    ("BLOXBERG_TESTNET_UNSAFE", "testnet", "demo_SECURELOCK_V3_testnet_unsafe_1"),
+])
+def test_the_securelock_bakes_its_row_s_word_and_its_session_keeps_the_name_s_form(network, word, session):
+    member = BlockchainNetworks.get_details_by_enum_name(network)
+    assert f"demo_SECURELOCK_V3_{member.session_tag}_1" == session
+    lines = build.render_securelock_dockerfile(_read(DOCKERFILE), network, session, _trustedzone_image(network),
+                                               "1G", NO_ESR, not member.is_unsafe).split("\n")
+    assert f"ENV NETWORK_TYPE={word}" in lines and f"ENV SECURELOCK_SESSION={session}" in lines
+
+
 @pytest.mark.parametrize("session", ["a b", 'a"b', "a'b", "a\\b", "a$b", "a/b", "a\nb", ""])
 def test_a_session_name_that_is_not_letters_digits_dots_dashes_and_underscores_is_not_rendered(session):
     with pytest.raises(ValueError, match="the session name"):

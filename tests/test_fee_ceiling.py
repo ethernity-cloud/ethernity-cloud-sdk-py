@@ -348,6 +348,7 @@ def _ecld_publish(monkeypatch, tmp_path, capsys, network, w3):
     monkeypatch.setattr(publish.pox_check, "require", lambda name, esr_enabled: BlockchainNetworks[name])
     monkeypatch.setattr(publish, "image_registry", registry)
     reached, sent = [], []
+    monkeypatch.setattr(registry, "maximum_fee", lambda: 15)
     monkeypatch.setattr(registry, "check_image_permissions", lambda: reached.append("ownership check") or True)
 
     def publish_script(private_key):

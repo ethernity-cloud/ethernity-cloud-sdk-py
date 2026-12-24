@@ -99,7 +99,7 @@ def registry(url, module):
     found.image_registry_contract = found.provider.eth.contract(address=Web3.to_checksum_address(REGISTRY),
                                                                 abi=found.image_registry_abi)
     found.sent = []
-    found._send = lambda builder, label: found.sent.append((builder.fn_name, builder.args))
+    found._send = lambda builder, label, **retry: found.sent.append((builder.fn_name, builder.args))
     return found
 
 

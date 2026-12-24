@@ -97,13 +97,19 @@ def _registry(provider_url, registry_address):
     return reg, store, total
 
 
-def _endpoints_of(reg, store, index):
-    """The usable endpoints of validator `index` as (host, ENCLAVE port), or
-    none when it is not an active validator."""
+def _multiaddrs_of(reg, store, index):
+    """The multiaddrs validator `index` publishes, or none when it is not an
+    active validator."""
     v = reg.functions.validatorSet(index).call()
     if not reg.functions.isValidator(v).call():
         return []
-    return [p for p in map(parse_multiaddr, store.functions.multiaddrsOf(v).call()) if p is not None]
+    return list(store.functions.multiaddrsOf(v).call())
+
+
+def _endpoints_of(reg, store, index):
+    """The usable endpoints of validator `index` as (host, ENCLAVE port), or
+    none when it is not an active validator."""
+    return [p for p in map(parse_multiaddr, _multiaddrs_of(reg, store, index)) if p is not None]
 
 
 def resolve_cas(provider_url, registry_address, probe_timeout=10, start_at=None):
@@ -139,19 +145,32 @@ def cas_address_for(provider_url, registry_address):
     return resolved
 
 
+# The kinds of endpoint the shipped compose names a CAS by: the agent's compose
+# takes a host name or an IPv4 address alone.
+PUBLISHED_KINDS = ("dns4", "ip4")
+
+
 def published_cas_address(provider_url, registry_address):
     """The CAS the shipped compose names: `ECLD_CAS_ADDR` when set, else
-    `host:port` (the ENCLAVE port) of the first active validator in registry
-    order, unprobed. Exits with the reason when neither yields one."""
+    `host:port` (the ENCLAVE port) of the first endpoint of a PUBLISHED_KINDS
+    kind of the active validators in registry order, unprobed; an endpoint
+    of another kind is passed over. Exits with the reason when neither
+    yields one, naming the endpoints found."""
     override = os.environ.get("ECLD_CAS_ADDR", "").strip()
     if override:
         return override
     if not registry_address:
         raise SystemExit("no ValidatorRegistry is known for this network and ECLD_CAS_ADDR is not set")
     reg, store, total = _registry(provider_url, registry_address)
+    found = []
     for index in range(total):
-        endpoints = _endpoints_of(reg, store, index)
-        if endpoints:
-            host, port = endpoints[0]
-            return f"{host}:{port}"
-    raise SystemExit(f"no active validator in {registry_address} publishes a usable endpoint")
+        for multiaddr in _multiaddrs_of(reg, store, index):
+            endpoint = parse_multiaddr(multiaddr)
+            if endpoint is None:
+                continue
+            kind = [part for part in str(multiaddr).split("/") if part][0]
+            if kind in PUBLISHED_KINDS:
+                return f"{endpoint[0]}:{endpoint[1]}"
+            found.append(f"/{kind}/{endpoint[0]}/tcp/{endpoint[1]}")
+    raise SystemExit(f"no active validator in {registry_address} publishes a /dns4 or /ip4 endpoint "
+                     f"(found {', '.join(found) if found else 'none'})")

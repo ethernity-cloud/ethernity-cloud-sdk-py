@@ -29,7 +29,8 @@ TRUSTEDZONES = {
 
 def test_the_table_holds_the_pox_2_0_testnets_and_their_twins_and_no_mainnet():
     assert [member.name for member in BlockchainNetworks] == list(TRUSTEDZONES)
-    assert all(member.network_type == "testnet" for member in BlockchainNetworks)
+    assert {member.name: member.network_type for member in BlockchainNetworks} == {
+        name: "testnet" if name.endswith("_UNSAFE") else "testnet_cas" for name in TRUSTEDZONES}
     assert sorted(RUNNER_NETWORKS) == sorted(TRUSTEDZONES)
     assert ONE_X_PACKAGE == 'pip install "ethernity-cloud-sdk-py<2"'
 
@@ -69,8 +70,9 @@ def test_the_unsafe_testnet_shares_the_testnet_chain():
     safe = BlockchainNetworks.BLOXBERG_TESTNET
     unsafe = BlockchainNetworks.BLOXBERG_TESTNET_UNSAFE
     assert unsafe is not safe, "a member with the same values would be an alias"
-    for field in ("network", "network_type", "rpc_url", "chain_id"):
+    for field in ("network", "rpc_url", "chain_id"):
         assert getattr(unsafe, field) == getattr(safe, field), field
+    assert (safe.network_type, unsafe.network_type) == ("testnet_cas", "testnet")
 
 
 def test_the_unsafe_testnet_has_no_cas():
@@ -113,6 +115,13 @@ def test_the_securelock_is_registered_as_project_unsafe():
 def test_the_two_variants_never_share_a_session_name():
     assert BlockchainNetworks.BLOXBERG_TESTNET.session_tag == "testnet"
     assert BlockchainNetworks.BLOXBERG_TESTNET_UNSAFE.session_tag == "testnet_unsafe"
+    for member in BlockchainNetworks:
+        assert member.session_tag == ("testnet_unsafe" if member.is_unsafe else "testnet"), member.name
+
+
+def test_ethereum_sepolia_and_its_twin_take_the_javascript_row_s_rpc():
+    for member in (BlockchainNetworks.ETHEREUM_SEPOLIA, BlockchainNetworks.ETHEREUM_SEPOLIA_UNSAFE):
+        assert member.rpc_url == "https://sepolia.gateway.tenderly.co", member.name
 
 
 def test_run_resolves_each_network_to_the_runners():

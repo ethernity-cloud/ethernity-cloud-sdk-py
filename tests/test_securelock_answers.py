@@ -502,6 +502,16 @@ def test_a_challenge_no_endpoint_answers_ends_the_check_unanswered(mods, monkeyp
                                                   "http://abc.onion:9081/attest/session"]
 
 
+def test_a_member_that_publishes_ip6_and_dns4_gives_one_origin_the_dns4_one(mods, monkeypatch):
+    member = _Member([(503, b"")])
+    app, _, unanswered = _cas_app(mods, monkeypatch, member,
+                                  multiaddrs=["/ip6/fd00::5/tcp/19766", "/dns4/cas.example/tcp/19767"])
+    with pytest.raises(unanswered):
+        app.verify_cas_attestation()
+    assert [url for url, _, _ in member.urls] == ["http://cas.example:9083/attest/session"]
+    assert app._cas_endpoints_from_chain(CAS) == ["http://cas.example:9083"]
+
+
 def test_the_endpoints_read_not_answered_is_made_again_and_no_answer_of_three_ends_the_check(mods, monkeypatch):
     member = _Member(["quote"])
     app, _, unanswered = _cas_app(mods, monkeypatch, member)

@@ -170,7 +170,7 @@ def test_pinned_is_pin_ls_of_a_recursive_pin_under_the_client_s_header(monkeypat
 
 # ------------------------------------------------------------- a publish run again
 
-SENDS = ["registerImage", "register", "setImageKeySet", "setImageCert", "changeImageRewardAddress", "linkImage"]
+SENDS = ["registerImage", "changeImageRewardAddress", "register", "setImageKeySet", "setImageCert", "linkImage"]
 
 
 @pytest.mark.parametrize("stopped_after", SENDS)
@@ -189,10 +189,15 @@ def test_a_publish_stopped_after_a_send_and_run_again_makes_one_registration_and
     # Harvested once more where the run stopped between the harvest and the
     # certificate; a certified image is harvested no more.
     assert chain.steps.count("harvest") == (2 if stopped_after == "setImageKeySet" else 1)
+    # The reward address is set with the registration, before the
+    # certificate, at every run.
+    rewards = [index for index, step in enumerate(chain.steps) if step == "reward"]
+    assert rewards and all(chain.steps[index - 1] == "register" for index in rewards)
+    assert rewards[0] < chain.steps.index("cert")
 
 
-def test_a_certified_image_goes_on_to_its_reward_address_and_its_link(monkeypatch, tmp_path, capsys,
-                                                                      securelock_image):
+def test_a_certified_image_goes_on_to_its_link_its_reward_address_set_with_the_registration(
+        monkeypatch, tmp_path, capsys, securelock_image):
     publish = _publish_module(monkeypatch, tmp_path)
     chain = _Chain()
     assert _two_step_publish(monkeypatch, publish, tmp_path, chain, securelock_image)[0] is None
@@ -200,13 +205,26 @@ def test_a_certified_image_goes_on_to_its_reward_address_and_its_link(monkeypatc
     del chain.sends[:]
     publish.config.write("REWARD_ADDRESS", REWARD)
     assert _two_step_publish(monkeypatch, publish, tmp_path, chain, securelock_image)[0] is None
-    assert f"{IMAGE_CID} is certified: the publish goes on to its reward address and its link" in capsys.readouterr().out
-    assert chain.steps == ["register", ("epc", IMAGE_CID, 1), "session", "reward", "link"]
+    assert f"{IMAGE_CID} is certified: the publish goes on to its link\n" in capsys.readouterr().out
+    assert chain.steps == ["register", "reward", ("epc", IMAGE_CID, 1), "session", "link"]
     assert chain.sends == ["changeImageRewardAddress", "linkImage"]
     chain.steps.clear()
     del chain.sends[:]
     assert _two_step_publish(monkeypatch, publish, tmp_path, chain, securelock_image)[0] is None
-    assert chain.steps[-2:] == ["reward", "link"] and chain.sends == ["linkImage"]
+    assert chain.steps[:2] == ["register", "reward"] and chain.sends == ["linkImage"]
+
+
+@pytest.mark.parametrize("reward, refusal", [
+    ("0x" + "00" * 20, "REWARD_ADDRESS is the zero address; leave it empty to be paid at the publishing wallet"),
+    ("0x1234", "REWARD_ADDRESS 0x1234 is not an address"),
+    ("0x" + "gg" * 20, "is not an address"),
+])
+def test_a_zero_or_malformed_reward_address_is_refused_before_a_send(monkeypatch, tmp_path, capsys,
+                                                                     securelock_image, reward, refusal):
+    publish = _publish_module(monkeypatch, tmp_path, REWARD_ADDRESS=reward)
+    chain = _Chain()
+    assert _two_step_publish(monkeypatch, publish, tmp_path, chain, securelock_image)[0] == 1
+    assert chain.sends == [] and chain.steps == [] and refusal in capsys.readouterr().out
 
 
 # ------------------------------------------------------------- the members' REST port

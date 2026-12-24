@@ -13,9 +13,11 @@ from web3.middleware import ExtraDataToPOAMiddleware
 from eth_account import Account
 
 from pathlib import Path
+from eth_abi import decode
 from ethernity_cloud_sdk_py.commands import fees
 from ethernity_cloud_sdk_py.commands.config import Config, config
 from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
+from ethernity_cloud_sdk_py.commands.pynithy import replica_lag
 
 config = Config(Path(".config.json").resolve())
 config.load()
@@ -43,6 +45,21 @@ class RegistryRefusal(Exception):
 # revert SeedingOpen(), until its owner calls closeSeeding.
 SEEDING_ABI = [{"type": "function", "name": "seedingOpen", "stateMutability": "view",
                 "inputs": [], "outputs": [{"name": "", "type": "bool"}]}]
+
+
+def reward_address_of(text):
+    """REWARD_ADDRESS's `text`: where the image's developer fee is paid when
+    it is not the publishing wallet, checksummed; "" where it is unset or
+    empty. Raises ValueError for a text that is no address and for the zero
+    address, which the registry refuses."""
+    value = str(text or "").strip()
+    if not value:
+        return ""
+    if not Web3.is_address(value):
+        raise ValueError(f"REWARD_ADDRESS {value} is not an address")
+    if int(value, 16) == 0:
+        raise ValueError("REWARD_ADDRESS is the zero address; leave it empty to be paid at the publishing wallet")
+    return Web3.to_checksum_address(value)
 
 
 def seeding_refusal(address):
@@ -451,11 +468,20 @@ class ImageRegistry:
         except ContractLogicError:
             return None
 
-    def record_epc_need(self, ipfs_hash, units):
+    def maximum_fee(self):
+        """The most DEVELOPER_FEE the registry takes, in percent of a task's
+        base price (maximumFee()). A node that does not answer and a call
+        that reverts raise."""
+        return int(self.image_registry_contract.functions.maximumFee().call())
+
+    def record_epc_need(self, ipfs_hash, units, sleep=time.sleep, now=time.monotonic):
         """Records the publish's EPC need of `units` for the registered image
         `ipfs_hash` (epc_step), with setImageEpcUnits from the publishing
         wallet. Returns what the developer is told, "" for nothing; raises
-        when a need recorded already differs."""
+        when a need recorded already differs. Simulated directly after the
+        registration, setImageEpcUnits reverting ImageEpcRefused(ipfs_hash,
+        1) is an answer from the state before it and is simulated again
+        (_send, `sleep` and `now` the pause and the clock)."""
         address = self.image_registry_address
         recorded = self.image_epc_units(ipfs_hash)
         step = epc_step(recorded, units)
@@ -469,7 +495,9 @@ class ImageRegistry:
             return f"The EPC need of {ipfs_hash} is recorded: {recorded} units of {EPC_UNIT_MIB} MiB."
         if step == "write":
             self._send(self.image_registry_contract.functions.setImageEpcUnits(ipfs_hash, units),
-                       f"Recording the EPC need of {ipfs_hash}")
+                       f"Recording the EPC need of {ipfs_hash}",
+                       stale=lambda error: self.custom_error(error) == ("ImageEpcRefused", (ipfs_hash, 1)),
+                       sleep=sleep, now=now)
             return (f"The EPC need of {ipfs_hash} is recorded: {units} units of {EPC_UNIT_MIB} MiB "
                     f"({units * EPC_UNIT_MIB} MiB).")
         if recorded is None and units > 1:
@@ -557,28 +585,66 @@ class ImageRegistry:
         except ContractLogicError:
             return None
 
-    def _send(self, function, label):
+    def custom_error(self, error):
+        """(name, arguments) of the registry's custom error the revert
+        `error` carries in its data (the bloxberg node's "Reverted 0x..."
+        among them), or None for any other revert."""
+        data = getattr(error, "data", None)
+        if isinstance(data, (bytes, bytearray)):
+            data = "0x" + bytes(data).hex()
+        if not isinstance(data, str):
+            return None
+        data = data.removeprefix("Reverted ")
+        if not data.startswith("0x") or len(data) < 10:
+            return None
+        for entry in self.image_registry_abi:
+            if entry.get("type") != "error":
+                continue
+            types = [argument["type"] for argument in entry["inputs"]]
+            selector = Web3.keccak(text=f"{entry['name']}({','.join(types)})")[:4].hex().removeprefix("0x")
+            if data[2:10].lower() == selector:
+                try:
+                    return entry["name"], tuple(decode(types, bytes.fromhex(data[10:])))
+                except Exception:
+                    return None
+        return None
+
+    def _reason(self, error):
+        """The registry's reason of the revert `error`: its custom error and
+        arguments where it carries one, else its text."""
+        custom = self.custom_error(error)
+        if custom is None:
+            return str(error)
+        return f"{custom[0]}({', '.join(str(argument) for argument in custom[1])})"
+
+    def _send(self, function, label, stale=lambda error: False, sleep=time.sleep, now=time.monotonic):
         """Sign and send `function` (a contract function) from the publishing
         wallet with its gas estimate plus 30% (_gas_limit), waiting for its
         receipt; a transaction that reverts raises. The call is simulated
-        first, which reports the registry's reason for a refusal. A
-        simulation that reverts or an estimate the node does not give raises
-        RegistryRefusal, with nothing signed or sent."""
+        first, which reports the registry's reason for a refusal; a revert
+        for which stale(error) is true is an answer from the state before a
+        mined send and is simulated again (replica_lag.until_current, `sleep`
+        and `now` its pause and clock). A simulation that reverts or an
+        estimate the node does not give raises RegistryRefusal, with nothing
+        signed or sent."""
         try:
-            function.call({"from": self.acct.address})
+            replica_lag.until_current(lambda: function.call({"from": self.acct.address}),
+                                      lambda error: isinstance(error, ContractLogicError) and stale(error),
+                                      sleep=sleep, now=now)
         except ContractLogicError as e:
-            raise RegistryRefusal(f"{label}: the image registry refuses it ({e})")
+            raise RegistryRefusal(f"{label}: the image registry refuses it ({self._reason(e)})")
         gas_limit = self._gas_limit(function, label)
         txn = function.build_transaction(self._transaction_options(gas_limit))
         signed = self.provider.eth.account.sign_transaction(txn, private_key=self.private_key)
         print(f"\t   {label}: transaction 0x{signed.hash.hex()}")
         return self.process_transaction(signed)
 
-    def register_image(self, ipfs_hash, docker_compose_hash, ipfs_peer):
+    def register_image(self, ipfs_hash, docker_compose_hash, ipfs_peer, fee):
         """Record the securelock on a V2 registry before its certificate
         exists: name, protocol version v3, compose, session, the publisher's
-        fee and the IPFS node that holds the image (`ipfs_peer`, a multiaddr
-        or an empty string). A hash this wallet already registered with the
+        fee (`fee`, percent of a task's base price, held to maximumFee()
+        before the publish starts) and the IPFS node that holds the image
+        (`ipfs_peer`, a multiaddr or an empty string). A hash this wallet already registered with the
         same name, compose and session is left as it is; a hash another
         wallet registered is refused, and so is a name another wallet owns.
         The record cannot be changed, so a hash registered with another
@@ -605,11 +671,10 @@ class ImageRegistry:
         if name_owner is not None and int(name_owner, 16) != 0 and name_owner.lower() != self.acct.address.lower():
             raise Exception(f"the image name {self.enclave_name_securelock} belongs to {name_owner}; "
                             f"publish under another PROJECT_NAME")
-        fee = int(config.read("DEVELOPER_FEE") or 0)
         self._send(
             self.image_registry_contract.functions.registerImage(
                 ipfs_hash, self.securelock_version, self.enclave_name_securelock,
-                docker_compose_hash, session, fee, ipfs_peer or ""),
+                docker_compose_hash, session, int(fee), ipfs_peer or ""),
             f"Registering {self.enclave_name_securelock} {self.securelock_version} as {ipfs_hash}")
         return True
 
@@ -644,16 +709,18 @@ class ImageRegistry:
                 raise Exception(f"{ipfs_hash} is not registered")
             time.sleep(15)
 
-    def set_reward_address(self, ipfs_hash, reward_address):
-        """Name where the image's developer fee is paid. The registry records
-        the publishing wallet at registration; only the image's owner, the
-        publisher, changes it. ECImageRegistryV3 refuses the zero address, so
-        it is refused here before any transaction."""
-        reward_address = self.provider.to_checksum_address(reward_address)
-        if int(reward_address, 16) == 0:
-            raise Exception("REWARD_ADDRESS is the zero address; leave it empty to be paid at the publishing wallet")
-        current = self.image_registry_contract.functions.getRewardAddress(ipfs_hash).call()
-        if current == reward_address:
+    def set_reward_address(self, ipfs_hash, reward_address, sleep=time.sleep, now=time.monotonic):
+        """Name `reward_address` (reward_address_of's answer) where the
+        image's developer fee is paid, sent only where the registry answers
+        another (getRewardAddress). The registry records the publishing
+        wallet at registration; only the image's owner, the publisher,
+        changes it. Read directly after the registration, `Image not found`
+        is an answer from the state before it and is read again
+        (replica_lag.until_current, `sleep` and `now` its pause and clock)."""
+        current = replica_lag.until_current(
+            lambda: self.image_registry_contract.functions.getRewardAddress(ipfs_hash).call(),
+            lambda error: "Image not found" in str(error), sleep=sleep, now=now)
+        if str(current).lower() == reward_address.lower():
             print(f"\t✔  reward address is already {reward_address}")
             return
         self._send(
