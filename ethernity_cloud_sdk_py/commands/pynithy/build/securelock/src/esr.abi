@@ -1,71 +1,23 @@
 [
   {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "pox_",
+        "type": "address"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "constructor"
+  },
+  {
     "inputs": [],
     "name": "BadSignature",
     "type": "error"
   },
   {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "index",
-        "type": "uint256"
-      },
-      {
-        "internalType": "bytes",
-        "name": "reason",
-        "type": "bytes"
-      }
-    ],
-    "name": "BatchEntryFailed",
-    "type": "error"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "index",
-        "type": "uint256"
-      }
-    ],
-    "name": "BatchEntryOutOfGas",
-    "type": "error"
-  },
-  {
     "inputs": [],
-    "name": "EmptyBatch",
-    "type": "error"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "stored",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "given",
-        "type": "uint256"
-      }
-    ],
-    "name": "NonceOutOfOrder",
-    "type": "error"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "expected",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "actual",
-        "type": "uint256"
-      }
-    ],
-    "name": "RelayNonceMismatch",
+    "name": "NotPox",
     "type": "error"
   },
   {
@@ -98,38 +50,10 @@
   {
     "inputs": [
       {
-        "internalType": "bytes32",
-        "name": "key",
-        "type": "bytes32"
+        "internalType": "uint256",
+        "name": "orderId",
+        "type": "uint256"
       },
-      {
-        "internalType": "uint8",
-        "name": "kind",
-        "type": "uint8"
-      },
-      {
-        "internalType": "bytes32",
-        "name": "digest",
-        "type": "bytes32"
-      },
-      {
-        "internalType": "uint64",
-        "name": "expectedVersion",
-        "type": "uint64"
-      },
-      {
-        "internalType": "uint56",
-        "name": "nonce",
-        "type": "uint56"
-      }
-    ],
-    "name": "commit",
-    "outputs": [],
-    "stateMutability": "nonpayable",
-    "type": "function"
-  },
-  {
-    "inputs": [
       {
         "internalType": "address",
         "name": "enclave",
@@ -156,14 +80,9 @@
         "type": "uint64"
       },
       {
-        "internalType": "uint64",
-        "name": "relayNonce",
-        "type": "uint64"
-      },
-      {
-        "internalType": "uint56",
-        "name": "nonce",
-        "type": "uint56"
+        "internalType": "bytes32",
+        "name": "previousDigest",
+        "type": "bytes32"
       }
     ],
     "name": "commitDigest",
@@ -180,6 +99,11 @@
   {
     "inputs": [
       {
+        "internalType": "uint256",
+        "name": "orderId",
+        "type": "uint256"
+      },
+      {
         "internalType": "address",
         "name": "enclave",
         "type": "address"
@@ -205,78 +129,19 @@
         "type": "uint64"
       },
       {
-        "internalType": "uint64",
-        "name": "relayNonce",
-        "type": "uint64"
-      },
-      {
-        "internalType": "uint56",
-        "name": "nonce",
-        "type": "uint56"
-      },
-      {
         "internalType": "bytes",
         "name": "signature",
         "type": "bytes"
       }
     ],
     "name": "commitFor",
-    "outputs": [],
-    "stateMutability": "nonpayable",
-    "type": "function"
-  },
-  {
-    "inputs": [
+    "outputs": [
       {
-        "internalType": "address",
-        "name": "enclave",
-        "type": "address"
-      },
-      {
-        "components": [
-          {
-            "internalType": "bytes32",
-            "name": "key",
-            "type": "bytes32"
-          },
-          {
-            "internalType": "uint8",
-            "name": "kind",
-            "type": "uint8"
-          },
-          {
-            "internalType": "bytes32",
-            "name": "digest",
-            "type": "bytes32"
-          },
-          {
-            "internalType": "uint64",
-            "name": "expectedVersion",
-            "type": "uint64"
-          },
-          {
-            "internalType": "uint64",
-            "name": "relayNonce",
-            "type": "uint64"
-          },
-          {
-            "internalType": "uint56",
-            "name": "nonce",
-            "type": "uint56"
-          },
-          {
-            "internalType": "bytes",
-            "name": "signature",
-            "type": "bytes"
-          }
-        ],
-        "internalType": "struct EnclaveStateRegistry.Commit[]",
-        "name": "commits",
-        "type": "tuple[]"
+        "internalType": "uint64",
+        "name": "version",
+        "type": "uint64"
       }
     ],
-    "name": "commitForBatch",
-    "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
   },
@@ -312,30 +177,6 @@
         "internalType": "bool",
         "name": "",
         "type": "bool"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "address",
-        "name": "enclave",
-        "type": "address"
-      },
-      {
-        "internalType": "bytes32",
-        "name": "key",
-        "type": "bytes32"
-      }
-    ],
-    "name": "getNonce",
-    "outputs": [
-      {
-        "internalType": "uint56",
-        "name": "",
-        "type": "uint56"
       }
     ],
     "stateMutability": "view",
@@ -510,24 +351,13 @@
     "type": "function"
   },
   {
-    "inputs": [
-      {
-        "internalType": "address",
-        "name": "enclave",
-        "type": "address"
-      },
-      {
-        "internalType": "bytes32",
-        "name": "key",
-        "type": "bytes32"
-      }
-    ],
-    "name": "relayNonce",
+    "inputs": [],
+    "name": "pox",
     "outputs": [
       {
-        "internalType": "uint64",
+        "internalType": "address",
         "name": "",
-        "type": "uint64"
+        "type": "address"
       }
     ],
     "stateMutability": "view",
@@ -571,12 +401,6 @@
         "internalType": "uint256",
         "name": "sequence",
         "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint56",
-        "name": "nonce",
-        "type": "uint56"
       },
       {
         "indexed": false,
