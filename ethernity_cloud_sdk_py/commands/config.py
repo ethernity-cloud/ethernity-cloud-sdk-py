@@ -88,6 +88,10 @@ class Config:
     def write_esr(self, esr):
         return self.write("ESR", esr)
 
+    def saved_state(self):
+        """Whether the project keeps saved state: ESR.enabled (read_esr)."""
+        return bool(self.read_esr().get("enabled"))
+
     def read_execution(self):
         """The EXECUTION block, complete: its string values parsed per key
         (execution.parse_block) over execution.DEFAULTS (a .config.json

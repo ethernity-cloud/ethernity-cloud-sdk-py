@@ -6,6 +6,16 @@ runner (ethernity_cloud_runner_py.EthernityCloudRunner) end to end: encrypt
 the payload, add the request on chain, hand its files to the IPFS API --ipfs
 names, wait for a node to process it, download and decrypt the result.
 
+Where the project keeps saved state (.config.json ESR.enabled) and the
+securelock is the project's own (no --securelock, or the name ecld-run takes
+without it), the payload is held to a plain task's form of the securelock's
+payload_form with the names the text of src/serverless/backend.py gives: one
+call of a function of the backend, or of the SDK's result and read calls,
+with literal values. A payload outside it ends ecld-run with status 2 before
+a key is asked for and before anything is read from the chain or sent
+(NOT_ONE_CALL). The backend is not loaded. Without saved state, or with
+--securelock of another dApp, the payload is sent as given.
+
 Where ecld-test answers "does my CALL work?", ecld-run answers "does it work on
 the network, on the enclave I published?" -- it costs gas and needs a funded
 key.
@@ -93,6 +103,14 @@ SESSION_LATER = ("a session through ecld-run comes with a later version of this 
                  "session calls, EthernityCloudRunner.run_session() and the session's send_input(), poll_outputs() "
                  "and close(). Nothing was read from the chain or sent.")
 
+# The end of a run of a dApp that keeps saved state whose payload is outside
+# the form (payload_form).
+NOT_ONE_CALL = ("this dApp keeps saved state: its payload is one call of a function of src/serverless/backend.py, "
+                "or of the SDK's result and read calls, with literal values, as in hello(\"World\"). "
+                "Nothing was sent.")
+# The backend whose text gives the names a payload may call.
+BACKEND_FILE = os.path.join("src", "serverless", "backend.py")
+
 # The refusal of a run that names no IPFS API.
 NO_IPFS = ("a request's files go to an IPFS API you name: pass --ipfs <Kubo RPC API URL>, e.g. "
            "http://127.0.0.1:5001 (with --ipfs-token / ECLD_IPFS_TOKEN where it takes writes with a token). "
@@ -144,6 +162,22 @@ def _trustedzone_for(member, cfg):
         return None
     template = member.template_image.get(_cfg_or_env(cfg, "DAPP_TYPE") or "Pynithy")
     return template.trusted_zone_image if template else None
+
+
+def _own_securelock(given, member, project):
+    """Whether the securelock a run sends to is the project's own: no
+    --securelock is `given`, or it is the name ecld-run takes without one."""
+    own = member.securelock_name(project) if (member is not None and project) else project
+    return not given or (bool(own) and given == own)
+
+
+def _outside_the_form(code):
+    """Whether `code` is outside a plain task's form of the securelock's
+    payload_form, with the names the text of BACKEND_FILE gives (none where
+    it cannot be read)."""
+    from ethernity_cloud_sdk_py.commands.test import load_payload_form
+    form = load_payload_form()
+    return form.held(code, dict.fromkeys(form.backend_file_names(BACKEND_FILE))) is None
 
 
 def _resolve_network(explicit, cfg, member=None):
@@ -379,7 +413,8 @@ def build_parser():
         description="Submit a payload to the Ethernity Cloud network and print the result "
                     "(costs gas; needs a funded key). Local sibling: ecld-test.",
     )
-    parser.add_argument("code", nargs="*", help="payload code string, e.g. 'hello(\"World\")'")
+    parser.add_argument("code", nargs="*", help="payload, e.g. 'hello(\"World\")': on a project that keeps saved "
+                        "state one call of a backend function with literal values, else a script")
     parser.add_argument("--file", "-f", help="read the payload from a file instead")
     parser.add_argument("--input", "-i", dest="input_file",
                         help="file whose content becomes ___etny_data_set___")
@@ -530,6 +565,10 @@ def main(argv=None):
         parser.error(str(e))
     if run_execution["mode"] == "session":
         print(f"ecld-run: {SESSION_LATER}", file=sys.stderr, flush=True)
+        return 2
+    if (cfg is not None and cfg.saved_state() and _own_securelock(args.securelock, member, project)
+            and _outside_the_form(code)):
+        print(f"ecld-run: {NOT_ONE_CALL}", file=sys.stderr, flush=True)
         return 2
     relays_per_hour = _relays_per_hour(args, run_execution)
 

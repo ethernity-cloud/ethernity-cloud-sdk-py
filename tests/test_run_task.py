@@ -6,8 +6,11 @@ EXECUTION block of .config.json, the EXEC_* variables over it, the flags
 over both) and the runner's settings each flag gives, under the runner's
 names. Without --bid-wei the bid is the runner's quote_task's, printed with
 the price and the escrow before the request; with --json the standard
-output holds the result's JSON alone; --timeout has no default. No chain
-and no network: the runner is replaced."""
+output holds the result's JSON alone; --timeout has no default. On a
+project that keeps saved state the payload of the project's own securelock
+is held to the form of the securelock's payload_form before a key is asked
+for and ends ecld-run with status 2 outside it. No chain and no network: the
+runner is replaced."""
 import json
 
 import pytest
@@ -489,3 +492,64 @@ def test_the_runners_refusal_ends_ecld_run_with_exit_1_and_its_message(ecld_run,
     err = capsys.readouterr().err
     assert "status    : ERROR" in err
     assert f"error     : {refusal}" in err
+
+
+# ------------------------------------------------------------------ a dApp that keeps saved state
+
+NOT_ONE_CALL = ('ecld-run: this dApp keeps saved state: its payload is one call of a function of '
+                'src/serverless/backend.py, or of the SDK\'s result and read calls, with literal values, as in '
+                'hello("World"). Nothing was sent.\n')
+
+
+@pytest.fixture
+def saved_state_project(ecld_run, tmp_path, monkeypatch):
+    """The fixture's runner in a project named demo whose .config.json keeps
+    saved state (`enabled`) and whose backend defines hello; run(*argv,
+    payload) is ecld-run over it with the keys asked recorded in `keys`."""
+    (tmp_path / "src" / "serverless").mkdir(parents=True)
+    (tmp_path / "src" / "serverless" / "backend.py").write_text('def hello(msg="World"):\n    return "Hello " + msg\n',
+                                                                encoding="utf-8")
+    keys = []
+    monkeypatch.setattr(run, "_resolve_private_key", lambda cfg: keys.append(cfg) or KEY)
+
+    def ecld_run_over(*argv, enabled=True):
+        (tmp_path / ".config.json").write_text(json.dumps({
+            "PROJECT_NAME": "demo", "BLOCKCHAIN_NETWORK": "BLOXBERG_TESTNET", "ESR": {"enabled": enabled}}),
+            encoding="utf-8")
+        _Runner.state, _Runner.result = SUCCESS
+        _Runner.run_args = _Runner.run_kwargs = None
+        _Runner.calls = []
+        _Runner.quote = QUOTE
+        keys.clear()
+        return run.main(["--network", "BLOXBERG_TESTNET", "--ipfs", IPFS, *argv])
+    ecld_run_over.keys = keys
+    return ecld_run_over
+
+
+@pytest.mark.parametrize("payload", ["import os", "hello(open('x').read())", "f()", "hello('a'); hello('b')"])
+@pytest.mark.parametrize("securelock", [[], ["--securelock", "demo"]], ids=["the project's own", "named as its own"])
+def test_a_payload_outside_the_form_of_a_dapp_with_saved_state_ends_2_before_a_key_or_the_runner(
+        saved_state_project, capsys, payload, securelock):
+    assert saved_state_project(*securelock, payload) == 2
+    out, err = capsys.readouterr()
+    assert err == NOT_ONE_CALL and out == ""
+    assert _Runner.calls == [] and saved_state_project.keys == []
+
+
+@pytest.mark.parametrize("payload", ['hello("World")', "hello()", "___etny_result___(hello('x'))", "esr_fetch('k')"])
+def test_a_payload_inside_the_form_is_sent(saved_state_project, payload):
+    assert saved_state_project(payload) == 0
+    assert _Runner.run_args[3] == payload and len(saved_state_project.keys) == 1
+
+
+def test_without_saved_state_or_with_another_dapp_s_securelock_a_script_is_sent(saved_state_project):
+    script = "import os\nhello('x')\n"
+    assert saved_state_project(script, enabled=False) == 0 and _Runner.run_args[3] == script
+    assert saved_state_project("--securelock", "other", script) == 0 and _Runner.run_args[3] == script
+    assert _Runner.run_args[1] == "other"
+
+
+def test_without_a_config_nothing_is_checked(ecld_run):
+    _Runner.state, _Runner.result = SUCCESS
+    assert run.main(["--network", "BLOXBERG_TESTNET", "--securelock", "demo", "--ipfs", IPFS, "import os"]) == 0
+    assert _Runner.run_args[3] == "import os"

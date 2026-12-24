@@ -393,7 +393,10 @@ def test_what_condition_three_names_binds_a_name_again():
     assert form.backend_names(source) == ["i"]
 
 
-def test_the_template_s_and_the_esr_example_s_tables_are_their_functions(tmp_path):
+def test_the_template_s_and_the_esr_example_s_tables_are_their_functions(monkeypatch):
+    # The two backends are loaded without a bytecode cache beside them: the
+    # template's folder is copied whole into a new project.
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
     template = ROOT / "ethernity_cloud_sdk_py" / "templates" / "src" / "serverless" / "backend.py"
     example = ROOT / "examples" / "esr-counter" / "src" / "serverless" / "backend.py"
     assert form.backend_file_names(template) == ["hello"]
