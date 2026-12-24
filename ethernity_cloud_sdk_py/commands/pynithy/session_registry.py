@@ -25,7 +25,6 @@ registry that states another form than the one named stops the
 registration.
 """
 import hashlib
-import os
 import re
 import time
 import warnings
@@ -409,18 +408,11 @@ def link_image(network, registry_address, key, name, image_cid, wait_secs=600):
         raise SystemExit(f"SessionRegistry.linkImage reverted for {name} (tx {txh.hex()})")
 
 
-def wait_visible(provider_url, registry_address, name, hash_hex, timeout=180, poll_secs=None):
+def wait_visible(provider_url, registry_address, name, hash_hex, timeout=180):
     """Block until the chain reports `name`'s latest version at body hash
-    `hash_hex`, then hold while the validators pick it up.
-
-    The hold is three legs, each up to one CAS poll interval
-    (ECAS_SESSION_WATCH_SECS, 60 s): the elected writer's poll notices the
-    registration and generates the session's secrets, its recordKey
-    transaction confirms, and the other validators' next poll adopts the
-    recorded blob. The enclave cannot retry and the validator it dials is the
-    node's choice, so the wait covers the LAST validator to adopt. Measured
-    on bloxberg: registered 10:44:00, writer recorded 10:44:41, last member
-    adopted 10:45:20."""
+    `hash_hex`, read every 5 s for up to `timeout` seconds. That the members
+    hold the session is waited for before the harvest, by their record of
+    its key set (key_set_publish.wait_for_session)."""
     w3 = _web3(provider_url)
     reg = w3.eth.contract(address=Web3.to_checksum_address(registry_address), abi=abi_of(FLAT_FORM))
     want = hash_hex.lower().removeprefix("0x")
@@ -439,7 +431,3 @@ def wait_visible(provider_url, registry_address, name, hash_hex, timeout=180, po
                 f"session {name} did not become visible within {timeout}s "
                 f"(chain reports {got}, expected {want})")
         time.sleep(5)
-    poll = poll_secs if poll_secs is not None else int(os.environ.get("CAS_SESSION_POLL_SECS", "60"))
-    hold = 2 * poll + 60
-    print(f"\t   holding {hold}s for the CAS validators to generate and mirror it", flush=True)
-    time.sleep(hold)

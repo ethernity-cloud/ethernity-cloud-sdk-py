@@ -5,7 +5,8 @@ D303, D306, D308; PQC-MIGRATION-PLAN.md SD5, SD7).
 The road of a network:
 - attested: a network whose validator set is our CAS (it has a
   SessionRegistry). The publish registers no image of a session whose name
-  gets no key-set record (1 to 247 bytes, no /), reads the harvest's key,
+  gets no key-set record (1 to 247 bytes, no /), harvests once the members
+  hold the session (wait_for_session), reads the harvest's key,
   waits for the members' record of the session's key set at
   <session>/keyset/2 in the key store of the network's ValidatorRegistry,
   builds the value at the record's version and writes it only where its
@@ -43,10 +44,16 @@ KEY_SET = _securelock_key_set()
 ROAD_ATTESTED = KEY_SET.ROAD_ATTESTED
 ROAD_UNSAFE = KEY_SET.ROAD_UNSAFE
 # How long the publish waits for the members' record of its session's key
-# set, and between two reads: session_registry.wait_visible's 180 s, every
-# 5 s.
+# set after the harvest, and between two reads: session_registry.wait_visible's
+# 180 s, every 5 s.
 RECORD_WAIT_SECONDS = 180
 RECORD_POLL_SECONDS = 5
+# How long the publish waits, before the harvest, for the members to hold its
+# session (wait_for_session), and how often it says so: the members' record
+# of the session's key set stands only once a majority of them established the
+# session's secrets.
+SESSION_WAIT_SECONDS = 1800
+SESSION_LINE_SECONDS = 60
 
 
 class KeySetRefusal(Exception):
@@ -113,6 +120,33 @@ def wait_for_record(read_record, session, sleep=time.sleep, now=time.monotonic):
         if now() >= deadline:
             raise KeySetRefusal(f"the members record no key set at {name!r} within {RECORD_WAIT_SECONDS} s: "
                                 f"no key set and no certificate is written")
+        sleep(RECORD_POLL_SECONDS)
+
+
+def wait_for_session(read_record, session, sleep=time.sleep, now=time.monotonic, log=print):
+    """Waits until the members hold `session`: their record of its key set,
+    read by read_record(name) at the session's record name every
+    RECORD_POLL_SECONDS, holds a version; a read that raises is no record
+    yet. `log` is told every SESSION_LINE_SECONDS what is waited for. Raises
+    KeySetRefusal once SESSION_WAIT_SECONDS passed with none."""
+    name = KEY_SET.record_name(session)
+    start = now()
+    told = start
+    while True:
+        try:
+            version, _ = read_record(name)
+        except Exception:
+            version = 0
+        if version != 0:
+            return
+        if now() - start >= SESSION_WAIT_SECONDS:
+            raise KeySetRefusal(f"the members recorded no key set of the session {session} within "
+                                f"{SESSION_WAIT_SECONDS} s: they do not hold the session yet; publish again later, "
+                                f"the publish goes on from there")
+        if now() - told >= SESSION_LINE_SECONDS:
+            told = now()
+            log(f"\t   Waiting for the members to hold the session {session} (their record of its key set), "
+                f"{round(told - start)} s of {SESSION_WAIT_SECONDS} s")
         sleep(RECORD_POLL_SECONDS)
 
 

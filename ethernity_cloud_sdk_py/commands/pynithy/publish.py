@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 import os
 
 
+from ethernity_cloud_sdk_py.commands import cli_env
 from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
 from ethernity_cloud_sdk_py.commands.pynithy import cas_resolver, key_set_publish, project_services, session_registry
 import ethernity_cloud_sdk_py.commands.pynithy.run.public_key_service as public_key_service
@@ -666,9 +667,9 @@ def extract_public_key_local():
         under the local compose (run_harvest). A run whose output holds the
         certificate's block and the suite-2 key's line is a harvest however
         it ended; so is one that ended with status 0 and printed the
-        certificate. Any other run prints the tail of its output and gives
-        no certificate. The whole output stays in harvest_output, which the
-        key set is read from."""
+        certificate. Any other run gives no certificate (False). The whole
+        output stays in harvest_output, which the key set is read from and
+        a failed harvest's cause and tail (_extract_certificate)."""
         global harvest_output
         container = f"ecld-harvest-{re.sub(r'[^A-Za-z0-9_.-]', '-', config.read('PROJECT_NAME') or 'publish')}"
         _remove_container(container)
@@ -681,10 +682,6 @@ def extract_public_key_local():
         # the BEGIN/END markers is the certificate.
         result = _extract_certificate_pem(output)
         if not (_harvested(output) or (result and status == 0)):
-            # Its output names the cause -- a LAS that never bound, a CAS
-            # that refused the quote, a missing image, the bound -- none of
-            # which is "SGX is not configured".
-            _print_extraction_output(output)
             return False
         # ESR (RFC §5.2): the enclave prints its wallet address on the same
         # channel as the cert. Capture it here — on a CAS-attested network
@@ -695,14 +692,16 @@ def extract_public_key_local():
 
 
 def _print_extraction_output(output, lines=15):
-        """Print the tail of the enclave's output when no certificate came out."""
+        """Print the tail of the enclave's output when no certificate came
+        out: its last `lines` lines that hold anything, which are answered."""
         tail = [l for l in (output or "").strip().splitlines() if l.strip()][-lines:]
         if not tail:
             print("\t   (the enclave produced no output)")
-            return
+            return tail
         print(f"\t   last {len(tail)} line(s) from the enclave:")
         for l in tail:
             print(f"\t   | {l}")
+        return tail
 
 
 def _capture_esr_wallet_address(output):
@@ -975,78 +974,73 @@ def _wait_for_pins(network_ipfs, ipfs_hash, compose_hash):
             exit(1)
 
 
-def _extract_certificate(spinner, blockchain_config, ipfs_hash, compose_hash):
+# A harvest the members refuse for a session or a service they do not hold
+# yet is tried again this long after it, while that fits inside
+# key_set_publish.SESSION_WAIT_SECONDS of the harvest's start.
+HARVEST_AGAIN_SECONDS = 60
+# The device of this machine's SGX enclaves: where it is not there, no
+# enclave runs here.
+SGX_DEVICE = "/dev/sgx_enclave"
+# What a member answers an enclave for a session or a service it does not
+# hold ("Failed to retrieve service attestation configuration: the session or
+# service was not found"), looked for in the harvest's output in any case.
+NOT_HELD = re.compile(r"session or service (was )?not found", re.IGNORECASE)
+
+
+def harvest_cause(output):
+    """The cause of a failed harvest whose output is `output`: "session"
+    where it holds a member's answer that it does not hold the session or
+    the service (NOT_HELD), else "sgx" where this machine has no
+    SGX_DEVICE, else "output"."""
+    if NOT_HELD.search(output or ""):
+        return "session"
+    if not os.path.exists(SGX_DEVICE):
+        return "sgx"
+    return "output"
+
+
+def _extract_certificate(spinner, blockchain_config, ipfs_hash, compose_hash, sleep=time.sleep, now=time.monotonic):
     """The securelock's certificate, the PEM block alone, and the text the
     harvest's SUITE2_KEY:0051: line is read from: the enclave's output at the
-    local harvest; where there is none, the extraction service's answer, by
-    its two members, publicKey (the certificate) and suite2Key (the line as
-    the harvest printed it, absent where the output holds none)."""
+    local harvest; on a twin whose machine has no SGX_DEVICE, the extraction
+    service's answer (_service_certificate). On a network whose trustedzone
+    attests (a SessionRegistry) the members hold the session first
+    (key_set_publish.wait_for_session), and a harvest refused for a session
+    or service they do not hold yet is made again HARVEST_AGAIN_SECONDS
+    later while that fits inside the same bound; every other failure prints
+    the tail of the harvest's output and ends the publish with status 1.
+    `sleep` and `now` are the waits' pause and clock."""
     if os.path.exists("certificate.securelock.crt"):
         os.remove("certificate.securelock.crt")
     print('\n\u276f\u276f Extracting public key from enclave')
-    ENCLAVE_PUBLIC_KEY = spinner.spin_till_done("Extracing public key using local docker", extract_public_key_local)
-    harvest_text = harvest_output
-
-    if not ENCLAVE_PUBLIC_KEY:
-        print("\n\t\tTo publish the eclave, the public key needs to be extracted and for this SGX technology is required.\n\t\tIt seems that your machine is not configured to use SGX.\n")
-
-        # Answering "always" persists the choice to .config.json, so subsequent
-        # publishes use the remote extraction service without asking again.
-        # Delete REMOTE_CERT_EXTRACTION from .config.json (or set it to
-        # anything other than "always") to be prompted once more.
-        # ECLD_REMOTE_CERT_EXTRACTION overrides both (RFC §9): "always"/"never".
-        env_choice = os.environ.get("ECLD_REMOTE_CERT_EXTRACTION", "").strip().lower()
-        if env_choice == "never":
-            print("\t\t✘  Remote extraction disabled by ECLD_REMOTE_CERT_EXTRACTION=never")
-            print("\n\t\tPlease configure local SGX support and run the setup again")
+    attested = blockchain_config.cas_provisioned
+    session = config.read("SECURELOCK_SESSION")
+    deadline = now() + key_set_publish.SESSION_WAIT_SECONDS
+    if attested:
+        validator_registry = BlockchainNetworks.get_validator_registry_address(config.read("BLOCKCHAIN_NETWORK"))
+        try:
+            key_set_publish.wait_for_session(lambda name: image_registry.members_record(validator_registry, name),
+                                             session, sleep=sleep, now=now, log=lambda line: print(line, flush=True))
+        except key_set_publish.KeySetRefusal as refusal:
+            print(f"\t\u2716  {refusal}")
             exit(1)
-        saved_choice = env_choice or str(config.read("REMOTE_CERT_EXTRACTION") or "").lower()
-        if saved_choice == "always":
-            print("\t\t✔  Using Ethernity Cloud public key extraction service (saved choice: always)")
-            should_generate_certificates = "y"
-        else:
-            options = ["y", "n", "yes", "no", "always"]
-            should_generate_certificates = prompt_options(
-                "\t\tDo you want to use Ethernity Cloud public key extraction service? [Y/n/always]:",
-                options,
-                "y",
-            ).lower()
-            if should_generate_certificates == "always":
-                config.write("REMOTE_CERT_EXTRACTION", "always")
-                print("\t\t✔  Saved: remote certificate extraction will run automatically from now on")
-                should_generate_certificates = "y"
-
-        if should_generate_certificates != "y" and should_generate_certificates != "yes":
-            print("\n\t\tPlease configure local SGX support and run the setup again")
+    while True:
+        ENCLAVE_PUBLIC_KEY = spinner.spin_till_done("Extracing public key using local docker", extract_public_key_local)
+        if ENCLAVE_PUBLIC_KEY:
+            harvest_text = harvest_output
+            break
+        cause = harvest_cause(harvest_output)
+        if cause == "session" and attested and now() + HARVEST_AGAIN_SECONDS < deadline:
+            print(f"\t   The members do not hold the session {session} yet; the harvest is tried again in "
+                  f"{HARVEST_AGAIN_SECONDS} s", flush=True)
+            sleep(HARVEST_AGAIN_SECONDS)
+            continue
+        tail = _print_extraction_output(harvest_output)
+        if cause != "sgx" or not blockchain_config.is_unsafe:
+            print(f"\t\u2716  the harvest gave no certificate: {tail[-1] if tail else 'the enclave produced no output'}")
             exit(1)
-
-        print()
-        # The remote extraction service fetches the image by its CIDs from
-        # the publish's IPFS node or the bootnode. The service takes strings;
-        # VERSION is stored as a number.
-        answer = public_key_service.main(
-            enclave_name=blockchain_config.securelock_name(config.read("PROJECT_NAME")),
-            protocol_version="v3",
-            network=config.read("BLOCKCHAIN_NETWORK"),
-            template_version=str(config.read("VERSION")),
-            ipfs_hash=ipfs_hash,
-            docker_composer_hash=compose_hash,
-            chain_registered=True,
-        ) or {}
-        if answer.get("esrWalletAddress"):
-            _capture_esr_wallet_address(f"ESR_WALLET_ADDRESS: {answer['esrWalletAddress']}")
-        ENCLAVE_PUBLIC_KEY = answer.get("publicKey")
-        harvest_text = str(answer.get("suite2Key") or "")
-
-        _esr_cfg = config.read_esr()
-        if _esr_cfg.get("enabled") and not _esr_cfg.get("wallet_address"):
-            print()
-            print("\t⚠  ESR is enabled but the enclave's wallet address is unknown.")
-            print("\t   The address is derived from the enclave identity key, which on a")
-            print("\t   CAS-attested network exists only inside the enclave — the remote")
-            print("\t   extraction service cannot compute it. Run one publish on an SGX-capable host")
-            print("\t   (local extraction) to record ESR.wallet_address, then republish.")
-            print()
+        ENCLAVE_PUBLIC_KEY, harvest_text = _service_certificate(blockchain_config, ipfs_hash, compose_hash)
+        break
 
     # Guard: never register a malformed public key on-chain. Whichever path
     # produced ENCLAVE_PUBLIC_KEY (local docker extraction or the remote
@@ -1070,6 +1064,56 @@ def _extract_certificate(spinner, blockchain_config, ipfs_hash, compose_hash):
     # The certificate on chain is the PEM block alone, from its BEGIN line to
     # its END line.
     return _extract_certificate_pem(str(ENCLAVE_PUBLIC_KEY)), harvest_text
+
+
+def _service_certificate(blockchain_config, ipfs_hash, compose_hash):
+    """On a twin whose machine has no SGX_DEVICE: the certificate and the
+    text of the suite-2 key's line as the extraction service answers them, by
+    its two members, publicKey (the certificate) and suite2Key (the line as
+    the harvest printed it, absent where the output holds none). The service
+    is used without a question where ECLD_REMOTE_CERT_EXTRACTION is
+    `always`; `never` ends the publish with status 1. Else the question is
+    asked at a terminal, ECLD_ASSUME_YES of 1, true or yes answering yes, an
+    answer of no ending the publish with status 1; where there is no
+    terminal (cli_env.non_interactive: no terminal, or ECLD_NON_INTERACTIVE
+    of 1, true or yes) the question cannot be asked and the publish ends
+    with status 2. A twin has no state registry
+    (BlockchainNetworks.get_esr_contract_address): ecld-build bakes none into
+    its images, and no state wallet is read from the answer."""
+    print(f"\n\t\tThis machine has no {SGX_DEVICE}: the securelock's certificate cannot be harvested here.\n")
+    choice = os.environ.get("ECLD_REMOTE_CERT_EXTRACTION", "").strip().lower()
+    if choice == "never":
+        print("\t\t✘  Remote extraction disabled by ECLD_REMOTE_CERT_EXTRACTION=never")
+        print("\n\t\tPlease configure local SGX support and run the setup again")
+        exit(1)
+    if choice != "always":
+        if cli_env.non_interactive():
+            print("\t\u2716  the harvest gave no certificate and there is no terminal to ask whether to use the "
+                  "Ethernity Cloud public certificate extraction service: set ECLD_REMOTE_CERT_EXTRACTION=always to "
+                  "use it.")
+            exit(2)
+        answer = "yes" if cli_env.assume_yes() else prompt_options(
+            "\t\tDo you want to use the Ethernity Cloud public certificate extraction service? [y/N]:",
+            ["y", "n", "yes", "no"], "n").lower()
+        if answer not in ("y", "yes"):
+            print("\t\tExiting: the image is registered without its certificate and takes no order until a "
+                  "publish writes it.")
+            exit(1)
+
+    print()
+    # The remote extraction service fetches the image by its CIDs from
+    # the publish's IPFS node or the bootnode. The service takes strings;
+    # VERSION is stored as a number.
+    answer = public_key_service.main(
+        enclave_name=blockchain_config.securelock_name(config.read("PROJECT_NAME")),
+        protocol_version="v3",
+        network=config.read("BLOCKCHAIN_NETWORK"),
+        template_version=str(config.read("VERSION")),
+        ipfs_hash=ipfs_hash,
+        docker_composer_hash=compose_hash,
+        chain_registered=True,
+    ) or {}
+    return answer.get("publicKey"), str(answer.get("suite2Key") or "")
 
 
 def _check_key_set(road, ipfs_hash, network):
@@ -1407,8 +1451,9 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
     # this wallet's: the SessionRegistry takes a securelock session only from
     # the wallet that owns it. The session body is added through the same
     # IPFS API as the image, with the same Authorization header. The publish
-    # then waits until the validators serve the session, because the
-    # public-key harvest below provisions the enclave from them.
+    # waits until the chain shows the version registered here; the harvest
+    # below, which provisions the enclave from the members, waits until they
+    # hold the session (_extract_certificate).
     if BLOCKCHAIN_CONFIG.cas_provisioned:
         registry_address = BlockchainNetworks.get_session_registry_address(BLOCKCHAIN_NETWORK)
         with open("etny-securelock-test.yaml", "rb") as f:

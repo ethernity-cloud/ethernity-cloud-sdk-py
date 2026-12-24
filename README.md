@@ -77,8 +77,9 @@ release's.
       from the ValidatorRegistry (or `ECLD_CAS_ADDR=host:port`) for the
       compose and the certificate harvest, and links the session to the
       published image. `ecld-build` signs the securelock `--production`.
-      The certificate is harvested on an SGX host or, without one,
-      extracted by publickey.ethernity.cloud. `tests/e2e_testnet_cas.sh`
+      The certificate is harvested on an SGX host: the certificate
+      extraction service holds no key of this network's sessions and is
+      not offered for it. `tests/e2e_testnet_cas.sh`
       runs the whole path -- init, build, publish, one task, and the CAS
       validators' verdict on it.
     - Testnet unsafe (no CAS) - the unsafe network beside the testnet (see
@@ -186,8 +187,13 @@ release's.
   module's derivation. On a network whose validator set is the ethernity-cas
   set (one with a SessionRegistry) the publish refuses, before anything
   starts, a session name that gets no key-set record (1 to 247 bytes and no
-  `/`), waits up to 180 s for the members' record of the session's key set
-  (`<session>/keyset/2` in the key store of the network's ValidatorRegistry),
+  `/`). Before the harvest it waits until the members hold the session: it
+  reads their record of the session's key set (`identityKey` of
+  `<session>/keyset/2` in the key store of the network's ValidatorRegistry)
+  every 5 s until it holds a version, for up to 1,800 s, with a line every
+  60 s, and at the bound it stops (`the members recorded no key set of the
+  session <session> within 1800 s: ...`); run again, it goes on from there.
+  After the harvest it reads that record again, every 5 s for up to 180 s,
   and writes the key set at the record's version (`setImageKeySet`) only
   where its SHA-256 is the record's; on an `-unsafe` network it writes it at
   keyVersion 1. The key set is written after the image's registration and
@@ -208,9 +214,23 @@ release's.
   (`REWARD_ADDRESS`, set at every run) and its link.
   The local harvest reads the securelock's output as it comes and ends the
   run, removing its container, once it holds the certificate and the
-  `SUITE2_KEY:0051:` line, or 900 s after it began. The certificate
-  extraction service's answer is read by its two members: `publicKey`, the
-  certificate, and `suite2Key`, the harvest's line.
+  `SUITE2_KEY:0051:` line, or 900 s after it began. On a CAS-attested
+  network a harvest whose output holds a member's answer that it does not
+  hold the session or the service (`session or service (was )?not found`, in
+  any case) is made again 60 s later, while that fits inside the same
+  1,800 s. Any other failed harvest prints the last 15 lines of the
+  enclave's output and stops the publish with status 1 (`the harvest gave no
+  certificate: <its last line>`). The certificate extraction service is
+  offered only on an `-unsafe` network, where the machine has no
+  `/dev/sgx_enclave`: `ECLD_REMOTE_CERT_EXTRACTION=always` uses it without a
+  question and `never` stops the publish with status 1; else the question is
+  asked at a terminal, `ECLD_ASSUME_YES` of 1, true or yes answering yes, and
+  no stops the publish with status 1, the image registered without its
+  certificate. Without a terminal (or with `ECLD_NON_INTERACTIVE` of 1, true
+  or yes) the question cannot be asked: the publish stops with status 2 and
+  says to set `ECLD_REMOTE_CERT_EXTRACTION=always`. The service's answer is
+  read by its two members: `publicKey`, the certificate, and `suite2Key`, the
+  harvest's line.
 
   The fixed start: `build/securelock/fixed-start/fixed_start.c` is linked into
   the extension the signer measures (`/lib/libbinary-fs.so`) with the
@@ -348,9 +368,10 @@ release's.
   header, on the image upload and on the session body's add alike; your own
   node needs none. The image registry records images before their
   certificate: the publish registers the image from your wallet first (`registerImage`, with your node's address),
-  has the certificate extracted (on your SGX host, or by
-  publickey.ethernity.cloud, which fetches the image from your node or the
-  bootnode and reports its progress) and writes it from the same wallet
+  has the certificate extracted (on your SGX host, or, on an `-unsafe`
+  network from a machine with no SGX device, by publickey.ethernity.cloud,
+  which fetches the image from your node or the bootnode and reports its
+  progress) and writes it from the same wallet
   (`setImageCert`). Keep the publish running until it prints the registration:
   your node is the image's first source, named on chain by its peer id. A
   publish that ends in between (an extraction that failed, an interrupt)

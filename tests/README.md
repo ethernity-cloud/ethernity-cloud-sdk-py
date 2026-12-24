@@ -413,8 +413,8 @@ record of `spec/key-set.json`'s securelock image (`securelock_image`).
 `test_publish_registration.py` runs the publish on the attested road over
 it: the steps in order (registration, EPC need, session, harvest, key set,
 read-back, the two pins, certificate, link); the certificate on chain the
-PEM block alone, and the extraction service's answer read by `publicKey`
-and `suite2Key`, the key set not written without the second; no
+PEM block alone, and the extraction service's answer on a twin read by
+`publicKey` and `suite2Key`, the key set not written without the second; no
 certificate while a pin is missing and the certificate once both are; a
 publish stopped right after each of its sends and run again, which makes
 one registration of each and every later step; a certified image going on
@@ -429,7 +429,20 @@ and its container removed, and fails after its bound for a run that prints
 nothing. `test_key_set_publish.py` holds the read-back until the value is
 seen (an empty answer twice, then the value; another value; none within
 600 s) and the refusal of a network that is neither CAS-attested nor
--unsafe.
+-unsafe. `test_publish_harvest_wait.py` holds the steps before and at the
+harvest through the clock and the sleep they are given: the members'
+record of the session's key set awaited before the harvest (at the first
+read; after reads that raise or answer version 0, a read every 5 s and a
+line every 60 s; none within 1,800 s, status 1 over its sentence, and the
+publish run again going on and waiting again with its session registered);
+a harvest refused for a session or service the members do not hold made
+again after 60 s, and ending over its last line with less than 60 s left;
+any other failed harvest ending with status 1 over its last line after its
+last 15, no line naming SGX; the extraction service on a twin with no SGX
+device alone (`always`, a question at a terminal, `ECLD_ASSUME_YES`, no
+terminal or `ECLD_NON_INTERACTIVE`: status 2, a no: status 1, `never`), the
+saved choice of an older publish read no more; `wait_visible` holding
+nothing once the version is visible.
 
 ## The networks of this release
 

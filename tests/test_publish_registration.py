@@ -38,19 +38,31 @@ def _run(publish, tmp_path):
 
 # ------------------------------------------------------------- the certificate
 
+@pytest.fixture(scope="module")
+def unsafe_securelock_image():
+    """The -unsafe securelock image of spec/key-set.json's vectors: its
+    harvest line and its value at keyVersion 1."""
+    from tests.litvm_checkout import suite2_spec
+    image = suite2_spec("key-set.json")["vectors"]["images"]["unsafeSecurelock"]
+    return SimpleNamespace(line=image["harvestLine"], value=bytes.fromhex(image["value"].removeprefix("0x")))
+
+
 @pytest.mark.parametrize("suite2_key", [True, False], ids=["with suite2Key", "without suite2Key"])
 def test_the_certificate_on_chain_is_the_pem_block_alone_and_the_service_s_answer_is_read_by_its_members(
-        monkeypatch, tmp_path, capsys, securelock_image, suite2_key):
-    """Without a local harvest, the extraction service's publicKey holds the
-    PEM block among other lines and the suite-2 line beside it; the key set
-    is read from suite2Key alone, and without that member none is."""
-    publish = _publish_module(monkeypatch, tmp_path)
+        monkeypatch, tmp_path, capsys, unsafe_securelock_image, suite2_key):
+    """On a twin whose machine has no SGX device, without a local harvest,
+    the extraction service's publicKey holds the PEM block among other
+    lines and the suite-2 line beside it; the key set is read from
+    suite2Key alone, and without that member none is."""
+    publish = _publish_module(monkeypatch, tmp_path, BLOCKCHAIN_NETWORK="BLOXBERG_TESTNET_UNSAFE",
+                              SECURELOCK_SESSION="demo_SECURELOCK_V3_testnet_unsafe_1")
     monkeypatch.setenv("ECLD_REMOTE_CERT_EXTRACTION", "always")
+    monkeypatch.setattr(publish, "SGX_DEVICE", str(tmp_path / "no-sgx-device"))
     pem = measured_certificate(SIGNED)
-    answer = {"publicKey": f"PUBLIC_CERT: {pem}\n{securelock_image.line}\nlog line"}
+    answer = {"publicKey": f"PUBLIC_CERT: {pem}\n{unsafe_securelock_image.line}\nlog line"}
     if suite2_key:
-        answer["suite2Key"] = securelock_image.line
-    chain = _Chain(record=securelock_image.record)
+        answer["suite2Key"] = unsafe_securelock_image.line
+    chain = _Chain()
     _docker(monkeypatch, publish, SIGNED, DIGEST, chain=chain)
     monkeypatch.setattr(publish, "extract_public_key_local", lambda: False)
     monkeypatch.setattr(publish.public_key_service, "main", lambda **kwargs: dict(answer))
@@ -58,7 +70,7 @@ def test_the_certificate_on_chain_is_the_pem_block_alone_and_the_service_s_answe
     if suite2_key:
         assert code is None
         assert chain.certs == {IMAGE_CID: pem.strip()}
-        assert chain.key_sets[IMAGE_CID] == securelock_image.value
+        assert chain.key_sets[IMAGE_CID] == unsafe_securelock_image.value
     else:
         assert code == 1 and chain.certs == {} and chain.key_sets == {}
         assert "the enclave printed no SUITE2_KEY:0051: line" in capsys.readouterr().out
@@ -292,22 +304,21 @@ def test_a_harvest_that_prints_both_and_never_ends_is_taken_and_its_container_re
     assert securelock_image.line in harvest.publish.harvest_output
 
 
-def test_a_harvest_that_prints_nothing_fails_after_its_bound(harvest, monkeypatch, capsys):
+def test_a_harvest_that_prints_nothing_fails_after_its_bound(harvest, monkeypatch):
     monkeypatch.setattr(harvest.publish, "HARVEST_SECONDS", 0.3)
     harvest.state.next = _Process([])
     assert harvest.publish.extract_public_key_local() is False
     assert harvest.runs[0][1].terminated == 1 and harvest.removed == ["ecld-harvest-demo"] * 2
-    assert "(the enclave produced no output)" in capsys.readouterr().out
-    assert harvest.publish.HARVEST_SECONDS == 0.3
+    assert harvest.publish.harvest_output == "" and harvest.publish.HARVEST_SECONDS == 0.3
 
 
 def test_the_harvest_s_bound_is_900_s(harvest):
     assert harvest.publish.HARVEST_SECONDS == 900
 
 
-def test_a_run_that_ended_with_the_certificate_alone_is_a_harvest_and_one_that_failed_is_not(harvest, capsys):
+def test_a_run_that_ended_with_the_certificate_alone_is_a_harvest_and_one_that_failed_is_not(harvest):
     harvest.state.next = _Process([f"PUBLIC_CERT: {CERTIFICATE}\n".encode()], ends=0)
     assert harvest.publish.extract_public_key_local() == CERTIFICATE
     harvest.state.next = _Process([f"PUBLIC_CERT: {CERTIFICATE}\n".encode(), b"CAS refused the quote\n"], ends=1)
     assert harvest.publish.extract_public_key_local() is False
-    assert "| CAS refused the quote" in capsys.readouterr().out
+    assert harvest.publish.harvest_output.endswith("CAS refused the quote\n"), "the caller tells its cause and tail"
