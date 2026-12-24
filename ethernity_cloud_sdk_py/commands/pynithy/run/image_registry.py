@@ -71,7 +71,7 @@ def seeding_refusal(address):
 
 # The EPC need ecld-publish records for a securelock image. ECImageRegistryV4
 # (pox-smart-contract-litvm ECImageRegistryV4.sol; spec matching.md section
-# 16 item 41; D200) holds per securelock image its EPC need in units of 64
+# 16 item 41) holds per securelock image its EPC need in units of 64
 # MiB: imageEpcUnits(ipfsHash) answers it, 0 for none recorded, and
 # setImageEpcUnits(ipfsHash, epcUnits), 1 to 65,535 units, writes it once,
 # from the wallet that registered the image while it owns the image's name.

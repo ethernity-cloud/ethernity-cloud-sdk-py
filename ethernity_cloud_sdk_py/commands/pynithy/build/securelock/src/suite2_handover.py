@@ -1,6 +1,5 @@
 """The hand-over of suite 2 at the securelock (pox-smart-contract-litvm spec
-handover.json; MATCHING-DESIGN.md D302): both enclaves proved, no signature
-carried between them.
+handover.json): both enclaves proved, no signature carried between them.
 
 - task.securelock, from the trustedzone: an envelope ECE2 (spec
   suite2-envelope.json) of kind 0x05, mode base, orderId the order, sealed to

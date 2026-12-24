@@ -1,6 +1,5 @@
 """The securelock's suite-2 key set at ecld-publish (pox-smart-contract-litvm
-spec key-set.json harvest, registrant, members, readers; MATCHING-DESIGN.md
-D303, D306, D308; PQC-MIGRATION-PLAN.md SD5, SD7).
+spec key-set.json harvest, registrant, members, readers).
 
 The road of a network:
 - attested: a network whose validator set is our CAS (it has a

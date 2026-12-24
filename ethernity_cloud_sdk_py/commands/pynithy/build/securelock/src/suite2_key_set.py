@@ -1,5 +1,5 @@
-"""An image's suite-2 key set (pox-smart-contract-litvm spec key-set.json;
-MATCHING-DESIGN.md D303, D308): the value an image's registrant writes into
+"""An image's suite-2 key set (pox-smart-contract-litvm spec key-set.json):
+the value an image's registrant writes into
 the Image Registry beside its certificate, the harvest's line that gives out
 the key, the keyless tests of a key and the readers' checks of a value
 against the members' record of its digest. The securelock reads the

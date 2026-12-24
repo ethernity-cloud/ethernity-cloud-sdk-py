@@ -1,8 +1,8 @@
 """ImageRegistry.record_epc_need against a JSON-RPC stand-in of an image
 registry on the loopback: ECImageRegistryV4 answers imageEpcUnits(ipfsHash)
 with the EPC need it records for a securelock image (0 for none) and takes
-setImageEpcUnits once (pox-smart-contract-litvm ECImageRegistryV4.sol; D200,
-OD24); a registry without the function (V1 to V3) reverts the read, the
+setImageEpcUnits once (pox-smart-contract-litvm ECImageRegistryV4.sol);
+a registry without the function (V1 to V3) reverts the read, the
 bloxberg node answering "Reverted 0x", a geth node "execution reverted"; a
 node that does not answer is an error. ecld-publish (pynithy/publish.py)
 refuses an ECLD_EPC_MIB that is not a whole number of 1 to 4,194,240 MiB at
