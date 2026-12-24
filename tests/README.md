@@ -123,18 +123,19 @@ runs the heartbeat thread (the ready object before any beat, the busy edges,
 the idle tail, a tick overrun by a put skipped). `test_f_securelock_boot.py`
 reads the template's wiring from `securelock.py.tmpl` (the boot order, the
 transfer exit, the tail after a reported failure, and the methods of the
-hand-over of suite 2 below). `test_f_session_commits.py` signs with
-`session-commits.json`'s ESR wallet over the `commitDigest` esr_local's
-registry computes by the fixture's `record.digestRule` (the CID's pointer
-kind and digest under the fixture's chain id and registry) and checks
-the step's `session.commit.<n>.<key16>.<relayNonce>.json` files, the output
-envelope and `esr.authorizations.json` byte for byte, and an `ecld-test` run
-unchanged.
+hand-over of suite 2 below). `test_f_session_commits.py` holds the
+envelopes a save's record leaves in against `session-commits.json`: both
+envelopes of `steps` byte for byte, the state module given the fixture's
+state objects and its ESR wallet as the signer, the save envelopes, a step
+of code 61, a forged caller, a text beyond ASCII, and the template's
+outputs sealed from two threads at once.
+`test_ecld_state_saves.py` holds the state module's records, reads and
+saves against `session-commits.json` and `gas-table.json` (the digests and
+signatures, `objects.cid`, `reads.cases`, `idempotency.cases`, the declared
+counts, the bound, the turns and the refusals in their order), its store and
+registry esr_local's (`f_session_support.py` `StateEnv`).
 `test_f_session_transfer.py` stages the `transfer` and `close` controls
 around a blocking handler, the idle tail decoded after the cut.
-`test_f_session_hold_exits.py` checks the boot commits staged as
-`esr.commit.*.json` on an exit with a result before an output and
-`_task_ledger` restored by `discard_step_commits`.
 `test_f_probe_start_refused.py` compiles `start_probe` from the template:
 a refused ready put leaves `self.probe` None.
 

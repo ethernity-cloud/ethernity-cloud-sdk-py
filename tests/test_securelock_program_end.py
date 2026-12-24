@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.f_session_support import CALLER, FakeApp, StateEnv, load_modules, session_env
+from tests.f_session_support import StateEnv, load_modules, session_env
 from tests.securelock_main import CHALLENGE, ORDER_ID, run_main
 
 
@@ -177,7 +177,7 @@ HANDLERS = {
 def test_a_step_ends_as_a_task_of_the_same_program_would(monkeypatch, case):
     payload, code, begins = HANDLERS[case]
     env = session_env(monkeypatch)
-    app = FakeApp(env.swift, caller=CALLER, payload=payload)
+    app = env.app(payload=payload)
     session = env.exec_mod.SecureLockSession(app, env.config())
     assert session._initial_run() is None
     answer = session._handle(0, "q")
@@ -187,13 +187,13 @@ def test_a_step_ends_as_a_task_of_the_same_program_would(monkeypatch, case):
 def test_a_session_s_first_run_ends_as_a_task_s(monkeypatch):
     env = session_env(monkeypatch)
     monkeypatch.setenv("ESR_CONTRACT_ADDRESS", "")
-    app = FakeApp(env.swift, caller=CALLER, payload="ecld.on_input = lambda data: data\n")
+    app = env.app(payload="ecld.on_input = lambda data: data\n")
     code, text = env.exec_mod.SecureLockSession(app, env.config()).run()
     assert code == 32 and text.startswith("ENCLAVE CONFIG ERROR: required value(s) empty inside the enclave: "
                                           "ESR_CONTRACT_ADDRESS")
     monkeypatch.delenv("ESR_CONTRACT_ADDRESS")
     monkeypatch.setattr(env.exec_mod.etny_exec, "_backend_import_error", "ModuleNotFoundError: No module named 'x'")
-    app = FakeApp(env.swift, caller=CALLER, payload="ecld.on_input = lambda data: data\n")
+    app = env.app(payload="ecld.on_input = lambda data: data\n")
     code, text = env.exec_mod.SecureLockSession(app, env.config()).run()
     assert code == 28 and text.startswith("BACKEND IMPORT ERROR: ModuleNotFoundError")
 

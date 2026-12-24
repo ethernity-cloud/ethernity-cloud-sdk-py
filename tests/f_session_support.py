@@ -9,6 +9,7 @@ import importlib
 import io
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -63,25 +64,35 @@ def decode_beat(body_base64, key, aad):
     return {"seq": seq, "busy": int(text[22]), "runs": int(text[24:30]), "phase": text[31], "text": text}
 
 
-def session_env(monkeypatch, tick=0.02, period=0.02, tail=0.04):
+def session_env(monkeypatch, tick=0.02, period=0.02, tail=0.04, **options):
     """The securelock modules with the session tick, the heartbeat period
     and the idle tail shortened, a recording MemSwift, esr_local's registry
-    and web3, and ecld_state configured for CALLER with the local commit
-    apply installed; config(close_after_seconds, max_messages) gives a
-    session's config."""
+    and web3, and ecld_state configured for a session of ORDER_ID on
+    CHAIN_ID and REGISTRY for CALLER (`options` beside), its save envelopes
+    sealed by the newest app `app(**kwargs)` gave (a FakeApp over the
+    store); config(close_after_seconds, max_messages) gives a session's
+    config."""
     m = load_modules(monkeypatch)
     ecld_state, esr_local = m["ecld_state"], m["esr_local"]
     monkeypatch.setattr(m["etny_session_exec"], "TICK_SECONDS", tick)
     monkeypatch.setattr(m["securelock_probe"], "HEARTBEAT_PERIOD_SECONDS", period)
     monkeypatch.setattr(m["securelock_probe"], "IDLE_TAIL_SECONDS", tail)
     swift = recording_swift(esr_local.MemSwift)
-    reg = esr_local.MemRegistry()
+    reg = esr_local.MemRegistry(address=REGISTRY, chain_id=CHAIN_ID)
     web3 = esr_local.MemWeb3(reg)
-    ecld_state.configure(identity_priv=IDENTITY, swift_stream_service=swift, bucket=BUCKET,
-                         contract_address="0xLOCAL", web3=web3, caller=CALLER)
-    esr_local.apply_as_staged(ecld_state, reg.apply_commit)
-    return SimpleNamespace(ecld_state=ecld_state, exec_mod=m["etny_session_exec"],
-                           probe_mod=m["securelock_probe"], swift=swift, reg=reg, web3=web3,
+    apps = []
+    settings = dict(identity_priv=IDENTITY, swift_stream_service=swift, bucket=BUCKET, contract_address=REGISTRY,
+                    web3=web3, caller=CALLER, chain_id=CHAIN_ID, order_id=ORDER_ID, session=True,
+                    answer=answered_at_once, wait=lambda seconds: None,
+                    seal_output=lambda text: apps[-1].seal_output(text))
+    settings.update(options)
+    ecld_state.configure(**settings)
+
+    def app(**kwargs):
+        apps.append(FakeApp(swift, **dict({"caller": CALLER}, **kwargs)))
+        return apps[-1]
+    return SimpleNamespace(ecld_state=ecld_state, exec_mod=m["etny_session_exec"], m=m,
+                           probe_mod=m["securelock_probe"], swift=swift, reg=reg, web3=web3, app=app,
                            config=lambda close_after_seconds=5, max_messages=256: m["suite2_handover"].SessionConfig(
                                close_after_seconds, max_messages))
 
@@ -131,7 +142,8 @@ class FakeApp:
     staged with refused=True as an ECH2 object that does not open;
     push_to_trustedzone, write_ready and mark_start record what the
     securelock writes and write it to the bucket, raising on a refused
-    put."""
+    put; seal_output numbers an output as the run's next session.output.<n>
+    under one lock and returns its put."""
 
     def __init__(self, swift, caller=None, payload="", input_data="", binding=True, clock=True):
         self.swift_stream_service = swift
@@ -145,6 +157,9 @@ class FakeApp:
         self._refused = set()
         self.pushed = []
         self.log = []
+        self.outputs = 0
+        self.sealed = []
+        self._lock = threading.Lock()
         if clock:
             self.stage(CLOCK, CLOCK_TEXT)
 
@@ -177,6 +192,21 @@ class FakeApp:
 
     def push_to_trustedzone(self, data, name):
         self._write(name, data)
+
+    def seal_output(self, text):
+        with self._lock:
+            name = f"session.output.{self.outputs}"
+            self.outputs += 1
+            self.sealed.append((name, text))
+        return lambda: self._write(name, text)
+
+    def put_output(self, text):
+        self.seal_output(text)()
+
+    def output_texts(self):
+        """The texts of the outputs put, in their numbers."""
+        put = dict(self.pushed)
+        return [put[f"session.output.{n}"] for n in range(self.outputs) if f"session.output.{n}" in put]
 
     def write_ready(self, plaintext):
         self._write("securelock.ready", plaintext)

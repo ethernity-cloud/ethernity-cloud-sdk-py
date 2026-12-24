@@ -26,7 +26,7 @@ import re
 
 import pytest
 
-from tests.f_session_support import CLOCK, CLOCK_END, CLOCK_TEXT, MARK, FakeApp, load_modules, session_env
+from tests.f_session_support import CLOCK, CLOCK_END, CLOCK_TEXT, MARK, load_modules, session_env
 from tests.litvm_checkout import suite2_spec
 from tests.securelock_main import CLOCK as MAIN_CLOCK, CLOCK_BLOCK, CLOCK_HASH, ORDER_ID, run_main
 
@@ -217,7 +217,7 @@ def test_a_plain_task_reads_no_config_its_store_holds(monkeypatch, capsys, tmp_p
 
 def test_a_session_marks_its_start_once_before_its_first_run_and_before_session_ready(monkeypatch):
     env = session_env(monkeypatch)
-    app = FakeApp(env.swift, payload=HANDLER)
+    app = env.app(payload=HANDLER)
     app.stage("session.input.0.securelock", "a")
     app.stage("session.input.1.securelock", "b")
     monkeypatch.setattr(builtins, "record_program_start", lambda: app.log.append(("program",)), raising=False)
@@ -233,7 +233,7 @@ def test_a_session_marks_its_start_once_before_its_first_run_and_before_session_
 @pytest.mark.parametrize("refused", [False, True], ids=["absent", "not opening"])
 def test_a_session_whose_clock_fails_ends_before_any_run_and_before_session_ready(monkeypatch, refused):
     env = session_env(monkeypatch)
-    app = FakeApp(env.swift, payload=HANDLER, clock=False)
+    app = env.app(payload=HANDLER, clock=False)
     if refused:
         app.stage(CLOCK, CLOCK_TEXT, refused=True)
     monkeypatch.setattr(builtins, "record_program_start", lambda: app.log.append(("program",)), raising=False)

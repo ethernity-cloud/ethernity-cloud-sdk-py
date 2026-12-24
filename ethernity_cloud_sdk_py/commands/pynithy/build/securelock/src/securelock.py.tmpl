@@ -157,8 +157,14 @@ class EtnySecureLock:
         self.psk_id = None
         self.directions = None
         # The back objects sealed in this run, by name: each is sealed once
-        # and its bytes put until the store takes them.
+        # and its bytes put until the store takes them. The outputs the run
+        # sealed, the number of its next session.output.<n>. The back
+        # counter of the directions, sealed_back and the outputs are taken
+        # under back_lock alone: a session's handler seals on its own thread
+        # beside the session's loop.
         self.sealed_back = {}
+        self.outputs = 0
+        self.back_lock = threading.RLock()
         # The block the first answer of the order's facts was read at; every
         # later read of them names a block not below it.
         self.facts_block = None
@@ -594,10 +600,28 @@ class EtnySecureLock:
         """The back object `object_name` of the run: `plaintext` sealed
         under Kb under the run's next counter at its first write, the bytes
         of that first sealing at every later one (spec handover.json
-        objects.backSealed)."""
-        if object_name not in self.sealed_back:
-            self.sealed_back[object_name] = self.directions.write(object_name, plaintext)
-        return self.sealed_back[object_name]
+        objects.backSealed), under back_lock."""
+        with self.back_lock:
+            if object_name not in self.sealed_back:
+                self.sealed_back[object_name] = self.directions.write(object_name, plaintext)
+            return self.sealed_back[object_name]
+
+    def seal_output(self, text: str):
+        """`text` sealed as the run's next session.output.<n> (n from 0, one
+        count for a run's step outputs and save envelopes), as the bytes a
+        text leaves the securelock as, the number and the sealing taken under
+        back_lock; returns the function that puts those bytes until the
+        store takes them."""
+        with self.back_lock:
+            object_name = NAMES.session_output.format(self.outputs)
+            self.outputs += 1
+            data = self.__back(object_name, text_bytes(text))
+        return lambda: self.__put(object_name, data)
+
+    def put_output(self, text: str):
+        """`text` sealed as the run's next session.output.<n> and put until
+        the store takes it (seal_output)."""
+        self.seal_output(text)()
 
     def start_probe(self):
         """The ready object and the heartbeat of the task. The probe is kept
@@ -1286,7 +1310,8 @@ class EtnySecureLock:
         order's id and its declared counts from task.securelock, whether the
         order is a session, the one function of calls made again
         (answered.until_answered) and its pause, the newest clock's block as
-        the floor of its reads, and the attested caller, the task caller this
+        the floor of its reads, the sealing of the run's outputs
+        (seal_output), and the attested caller, the task caller this
         securelock holds and never hands to the payload. Payload code then
         just does:
 
@@ -1321,6 +1346,7 @@ class EtnySecureLock:
                 answer=answered.until_answered,
                 wait=time.sleep,
                 floor=lambda: self.clock_block or 0,
+                seal_output=self.seal_output,
                 attested=lambda: caller,
             )
             logging.info(f"StateRegistry ready (ESR {contract_address})")

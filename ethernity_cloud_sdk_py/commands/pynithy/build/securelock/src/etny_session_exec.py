@@ -32,22 +32,24 @@ suite2_handover.NAMES):
                                    payload's first run and before
                                    session.ready
   session.ready                    {"ready": true, "handler": <bool>}
-  session.output.<n>               {"ack", "code", "data", "commits",
-                                    "esr": {"wallet", "commits"}}
-                                   (tests/spec/session-commits.json)
-  session.commit.<n>.<key16>.<relayNonce>.json   a step's signed commit
-                                   authorization, staged with output n
+  session.output.<n>               {"ack", "code", "data", "esr": {"wallet",
+                                    "commits", "objects"}} (spec
+                                   session-commits.json envelope.layout),
+                                   n the run's count of its outputs from 0
+                                   (app.seal_output)
   session.control.securelock       'close' or 'transfer', taken once
 
-A step's commits are held from the input's delivery to its output: the
-output stages them and names them in its envelope, with the records and the
-securelock's ESR wallet; the trustedzone takes esr.commits of every output
-as the session's ledger. Authorizations still held when the session ends
-with a result, on any path (the summary, a payload that could not set up,
-an executor failure), are staged as a plain task's esr.commit.*.json. The
-'transfer' control stops the step in hand,
-the held authorizations are discarded and the session returns no result:
-the process exits after the heartbeat's idle tail.
+A step's saves are the step's (ecld_state.begin_step): their signed records
+and state objects leave in the step's output envelope (ecld_state.
+step_output). A save signed while no step is in hand, in the first run or by
+work the program left running between two steps, leaves at once in a save
+envelope of ack -1. Every envelope is the run's next session.output.<n>,
+sealed under the app's one lock of its back objects. The 'transfer' control
+stops the step in hand, its records are dropped, the registry is closed to
+saves, and the session returns no result: the process exits after the
+heartbeat's idle tail. Before a result the registry is finished
+(ecld_state.finish): the saves in their turn end, the registry closes and
+every save envelope is taken by the store.
 
 The TIMEOUT GUARD is the point of this module: the running period ending is
 a COMPLETION, not a failure. The guard arms from the attested
@@ -113,7 +115,6 @@ class SecureLockSession:
         self.reason = "RUNNING_PERIOD_COMPLETE"
         self.globals = etny_exec.session_base_globals()
         self.probe = getattr(app, "probe", None)
-        self.esr = ecld_state.configured()
         # The control once taken: its object opens once under its name.
         self.control = None
 
@@ -137,15 +138,13 @@ class SecureLockSession:
         context, a run of the payload as a task's (etny_exec.execute_task_v3,
         its ends a task's) in the session's globals. Its own result is not a
         session output -- setup code runs, a handler may get defined, state
-        gets created. Its commits are held until the first output's
-        envelope. A clock the mark refuses ends the session with the app's
+        gets created. No step is in hand: its saves leave at once in save
+        envelopes. A clock the mark refuses ends the session with the app's
         end of it, its code and text, as a payload that cannot set up ends
         it: nothing runs and no session.ready is written."""
         end = self.app.mark_start()
         if end is not None:
             return end
-        if self.esr:
-            ecld_state.begin_step()
         self._busy()
         code, result = etny_exec.execute_task_v3(
             self.app.payload_data, self.app.input_data, globals=self.globals)
@@ -185,6 +184,7 @@ class SecureLockSession:
             box["out"] = etny_exec.program_end(lambda: handler(data), step=True)
 
         self._busy()
+        ecld_state.begin_step(seq)
         worker = threading.Thread(target=work, daemon=True)
         worker.start()
         deadline = time.monotonic() + max(HANDLER_GRACE_SECONDS, self.close_at - time.monotonic())
@@ -198,31 +198,19 @@ class SecureLockSession:
             if time.monotonic() >= deadline:
                 logging.error(f"session: handler hung on input {seq}; abandoning")
                 self.unprocessed.append(seq)
-                if self.esr:
-                    ecld_state.discard_step_commits()
+                ecld_state.discard_step()
                 return None
         return box.get("out", (int(TaskStatus.SYSTEM_ERROR), "SESSION HANDLER LOST"))
 
     def _emit(self, ack_seq, code, data):
-        """Output n: the step's held commits staged as
-        session.commit.<n>.<key16>.<relayNonce>.json, then the envelope
-        naming them with their records and the ESR wallet (null and empty
-        without a registry), a back object of the hand-over. A record whose
-        callerUsed the payload forged makes the output a
-        SECURITY_VIOLATION."""
-        n = self.emitted
-        names, records, tampered = ecld_state.stage_step_commits(
-            n, getattr(self.app, "task_caller", None))
-        if tampered:
-            code = TaskStatus.SECURITY_VIOLATION
-            data = ("SECURITY_VIOLATION: the task attempted to forge the state "
-                    "commit caller. The attested submitter was re-asserted.")
-        wallet = ecld_state.ledger_attestation()["wallet"] if self.esr else None
-        envelope = json.dumps({
-            "ack": ack_seq, "code": int(code), "data": data, "commits": names,
-            "esr": {"wallet": wallet.lower() if wallet else None, "commits": records},
-        }, separators=(",", ":"))
-        self.app.push_to_trustedzone(envelope, NAMES.session_output.format(n))
+        """The output that acks input `ack_seq`: its envelope {ack, code,
+        data, esr: {wallet, commits, objects}} with the records and the state
+        objects of the step in hand, none where no step is in hand
+        (ecld_state.step_output: a record whose callerUsed the payload forged
+        makes it a SECURITY_VIOLATION, a step above the bound one of code 61),
+        sealed as the run's next session.output.<n> (app.seal_output) and put
+        until the store takes it."""
+        ecld_state.step_output(ack_seq, int(code), data, self.app.seal_output)()
         self.emitted += 1
 
     def _control_requested(self):
@@ -243,10 +231,11 @@ class SecureLockSession:
         return self.control
 
     def _transfer(self):
-        """The transfer control: the held authorizations are dropped and the
-        session ends without a result."""
-        if self.esr:
-            ecld_state.discard_step_commits()
+        """The transfer control: the step in hand is dropped with its
+        records, the registry closed to saves, and the session ends without
+        a result."""
+        ecld_state.discard_step()
+        ecld_state.close_commits()
         self.reason = "TRANSFERRED"
         logging.info("session: service transferred; no result")
         return None
@@ -255,10 +244,12 @@ class SecureLockSession:
 
     def run(self):
         """The session's result, None when the service was transferred. On
-        every exit with a result the authorizations still held (a session
-        that ends before any output, on whichever path) are staged as a
-        plain task's esr.commit.*.json; a failure of the executor itself is
-        the task's SYSTEM_ERROR, never a hang."""
+        every exit with a result the registry is finished first
+        (ecld_state.finish): the saves in their turn end, the registry
+        closes and every save envelope is taken by the store; a save
+        envelope's record that carried a forged caller makes the result a
+        SECURITY_VIOLATION. A failure of the executor itself is the task's
+        SYSTEM_ERROR, never a hang."""
         try:
             outcome = self._serve()
         except Exception as e:
@@ -268,7 +259,7 @@ class SecureLockSession:
             outcome = (TaskStatus.SYSTEM_ERROR, f"SESSION EXECUTOR ERROR: {e}")
         if outcome is None:
             return None
-        if self.esr and ecld_state.flush_held_commits(getattr(self.app, "task_caller", None)):
+        if ecld_state.finish():
             return (TaskStatus.SECURITY_VIOLATION,
                     "SECURITY_VIOLATION: the task attempted to forge the state "
                     "commit caller. The attested submitter was re-asserted and "

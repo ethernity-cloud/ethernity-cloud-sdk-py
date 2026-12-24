@@ -30,6 +30,7 @@ import json
 import logging
 import re
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -194,7 +195,7 @@ def _app(s2, swift, **fields):
     app.etny_bucket = "b"
     app.swift_stream_service = swift
     app.directions = None
-    app.sealed_back = {}
+    app.sealed_back, app.back_lock = {}, threading.RLock()
     for name, value in fields.items():
         setattr(app, name, value)
     return app
@@ -516,7 +517,7 @@ def _marker(s2, store, names=None, kf=KF, kb=KB, order_id=4101):
     app = cls.__new__(cls)
     app.etny_bucket, app.swift_stream_service = "b", store
     app.directions = h.Directions(kf, kb)
-    app.sealed_back = {}
+    app.sealed_back, app.back_lock = {}, threading.RLock()
     app.order_id = order_id
     app.CLOCK_END = _clock_end()
     return app, s2.clock
@@ -853,14 +854,15 @@ def test_execute_holds_no_end_of_the_cas_and_a_session_leaves_the_mark_to_its_ow
     assert "cas_attestation_fault" not in ast.unparse(_method("execute"))
     app, events = _executor(s2, monkeypatch, session=True)
     app.execute()
-    assert events == [("configure",), ("config",), ("session", app.config)] and app.task_code == "0"
+    # The state registry is configured once the session's config is read.
+    assert events == [("config",), ("configure",), ("session", app.config)] and app.task_code == "0"
 
 
 def test_a_session_whose_config_the_securelock_refuses_ends_under_code_20_before_the_mark(s2, monkeypatch):
     app, events = _executor(s2, monkeypatch, session=True, config=None)
     with pytest.raises(ValueError, match="^INVALID CONFIG SIGNATURE$"):
         app.execute()
-    assert events == [("configure",), ("config",)] and (app.task_code, app.task_result) == app.CONFIG_END
+    assert events == [("config",)] and (app.task_code, app.task_result) == app.CONFIG_END
 
 
 def test_a_plain_task_reads_no_config(s2, monkeypatch):

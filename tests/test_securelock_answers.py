@@ -192,6 +192,7 @@ def _store_app(mods, store, methods, **fields):
                               "text_bytes": mods.etny_exec.text_bytes})
     app = cls.__new__(cls)
     app.etny_bucket, app.swift_stream_service, app.sealed_back = BUCKET, store, {}
+    app.back_lock = threading.RLock()
     app.directions = h.Directions(KF, KB)
     for name, value in fields.items():
         setattr(app, name, value)
