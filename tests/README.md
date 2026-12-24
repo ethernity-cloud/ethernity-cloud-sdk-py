@@ -49,7 +49,18 @@ no hook of theirs; `esr_local.install` begins a run of the state module for
 each task of `ecld-test` and of the local API, whose saves land as the PoX
 lands them, the local API one task at a time; `ecld-info` loads the state
 module by its path; one table names the sixteen task codes, and the executor
-prints nothing of the payload's globals. `test_esr_local_logs.py` holds the
+prints nothing of the payload's globals; its tests run in a directory with
+no `.config.json`, where a payload is a script.
+`test_payload_form_commands.py` holds the commands on a project that keeps
+saved state (`.config.json` `ESR.enabled`): `ecld-test` and the local API
+(`ecld-test serve`, its server a stand-in) hold a payload to the form and
+set `ESR_CONTRACT_ADDRESS` to the emulation's registry where the environment
+holds none, an empty one ending 32, and run a script where saved state is
+off; `ecld-build` prints the backend's names, the SDK's calls and the form,
+a warning for a text that gives no name and one for an `ECLD_TEST_CODE`
+outside the form, and `main` passes the project's saved state to the copy of
+the backend; the form's module is the one file `src/payload_form.py` the
+securelock's root and the commands load. `test_esr_local_logs.py` holds the
 emulated registry's `commitFor`, `commitDigest`, views and logs against
 `session-commits.json`, `refused.sequence` among them, and
 `test_info_recent_commits.py` `ecld-info`'s reads of it.
@@ -122,7 +133,10 @@ local `build.bat` (untracked — `*.bat` is gitignored), the call sits before
 
 ## The securelock's session runtime (`test_f_*.py`)
 
-`f_session_support.py` loads the securelock sources afresh and stands in for
+`f_session_support.py` loads the securelock sources afresh, stages a backend
+for the executor (`stage_backend`: `serverless/__init__.py` and
+`serverless/backend.py` under the test's directory, the backend's modules out
+of `sys.modules` before the load and after the test) and stands in for
 the securelock app (the trustedzone objects it reads, the clock among them,
 the objects it writes, the mark among them) over esr_local's MemSwift. `test_f_securelock_probe.py` reproduces
 `heartbeat.json`'s beats and ready plaintext from `securelock_probe.py` and
@@ -197,7 +211,10 @@ backslash escape; the task's binding is attached to a result alone;
 `esr_fetch` raises what its reads raise while `ecld.result`'s attachment
 stays best effort.
 `securelock_main.py` runs the template as its `__main__` block over one
-order with a store that plays the trustedzone's end of the hand-over;
+order with a store that plays the trustedzone's end of the hand-over, a
+staged backend where a test gives one, and records the key file's and the
+seed file's opens, the state module's identity key at each watch point and
+the holders of the key a build that signs its own certificate derives;
 `test_f_log_confidentiality.py` and `test_f_securelock_mark.py` run through
 it, the latter the mark end to end (no program code before the store took
 it, the clock's ends, every end before the program at counter 0 and every
@@ -210,9 +227,31 @@ decoded byte by byte, every buffer zeroed; the seed of a build that signs its
 own certificate copied from the key-generation module's buffer, which is
 zeroed; the key used for one opening of task.securelock, after which (it
 opens, it is refused, it raises) no name of the module or the app and no
-frame holds it, `handover.json`'s vectors opened through that road; the
-identity key held by the app until the state registry is configured; the
-order of the module's steps from its start to the program's first line.
+frame holds it, `handover.json`'s vectors opened through that road; on a
+start that names a state registry the identity key held by the app until
+the state registry is configured and then by the state module's run, and on
+one that names none held by nothing; the order of the module's steps from
+its start to the program's first line.
+`test_securelock_saved_state_answer.py` holds `etny_exec.named_state_registry`,
+the one answer of a start that keeps saved state: `ESR_CONTRACT_ADDRESS`
+stripped, read at the first ask and held, the state module's configuration
+and the wallet's line following it, and no other source file naming the
+variable. `test_payload_form.py` holds the form of `src/payload_form.py`
+alone: each payload of the form's tables inside or outside it, the values
+built from the tree, the two bounds held before a tree is built, a session's
+assignment, and the backend's table of a file's text and a loaded module.
+`test_payload_form_run.py` holds the executor on such a start: the documented
+payloads run as their scripts run, the function called with the literal
+values and nothing of a payload evaluated, every form outside the grammar
+ended 5 over the refusal's text with no function called, a coroutine run to
+its end, a raised error's code, a refused payload's one log line, a
+session's assignment and its handler, and the form following the first
+answer. `test_securelock_identity_key.py` holds the identity key on each
+start: emptied unread and held by nothing without a state registry, read
+and held by the state module with one, the three following one answer, and
+a key's or a seed's file that cannot be emptied ending the start before the
+store is read. `test_securelock_run_end.py` makes its saves through
+functions of a staged backend.
 
 At run time the securelock waits for `task.securelock`, and after its ready
 object for the payload's and the input's objects, once a second with no end
@@ -500,7 +539,11 @@ runner's `quote_task` without `--bid-wei`, `--json` and `--timeout`, the
 execution flags over the `EXEC_*` variables over the `.config.json` block,
 the usage error of an unknown option or `EXEC_*` variable, a session (the
 flag or the block's mode) ending with status 2 before a key is read or the
-runner made, and the signal handlers installed;
+runner made, on a project that keeps saved state a payload of the project's
+own securelock outside the form ending with status 2 before a key is read or
+the runner made (one inside it sent, a script sent without saved state, with
+another dApp's securelock or without a `.config.json`), and the signal
+handlers installed;
 `test_run_ipfs.py` the IPFS API a request needs; `test_template_task.py` the
 template's task, which sends the same way.
 `test_command_help_and_signals.py` holds `--help` and `-h` of `ecld-init`,

@@ -1,4 +1,4 @@
-"""ESR end-to-end test payload.
+"""ESR end-to-end test backend: the functions a payload calls, one a task.
 
 Exercises the whole Enclave State Registry path in a single task:
 
@@ -8,8 +8,8 @@ Exercises the whole Enclave State Registry path in a single task:
 
 Every function returns plain data, because ESR state is ENCLAVE-PRIVATE: a
 client cannot decrypt it. Anything the caller should see has to be returned
-explicitly, which is exactly the intended pattern -- the payload decides what
-leaves the enclave.
+explicitly, which is exactly the intended pattern -- the backend's function
+decides what leaves the enclave.
 """
 
 

@@ -468,7 +468,17 @@ release's.
   ecld-test --input data.json 'process(___etny_data_set___)'
   ```
   This validates the *call* (function names, arguments, result wiring) before a
-  single on-chain request is paid for. If your dApp uses ESR (Enclave State
+  single on-chain request is paid for.
+  A dApp with saved state takes a payload of one form: one call of a function that src/serverless/backend.py declares, or of the SDK's result and read calls, with literal values: hello("World"), ___etny_result___(hello("World")), esr_fetch('profile'). The securelock reads the payload, calls the function itself with those values and evaluates nothing of the payload. A script, a --file that holds more than that one call, a function written into the payload and a call of esr_grant, esr_revoke, esr_set_public_read or esr_transfer end with task code 5 over "PAYLOAD_NOT_DEFINED: the payload is not one call of a backend function with literal arguments"; the order is paid as run. A session's payload names its input handler, a function of the backend: ecld.on_input = handler. ecld-test runs a plain task and no session. A dApp without saved state runs its payload as a script.
+  Where the project's saved state is on (`.config.json` `ESR.enabled`),
+  `ecld-test` and `ecld-test serve` hold a payload to that form, as the
+  securelock does: where the environment holds no `ESR_CONTRACT_ADDRESS`,
+  they set it, for their own process alone, to the state registry of the
+  local emulation; a value the shell sets stands, and an empty one ends
+  with task code 32 as it does in the enclave. On a session of a dApp with
+  saved state the payload is the assignment alone, so no code of the
+  customer's runs in the session's first run and the first run makes no
+  save; each input is given to the backend's handler as a string. If your dApp uses ESR (Enclave State
   Registry), state is emulated locally and **on by default**: `StateRegistry`
   get/commit, ownership/ACL, and `task_caller()` all work in-process against an
   in-memory registry that emulates the release's EnclaveStateRegistry (each
@@ -514,6 +524,12 @@ release's.
   `--network`/`--securelock`/`--trustedzone`; the signing key is
   `ECLD_PRIVATE_KEY` (plaintext) or the encrypted `ENC_PRIVATE_KEY` unlocked with
   `ECLD_KEY_PASSWORD` (or an interactive prompt).
+  On a project whose saved state is on, `ecld-run` holds the payload it sends
+  to the project's own securelock (no `--securelock`, or the name it takes
+  without one) to the form of "Test", with the names the text of
+  `src/serverless/backend.py` gives (the file is read, not loaded), before a
+  key is asked for: a payload outside it ends `ecld-run` with status 2 and
+  nothing is sent. With `--securelock` of another dApp it checks nothing.
   The request: the flat `--cpu`, `--memory`, `--storage` (default 10) and
   `--bandwidth`, each 1 to 255; the execution object (below) nested, from
   `.config.json`, the `EXEC_*` variables over it, and the flags `--mode`,
@@ -613,8 +629,8 @@ release's.
   declared, else `ceil(expectedCommits / durationHours)` and at least 1; in
   mode `session` `ceil((expectedInputs + 1 + floor(expectedCommits / 16)) /
   durationHours)`, the one more the close row and a save row for each 16
-  records of a step. A save a session's program makes outside a step (in its
-  first run, or by work it left running between two steps) takes a row of
+  records of a step. A save a session's program makes outside a step (by work
+  a handler left running between two steps) takes a row of
   the purchase that the figure does not count, and one that finds no row left
   ends the order under task code 34.
   `ecld-info execution` prints the block and that number, and
@@ -649,6 +665,13 @@ release's.
   version of a dApp is a new enclave identity with a state wallet of its own,
   so it starts with empty saved state; what the version before saved stays
   readable by that version alone.
+
+- **The securelock at run time**: on a dApp with saved state a payload is one
+  call of a function of the backend, or of the SDK's result and read calls,
+  with literal values (see "Test"); any other payload ends with task code 5
+  over `PAYLOAD_NOT_DEFINED: the payload is not one call of a backend function
+  with literal arguments`.
+  On a start that names a state registry the securelock holds the dApp's identity key while a function of the backend runs: the state module seals and signs with keys made from it. On a start that names none the securelock does not read the identity key: it empties the key's file at its start, and a start whose file cannot be emptied ends there.
 
 - **The testnets and their unsafe networks**: `Bloxberg Testnet` (`BLOXBERG_TESTNET`)
   runs your securelock in an enclave
@@ -701,6 +724,7 @@ To use the SDK:
 def hello(msg='World'):
     return "Hello "+msg
 ```
+  On a dApp with saved state a payload calls a function of backend.py where the file defines it at its top with "def name(...)" or "async def name(...)" and its name does not begin with "_". A lambda, a class and an imported name are not called. ecld-build prints the list. A function receives the values a customer writes; what it does with them is the developer's.
 - a folder `src/serverless/svc` of services of the project's own is neither
   built nor published: `ecld-build` builds and pushes no image of it, and the
   compose `ecld-publish` publishes holds the services `las`,
