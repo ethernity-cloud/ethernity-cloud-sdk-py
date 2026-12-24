@@ -201,6 +201,15 @@ it, the clock's ends, every end before the program at counter 0 and every
 end of a program that started at counter 1 or above, the config's ends and
 a plain task that reads no config, the objects of `vectors.sequence`'s three
 runs by this stack's names, a session's mark through `etny_session_exec`).
+`test_securelock_suite2_key_once.py` holds the suite-2 seed and key: the
+seed's file read unbuffered into a bytearray, held to its 64 digits and
+decoded byte by byte, every buffer zeroed; the seed of a build that signs its
+own certificate copied from the key-generation module's buffer, which is
+zeroed; the key used for one opening of task.securelock, after which (it
+opens, it is refused, it raises) no name of the module or the app and no
+frame holds it, `handover.json`'s vectors opened through that road; the
+identity key held by the app until the state registry is configured; the
+order of the module's steps from its start to the program's first line.
 
 At run time the securelock waits for `task.securelock`, and after its ready
 object for the payload's and the input's objects, once a second with no end

@@ -28,9 +28,9 @@ import importlib
 import io
 import json
 import logging
-import re
 import sys
 import threading
+import traceback
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -348,8 +348,9 @@ def test_task_securelock_gives_the_binding_and_the_task_caller(s2):
     pox = "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707"
     text = '{"order_id":4101,"challenge":"c1","caller":"0x' + "11" * 20 + '","handover":3,"commits":2,"new_keys":1}'
     task, context = h.seal_envelope(sl_public, h.KIND_TASK, 1, 4101, text.encode("utf-8"), 31337, pox)
-    cls = _compile(["__open_task", "__get_file_bytes", "__held_bytes"],
-                   namespace={"suite2_handover": h, "NAMES": h.NAMES, "answered": s2.answered})
+    cls = _compile(["clear_frames_of", "__open_task", "__get_file_bytes", "__held_bytes"],
+                   namespace={"suite2_handover": h, "NAMES": h.NAMES, "answered": s2.answered,
+                              "traceback": traceback})
     app = cls.__new__(cls)
     app.etny_bucket, app.swift_stream_service = "b", _Swift(ok=True, store={"task.securelock": task})
     app.suite2_key, app.order_id, app.chain_id, app.smart_contract_address = sl_private, 4101, 31337, pox
@@ -357,10 +358,11 @@ def test_task_securelock_gives_the_binding_and_the_task_caller(s2):
     assert app.task_binding == {"order_id": 4101, "challenge": "c1"} and app.task_caller == "0x" + "11" * 20
     assert app.psk == s2.suite2_hpke.export(context, h.PSK_LABEL, 48)
     assert app.psk_id == h.HANDOVER_LABEL + hashlib.sha256(task).digest()
-    app.order_id = 4102
+    assert app.suite2_key is None, "the key serves one opening"
+    app.suite2_key, app.order_id = sl_private, 4102
     with pytest.raises(h.EnvelopeRefused, match=r"\(orderId\)"):
         app._EtnySecureLock__open_task()
-    app.suite2_key = None
+    assert app.suite2_key is None
     with pytest.raises(ValueError, match="holds no suite-2 key"):
         app._EtnySecureLock__open_task()
 
@@ -434,29 +436,8 @@ def test_the_session_declares_the_suite2_seed_and_injects_it_where_the_secureloc
     main = ast.unparse(next(n for n in _tree().body if isinstance(n, ast.If)
                             and getattr(n.test.left, "id", "") == "__name__"))
     assert "suite2_seed_file = '/private/__SECURELOCK_SESSION__/SUITE2_KEY'" in main
-    assert "EtnySecureLock.suite2_seed_of(f.read())" in main and "EtnySecureLock.unsafe_suite2_seed()" in main
-
-
-def test_the_seed_is_64_lower_case_hex_digits_and_the_self_signing_seed_is_the_module_s(monkeypatch):
-    cls = _compile(["suite2_seed_of", "unsafe_suite2_seed"])
-    cls.SEED_FORM = re.compile(r"[0-9a-f]{64}")
-    assert cls.suite2_seed_of(("ab" * 32).encode("ascii")) == bytes.fromhex("ab" * 32)
-    for text in (("AB" * 32).encode("ascii"), ("ab" * 32 + "\n").encode("ascii"), b"ab" * 31, "é".encode("utf-8")):
-        assert cls.suite2_seed_of(text) is None
-
-    class _Module:
-        def __init__(self, answer):
-            if answer is not None:
-                self.derive_suite2_seed = lambda role: (self.roles.append(role), answer)[1]
-            self.roles = []
-
-    for answer, seed in ((("cd" * 32).encode("ascii"), bytes.fromhex("cd" * 32)), (None, None), (b"", None)):
-        module = _Module(answer)
-        cls = _compile(["suite2_seed_of", "unsafe_suite2_seed"],
-                       namespace={"ctypes": SimpleNamespace(CDLL=lambda path: module, c_char_p=object, c_int=object)})
-        cls.SEED_FORM = re.compile(r"[0-9a-f]{64}")
-        assert cls.unsafe_suite2_seed() == seed
-        assert module.roles == ([0] if answer is not None else [])
+    assert "open(suite2_seed_file, 'r+b', buffering=0)" in main
+    assert "EtnySecureLock.suite2_seed_read(f)" in main and "EtnySecureLock.unsafe_suite2_seed()" in main
 
 
 def _clock_end():

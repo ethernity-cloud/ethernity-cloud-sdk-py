@@ -18,6 +18,7 @@ import json
 import secrets  # CAS attestation challenge nonce
 import sys
 import threading
+import traceback
 
 # The fixed start runs the interpreter isolated (-I), which puts no script
 # directory on sys.path: the sibling modules imported below, and the
@@ -111,10 +112,13 @@ class EtnySecureLock:
         self.version = 'v3'
         logging.info(f'ETNY Pynithy [{self.version}]')
         self.__set_initializers()
+        # The certificate's private key, held until the state registry is
+        # configured (configure_state_registry), None from then on.
         self.private_key_pem = private_key_pem
         self.cert_pem = cert_pem
         # The securelock's suite-2 decapsulation key (suite2_kem), held in
-        # memory alone; None where the enclave holds no seed.
+        # memory alone until task.securelock is opened (__open_task); None
+        # where the enclave holds no seed and from the opening on.
         self.suite2_key = suite2_key
         self.save_pub_cert()
         self.__load_env()
@@ -174,6 +178,11 @@ class EtnySecureLock:
         # Set by execute() when the transfer control ended the session: no
         # result is written.
         self.transferred = False
+
+    # The hex digits of the identity scalar the key-generation module answers
+    # (derive_identity_scalar): a secp384r1 scalar of 48 bytes.
+    IDENTITY_SCALAR_DIGITS = 96
+
     @staticmethod
     def generate_cert_from_mrenclave():
         logging.info("Generating self-signed certificate based on MR_ENCLAVE (no CAS available)")
@@ -184,7 +193,7 @@ class EtnySecureLock:
         sgx_lib = ctypes.CDLL(sgx_lib_path)
         sgx_lib.get_mr_enclave.restype = ctypes.c_char_p
         sgx_lib.get_mr_signer.restype = ctypes.c_char_p
-        sgx_lib.derive_identity_scalar.restype = ctypes.c_char_p
+        sgx_lib.derive_identity_scalar.restype = ctypes.c_void_p
         sgx_lib.derive_identity_scalar.argtypes = [ctypes.c_int]
 
         # Get MR_ENCLAVE (for the cert extension / log) from the module.
@@ -195,18 +204,21 @@ class EtnySecureLock:
         logging.info(f"MR_ENCLAVE: {mr_enclave_hex}")
 
         # Identity-key derivation now lives ENTIRELY in the compiled module
-        # (get_sgx_report.so). derive_identity_scalar(role) returns the 96-hex
-        # secp384r1 scalar; role 0 = SecureLock. The algorithm (HKDF-SHA512,
+        # (get_sgx_report.so). derive_identity_scalar(role) answers the address
+        # of the module's own buffer of the secp384r1 scalar's 96 hex digits
+        # and a NUL; role 0 = SecureLock. The algorithm (HKDF-SHA512,
         # domain tags, 4096-round stretch, rejection sampling) is not present in
         # this interpreted source -- it is in the .so only, so reading the
         # Python reveals nothing about how the key is derived. The .c source of
         # truth lives in the etny-pynithy / etny-nodenithy repos; the SDK ships
-        # only the built .so.
+        # only the built .so. The digits are read once and the module's buffer
+        # is zeroed.
         ROLE_SECURELOCK = 0
-        scalar_ptr = sgx_lib.derive_identity_scalar(ROLE_SECURELOCK)
-        if not scalar_ptr:
+        scalar_address = sgx_lib.derive_identity_scalar(ROLE_SECURELOCK)
+        if not scalar_address:
             raise ValueError("derive_identity_scalar failed in the SGX module")
-        private_value = int(scalar_ptr.decode('utf-8'), 16)
+        private_value = int(ctypes.string_at(scalar_address, EtnySecureLock.IDENTITY_SCALAR_DIGITS), 16)
+        ctypes.memset(scalar_address, 0, EtnySecureLock.IDENTITY_SCALAR_DIGITS + 1)
 
         curve = ec.SECP384R1()
         private_key = ec.derive_private_key(private_value, curve, default_backend())
@@ -246,18 +258,54 @@ class EtnySecureLock:
 
     # The suite-2 seed as the session injects it: the secret of kind
     # hybrid-kem-seed as 64 lower-case hex digits (spec secret-kinds.json
-    # injection).
-    SEED_FORM = re.compile(r'[0-9a-f]{64}')
+    # injection), which give its 32 bytes.
+    SEED_DIGITS = 64
 
     @staticmethod
-    def suite2_seed_of(text: bytes):
-        """The 32-byte seed of the injected file's bytes `text`, or None for
-        a text outside SEED_FORM."""
-        try:
-            value = text.decode('ascii')
-        except UnicodeDecodeError:
+    def wipe(buffer):
+        """The bytearray `buffer` overwritten with zeros in place."""
+        buffer[:] = bytes(len(buffer))
+
+    @staticmethod
+    def suite2_seed_of(digits, length):
+        """The seed, a bytearray of 32 bytes, of the first `length` bytes of
+        the bytearray `digits` where they are SEED_DIGITS lower-case hex
+        digits; None for any other. The digits are decoded byte by byte into
+        the bytearray: no str and no bytes of the digits or of the seed is
+        made. The caller zeroes `digits`."""
+        if length != EtnySecureLock.SEED_DIGITS:
             return None
-        return bytes.fromhex(value) if EtnySecureLock.SEED_FORM.fullmatch(value) else None
+        seed = bytearray(EtnySecureLock.SEED_DIGITS // 2)
+        for index in range(length):
+            digit = digits[index]
+            if 48 <= digit <= 57:
+                value = digit - 48
+            elif 97 <= digit <= 102:
+                value = digit - 87
+            else:
+                EtnySecureLock.wipe(seed)
+                return None
+            seed[index // 2] = seed[index // 2] << 4 | value
+        return seed
+
+    @staticmethod
+    def suite2_seed_read(file):
+        """The seed (suite2_seed_of) of the unbuffered file `file`, read into
+        a bytearray of one byte more than SEED_DIGITS: a file of more bytes
+        is refused as one of fewer is. The bytearray is zeroed before the
+        answer."""
+        digits = bytearray(EtnySecureLock.SEED_DIGITS + 1)
+        try:
+            length = 0
+            while length < len(digits):
+                with memoryview(digits)[length:] as rest:
+                    taken = file.readinto(rest)
+                if not taken:
+                    break
+                length += taken
+            return EtnySecureLock.suite2_seed_of(digits, length)
+        finally:
+            EtnySecureLock.wipe(digits)
 
     @staticmethod
     def unsafe_suite2_seed():
@@ -265,25 +313,38 @@ class EtnySecureLock:
         (spec key-set.json value.unsafeSeed): derive_suite2_seed(0) of the
         compiled key-generation module, the securelock's role, which derives
         it from the measurement (etny-nodenithy main 429b606
-        v3/build/trustedzone/src/get_sgx_report.c), as 64 hex digits. None
-        where the module exports no derive_suite2_seed or answers none: the
-        enclave then holds no suite-2 key."""
+        v3/build/trustedzone/src/get_sgx_report.c) and answers the address
+        of its own buffer of 64 hex digits and a NUL. The buffer is copied
+        into a bytearray, which suite2_seed_of reads up to the NUL, and the
+        module's buffer and the bytearray are zeroed. None where the module
+        exports no derive_suite2_seed or answers none: the enclave then holds
+        no suite-2 key."""
         sgx_lib = ctypes.CDLL('/etny-securelock/get_sgx_report.so')
         try:
             derive = sgx_lib.derive_suite2_seed
         except AttributeError:
             logging.error("the key-generation module derives no suite-2 seed")
             return None
-        derive.restype = ctypes.c_char_p
+        derive.restype = ctypes.c_void_p
         derive.argtypes = [ctypes.c_int]
-        seed_hex = derive(0)
-        return EtnySecureLock.suite2_seed_of(seed_hex) if seed_hex else None
+        address = derive(0)
+        if not address:
+            return None
+        digits = bytearray(EtnySecureLock.SEED_DIGITS + 1)
+        try:
+            ctypes.memmove((ctypes.c_char * len(digits)).from_buffer(digits), address, len(digits))
+            ctypes.memset(address, 0, len(digits))
+            end = digits.find(0)
+            return EtnySecureLock.suite2_seed_of(digits, len(digits) if end < 0 else end)
+        finally:
+            EtnySecureLock.wipe(digits)
 
     @staticmethod
     def suite2_key_pair(seed):
-        """(decapsulation key, public key) of `seed`, or (None, None) for no
-        seed and for a seed that gives no key pair (its P-384 scalar 0 or not
-        below the group order)."""
+        """(decapsulation key, public key) of the bytearray `seed`, or (None,
+        None) for no seed and for a seed that gives no key pair (its P-384
+        scalar 0 or not below the group order). `seed` is zeroed before the
+        answer."""
         if seed is None:
             return None, None
         try:
@@ -291,6 +352,8 @@ class EtnySecureLock:
         except ValueError as refusal:
             logging.error(f"suite-2 seed refused: {error_class(refusal)}")
             return None, None
+        finally:
+            EtnySecureLock.wipe(seed)
 
     # The node-supplied bucket .env may only contribute the per-task order id.
     # Everything else the securelock trusts is a per-network build constant
@@ -494,16 +557,42 @@ class EtnySecureLock:
         self.__open_task()
         self.__read_trustedzone_key()
 
+    @staticmethod
+    def clear_frames_of(error):
+        """The frames of the traceback of `error` and of every exception it
+        chains (__cause__, __context__) cleared of their locals
+        (traceback.clear_frames); a frame still running keeps its own."""
+        seen = set()
+        pending = [error]
+        while pending:
+            current = pending.pop()
+            if current is None or id(current) in seen:
+                continue
+            seen.add(id(current))
+            traceback.clear_frames(current.__traceback__)
+            pending += [current.__cause__, current.__context__]
+
     def __open_task(self):
         """task.securelock as the bytes the store holds, opened as an
         envelope of kind 0x05 for this order under the securelock's suite-2
         key: the task binding, the task caller, the declared counts, and the
-        PSK and psk_id of the ready object."""
-        if self.suite2_key is None:
+        PSK and psk_id of the ready object. The key serves this one opening:
+        it is taken from the object before the store is read, and on every
+        way out of the opening (an envelope that opens, one refused, an
+        exception) no name holds it, the frames of a raised exception's
+        traceback and of the exceptions it chains cleared of their locals."""
+        key, self.suite2_key = self.suite2_key, None
+        if key is None:
             raise ValueError('this securelock holds no suite-2 key: task.securelock is not opened')
-        binding, self.psk, self.psk_id = suite2_handover.open_task(
-            self.__get_file_bytes(NAMES.task), self.order_id, self.suite2_key, self.chain_id,
-            self.smart_contract_address)
+        try:
+            binding, self.psk, self.psk_id = suite2_handover.open_task(
+                self.__get_file_bytes(NAMES.task), self.order_id, key, self.chain_id,
+                self.smart_contract_address)
+        except BaseException as error:
+            EtnySecureLock.clear_frames_of(error)
+            raise
+        finally:
+            key = None
         self.task_binding = {"order_id": binding.order_id, "challenge": binding.challenge}
         self.task_caller = binding.caller
         self.task_declared = (binding.commits, binding.new_keys)
@@ -1319,10 +1408,15 @@ class EtnySecureLock:
         No-op when ESR is disabled (no ESR_CONTRACT_ADDRESS baked in), so
         non-ESR enclaves are completely unaffected.
 
+        The object holds the identity key no more from here, on every road:
+        the state registry's run holds it where ESR is enabled, and nothing
+        where it is not.
+
         Never raises: a state-registry setup problem must not stop the task from
         running. Payload code that then uses StateRegistry gets a clear error
         from the registry itself rather than a task that died before starting.
         """
+        identity, self.private_key_pem = self.private_key_pem, None
         contract_address = os.getenv("ESR_CONTRACT_ADDRESS", "").strip()
         if not contract_address:
             return
@@ -1331,7 +1425,7 @@ class EtnySecureLock:
 
             caller = self.task_caller
             ecld_state.configure(
-                identity_priv=self.private_key_pem,
+                identity_priv=identity,
                 swift_stream_service=self.swift_stream_service,
                 bucket=self.etny_bucket,
                 contract_address=contract_address,
@@ -1408,7 +1502,8 @@ if __name__ == '__main__':
     cert_file = "/app/__SECURELOCK_SESSION__/cert.pem"
     # The session's secret SUITE2_KEY (kind hybrid-kem-seed, key type
     # MLKEM1024-P384), injected as 64 lower-case hex digits
-    # (run/etny-securelock-test.yaml.tpl).
+    # (run/etny-securelock-test.yaml.tpl), read unbuffered into a bytearray
+    # (suite2_seed_read).
     suite2_seed_file = "/private/__SECURELOCK_SESSION__/SUITE2_KEY"
     # A CAS-provisioned build loads the key and cert the CAS injected from the
     # session: a build with a ValidatorRegistry baked in (ethernity-cas --
@@ -1425,8 +1520,8 @@ if __name__ == '__main__':
             cert_pem = f.read()
         suite2_seed = None
         if os.path.exists(suite2_seed_file):
-            with open(suite2_seed_file, 'r+b') as f:
-                suite2_seed = EtnySecureLock.suite2_seed_of(f.read())
+            with open(suite2_seed_file, 'r+b', buffering=0) as f:
+                suite2_seed = EtnySecureLock.suite2_seed_read(f)
                 f.truncate(0)
     elif network_type == 'testnet' and not cas_provisioned:
         logging.info("No existing key/cert files found")
@@ -1449,8 +1544,11 @@ if __name__ == '__main__':
     logging.info(f"PUBLIC_CERT: {cert_pem.decode('utf-8')}")
     # The harvest's line beside PUBLIC_CERT: (spec key-set.json harvest):
     # SUITE2_KEY:0051: and the 3,330 lower-case hex digits of the suite-2
-    # public key, printed only by a securelock that holds a seed.
+    # public key, printed only by a securelock that holds a seed. The seed's
+    # bytearray is zeroed by suite2_key_pair and the module's name of it
+    # dropped; the key is the app's alone once the app is made.
     suite2_key, suite2_public_key = EtnySecureLock.suite2_key_pair(suite2_seed)
+    suite2_seed = None
     if suite2_key is None:
         logging.error("this securelock holds no suite-2 key: it opens no task.securelock")
     else:
@@ -1509,6 +1607,11 @@ if __name__ == '__main__':
 
     try:
         app = EtnySecureLock(cert_pem, private_key_pem, suite2_key, swiftStreamClient)
+        # The module holds neither key from here: the app holds the suite-2
+        # key until task.securelock is opened, before the order's payload is
+        # read, and the identity key until the state registry is configured,
+        # before the program's first line.
+        suite2_key = private_key_pem = None
 
         # The order metadata, task.securelock and the trustedzone's key set
         # come before the payload wait, so the ready object and the

@@ -7,7 +7,8 @@ baked and with its key taken as a CAS-provisioned build takes it
 (provisioned_without_registry), so it loads the key, the certificate and its
 suite-2 seed from the session paths, which the harness maps to files of its
 own, runs no CAS check, reads the trustedzone's key set on the -unsafe road
-(K1 to K5), and is executed as
+(K1 to K5); or, for a build that signs its own certificate, rendered as it
+stands, its key-generation module the stand-in KeyModule. It is executed as
 __main__ with stand-ins for web3 (the answers of one order: the release's
 PoX with the order, its request's stamp and the request's DORequestData log
 of suite 2's strings, and the Image Registry with the trustedzone's key
@@ -21,6 +22,8 @@ at 0.02 s). A payload calls
 record_program_start() (a builtin the harness installs) to record its
 start. The securelock modules are loaded anew from src/."""
 import builtins
+import ctypes
+import gc
 import hashlib
 import json
 import logging
@@ -67,6 +70,8 @@ RENDERED = {
 KEY_FILE = f"/private/{SESSION_NAME}/key.pem"
 CERT_FILE = f"/app/{SESSION_NAME}/cert.pem"
 SEED_FILE = f"/private/{SESSION_NAME}/SUITE2_KEY"
+# The key-generation module of a build that signs its own certificate.
+KEY_MODULE = "/etny-securelock/get_sgx_report.so"
 SL_SEED = hashlib.sha256(b"log confidentiality securelock seed").digest()
 TZ_SEED = hashlib.sha256(b"log confidentiality trustedzone seed").digest()
 # The clock the trustedzone seals before the payload, in the form of spec
@@ -102,6 +107,65 @@ KEY_TEXT = tuple(line for line in SL_KEY.decode("ascii").splitlines() if not lin
 
 def bytes_of(value):
     return value.encode("utf-8") if isinstance(value, str) else value
+
+
+# The measurement and the identity scalar KeyModule answers.
+MR_ENCLAVE = hashlib.sha256(b"securelock main measurement").hexdigest()
+IDENTITY_SCALAR = hashlib.sha384(b"securelock main identity scalar").hexdigest()
+
+
+class KeyModule:
+    """The key-generation module of a build that signs its own certificate
+    as ctypes.CDLL gives it: get_mr_enclave and get_mr_signer answer hex
+    digits, derive_identity_scalar(role) and derive_suite2_seed(role) the
+    address of a buffer of the module's own (`scalar`, `seed`) of
+    IDENTITY_SCALAR's 96 digits and SL_SEED's 64, each with a NUL; `roles`
+    holds the roles asked, in order."""
+
+    def __init__(self):
+        self.scalar = ctypes.create_string_buffer(IDENTITY_SCALAR.encode("ascii"), 97)
+        self.seed = ctypes.create_string_buffer(SL_SEED.hex().encode("ascii"), 65)
+        self.roles = []
+        self.get_mr_enclave = lambda: MR_ENCLAVE.encode("ascii")
+        self.get_mr_signer = lambda: MR_ENCLAVE[::-1].encode("ascii")
+        self.derive_identity_scalar = self._answer(self.scalar)
+        self.derive_suite2_seed = self._answer(self.seed)
+
+    def _answer(self, buffer):
+        def derive(role):
+            self.roles.append(role)
+            return ctypes.addressof(buffer)
+        return derive
+
+
+def holders_of(record, index):
+    """The objects other than the list `record` and this call's frame that
+    hold record[index], after a collection."""
+    gc.collect()
+    here = sys._getframe()
+    return [holder for holder in gc.get_referrers(record[index]) if holder is not record and holder is not here]
+
+
+class _SeedFile:
+    """The seed file as the template opened it, each buffer its readinto
+    wrote into recorded in `buffers` (the bytearray under a view)."""
+
+    def __init__(self, file, buffers):
+        self.file = file
+        self.buffers = buffers
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.file.close()
+
+    def readinto(self, buffer):
+        self.buffers.append(memoryview(buffer).obj)
+        return self.file.readinto(buffer)
+
+    def truncate(self, size):
+        return self.file.truncate(size)
 
 
 def web3_modules(answers, events, block_number=CLOCK_BLOCK):
@@ -206,7 +270,8 @@ def provisioned_without_registry(source):
 def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, inputs=(), config_text=None,
              request_session=None, clock=CLOCK, flip=(), checksums=None, later=None, refuse=None,
              failing_checks=None, chain=None, validator_registry="", environment=None, declared=(0, 0),
-             hold_beats=False, busy_wait=None):
+             hold_beats=False, busy_wait=None, task_order=ORDER_ID, self_signing=False, before_start=None,
+             watch_key=False):
     """The template's securelock run as __main__ over one order: `payload`
     and `input_data` sealed under Kf as the trustedzone hands them over once
     the securelock's ready object opened, the order's metadata their
@@ -229,7 +294,14 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     commits and new keys task.securelock declares; where `hold_beats` the
     store answers no put of the heartbeat until the program calls
     record_program_start(); `busy_wait` the probe's BUSY_BEAT_WAIT_SECONDS
-    for the run.
+    for the run; `task_order` the order task.securelock is sealed for;
+    where `self_signing` the build signs its own certificate, its
+    key-generation module a KeyModule; `before_start` a function of the
+    loaded modules called before the template runs; where `watch_key`, at
+    the read of the payload, at the program's start, at the put of the
+    result and at exit(), held records (when, the module's and the app's
+    names of a seed or a key, the holders_of each private key the template
+    derived).
 
     Returns what was written (text, and messages: the logging module's), the
     exit code, the keys of the hand-over, the store (its puts in order as
@@ -237,11 +309,30 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     sealed (name, counter)), the names of the puts taken when each
     record_program_start() was called, and the result and code as the
     trustedzone opens them under Kb (back(name) gives an object's text and
-    counter)."""
+    counter); the template's module namespace, the seeds and the private
+    keys of KEM.key_pair's calls in the run, the seed file's opens (their
+    arguments and the buffers read into), held, and the KeyModule."""
     mods = load_modules(monkeypatch)
     kem, handover, key_set = mods["suite2_kem"].KEM, mods["suite2_handover"], mods["suite2_key_set"]
     _, sl_public = kem.key_pair(SL_SEED)
     tz_private, tz_public = kem.key_pair(TZ_SEED)
+    seeds, key_pairs, watched = [], [], []
+    real_key_pair = kem.key_pair
+
+    def recorded_key_pair(seed):
+        seeds.append(seed)
+        pair = real_key_pair(seed)
+        key_pairs.append(pair[0])
+        return pair
+    monkeypatch.setattr(kem, "key_pair", recorded_key_pair)
+
+    def watch(when):
+        if not watch_key:
+            return
+        app = namespace.get("app")
+        names = {name: namespace.get(name) for name in ("suite2_seed", "suite2_key", "private_key_pem")}
+        names.update({f"app.{name}": getattr(app, name, None) for name in ("suite2_key", "private_key_pem")})
+        watched.append((when, names, [holders_of(key_pairs, index) for index in range(len(key_pairs))]))
     for name in ("models", "log_text", "answered", "bounded_http", "chain_rpc"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     monkeypatch.setattr(mods["etny_session_exec"], "TICK_SECONDS", 0.02)
@@ -260,10 +351,10 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
         monkeypatch.setenv(name, value)
 
     sha = lambda text: hashlib.sha256(bytes_of(text)).hexdigest()
-    task_text = json.dumps({"order_id": ORDER_ID, "challenge": CHALLENGE, "caller": OWNER, "handover": 3,
+    task_text = json.dumps({"order_id": task_order, "challenge": CHALLENGE, "caller": OWNER, "handover": 3,
                             "commits": declared[0], "new_keys": declared[1]}, separators=(",", ":"))
-    task, task_context = handover.seal_envelope(sl_public, handover.KIND_TASK, 1, ORDER_ID, task_text.encode("utf-8"),
-                                                CHAIN_ID, POX)
+    task, task_context = handover.seal_envelope(sl_public, handover.KIND_TASK, 1, task_order,
+                                                task_text.encode("utf-8"), CHAIN_ID, POX)
     psk = mods["suite2_hpke"].export(task_context, handover.PSK_LABEL, handover.PSK_BYTES)
     psk_id = handover.HANDOVER_LABEL + hashlib.sha256(task).digest()
     keys = SimpleNamespace(kb=None, kf=None, psk=psk)
@@ -294,6 +385,7 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
             self.puts = []
             self.gets = []
             self.sealed = []
+            self.payload_asked = False
 
         def seal(self, name, plaintext):
             data = handover.seal_object(keys.kf, handover.FORWARD, name, len(self.sealed), bytes_of(plaintext))
@@ -305,6 +397,8 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
         def put_file_content(self, bucket, object_name, prefix, io_obj):
             if hold_beats and object_name == "securelock.heartbeat" and not started.is_set():
                 started.wait(30)
+            if object_name == "result.trustedzone":
+                watch("result")
             if refused.get(object_name, 0) > 0:
                 refused[object_name] -= 1
                 self.puts.append((object_name, io_obj.getvalue(), False))
@@ -322,11 +416,19 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
                 self.seal(name, plaintext)
             return answer
 
+        def touch(self, object_name):
+            """watch("payload") at the store's first ask of the payload."""
+            if object_name == PAYLOAD and not self.payload_asked:
+                self.payload_asked = True
+                watch("payload")
+
         def get_file_content_bytes(self, bucket, object_name):
+            self.touch(object_name)
             self.gets.append(object_name)
             return super().get_file_content_bytes(bucket, object_name)
 
         def is_object_in_bucket(self, bucket, object_name):
+            self.touch(object_name)
             if unanswered.get(object_name, 0) > 0:
                 unanswered[object_name] -= 1
                 raise ConnectionError(f"the store did not answer for {object_name}")
@@ -340,6 +442,7 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
 
     def record_program_start():
         program_starts.append([name for name, _, taken in store.puts if taken])
+        watch("program")
         started.set()
     monkeypatch.setattr(builtins, "record_program_start", record_program_start, raising=False)
 
@@ -380,21 +483,36 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     files[CERT_FILE].write_bytes(SL_CERT)
     files[SEED_FILE].write_bytes(SL_SEED.hex().encode("ascii"))
     real_exists = os.path.exists
-    monkeypatch.setattr(os.path, "exists", lambda path: path in files or real_exists(path))
+    key_module = KeyModule() if self_signing else None
+    present = set(files) | ({KEY_MODULE} if self_signing else set())
+    monkeypatch.setattr(os.path, "exists", lambda path: path in present or real_exists(path))
+    if self_signing:
+        real_cdll = ctypes.CDLL
+        monkeypatch.setattr(ctypes, "CDLL", lambda path, *args, **kwargs:
+                            key_module if path == KEY_MODULE else real_cdll(path, *args, **kwargs))
+    seed_opens = []
 
     def open_mapped(path, *args, **kwargs):
-        return builtins.open(files.get(path, path), *args, **kwargs)
+        opened = builtins.open(files.get(path, path), *args, **kwargs)
+        if path != SEED_FILE:
+            return opened
+        seed_opens.append(SimpleNamespace(args=args, kwargs=kwargs, buffers=[]))
+        return _SeedFile(opened, seed_opens[-1].buffers)
 
     def exit_with(code=None):
+        watch("exit")
         raise SystemExit(code)
 
     source = TEMPLATE.read_text(encoding="utf-8")
     for token, value in dict(RENDERED, __VALIDATOR_REGISTRY_ADDRESS__=validator_registry).items():
         source = source.replace(token, value)
-    source = provisioned_without_registry(source)
+    if not self_signing:
+        source = provisioned_without_registry(source)
     assert not re.search(r"__[A-Z][A-Z0-9_]*__", source), "every token of the template is rendered"
     namespace = {"__name__": "__main__", "__file__": str(SRC / "securelock.py"),
                  "__builtins__": builtins, "open": open_mapped, "exit": exit_with}
+    if before_start is not None:
+        before_start(mods)
     with captured(capsys) as run:
         try:
             exec(compile(source, str(TEMPLATE), "exec"), namespace)
@@ -404,6 +522,9 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     run.store = store
     run.keys = keys
     run.program_starts = program_starts
+    run.namespace = namespace
+    run.seeds, run.key_pairs, run.seed_opens, run.held = seeds, key_pairs, seed_opens, watched
+    run.key_module = key_module
     run.harvest_line = key_set.harvest_line(sl_public)
     stored = lambda name: store._store.get(f"{BUCKET}/{name}")
 

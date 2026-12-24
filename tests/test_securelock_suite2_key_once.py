@@ -1,0 +1,339 @@
+"""The securelock's suite-2 seed and key (securelock.py.tmpl): the seed's
+file read unbuffered into a bytearray of one byte more than its 64 digits,
+held to its form and decoded byte by byte into a bytearray of 32 bytes,
+each zeroed once used; the seed of a build that signs its own certificate
+copied from the key-generation module's own buffer, which is zeroed, and
+taken the same way; the key pair derived where the seed is loaded, for the
+harvest line, the seed zeroed; the key held by the app alone until
+task.securelock is opened, and on every way out of the opening (an envelope
+that opens, one refused, one whose opening raises) no name of the module or
+the app and no frame holds it; a second opening answers that the securelock
+holds no suite-2 key; the identity key held by the app until the state
+registry is configured; the order of the module's steps from its start to
+the program's first line. The template's methods are compiled from its
+source; the whole securelock runs as its __main__ block over one order
+(tests/securelock_main.py); the hand-over's vectors are
+pox-smart-contract-litvm spec handover.json and key-set.json."""
+import ast
+import ctypes
+import logging
+
+import pytest
+
+from tests.f_session_support import SRC, load_modules
+from tests.litvm_checkout import suite2_spec
+from tests.securelock_main import ORDER_ID, SL_KEY, SL_SEED, KeyModule, run_main
+
+TEMPLATE = SRC / "securelock.py.tmpl"
+SEED_NAMES = ("SEED_DIGITS", "wipe", "suite2_seed_of", "suite2_seed_read", "unsafe_suite2_seed", "suite2_key_pair")
+RECORDING = "record_program_start()\necld.result('done')\n"
+
+
+def _named(node):
+    if isinstance(node, ast.FunctionDef):
+        return node.name
+    if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+        return node.targets[0].id
+    return None
+
+
+def _template_class():
+    return next(n for n in ast.parse(TEMPLATE.read_text(encoding="utf-8")).body
+                if isinstance(n, ast.ClassDef) and n.name == "EtnySecureLock")
+
+
+def _compiled(names, namespace, stubs=()):
+    """EtnySecureLock with the methods and assignments `names` of the
+    template and the methods of `stubs` (source text), compiled so private
+    names mangle as in the template, in `namespace`."""
+    body = [n for n in _template_class().body if _named(n) in names]
+    assert sorted(_named(n) for n in body) == sorted(names)
+    for source in stubs:
+        body.extend(ast.parse(source).body)
+    module = ast.Module(body=[ast.ClassDef(name="EtnySecureLock", bases=[], keywords=[], body=body,
+                                           decorator_list=[], type_params=[])], type_ignores=[])
+    exec(compile(ast.fix_missing_locations(module), str(TEMPLATE), "exec"), namespace)
+    return namespace["EtnySecureLock"]
+
+
+def _seed_class(mods):
+    return _compiled(SEED_NAMES, {"ctypes": ctypes, "logging": logging, "suite2_kem": mods["suite2_kem"],
+                                  "error_class": lambda error: type(error).__name__})
+
+
+def _method(name):
+    return next(n for n in _template_class().body if isinstance(n, ast.FunctionDef) and n.name == name)
+
+
+def _main():
+    guard = next(n for n in ast.parse(TEMPLATE.read_text(encoding="utf-8")).body
+                 if isinstance(n, ast.If) and getattr(n.test.left, "id", "") == "__name__")
+    return ast.unparse(guard)
+
+
+class _File:
+    """An unbuffered file of `data` whose readinto answers at most `step`
+    bytes a call; each buffer it wrote into is recorded (the bytearray under
+    a view)."""
+
+    def __init__(self, data, step=65):
+        self.data, self.step, self.buffers = data, step, []
+
+    def readinto(self, buffer):
+        view = memoryview(buffer)
+        self.buffers.append(view.obj)
+        count = min(len(view), self.step, len(self.data))
+        view[:count] = self.data[:count]
+        self.data = self.data[count:]
+        return count
+
+
+def _zero(buffer):
+    return isinstance(buffer, bytearray) and not any(buffer)
+
+
+def test_the_seed_s_file_is_read_into_65_bytes_held_to_64_lower_case_hex_digits_and_every_buffer_zeroed(
+        monkeypatch):
+    cls = _seed_class(load_modules(monkeypatch))
+    digits = "0123456789abcdef" * 4
+    for step in (65, 7, 1):
+        file = _File(digits.encode("ascii"), step)
+        seed = cls.suite2_seed_read(file)
+        assert type(seed) is bytearray and seed == bytes.fromhex(digits), step
+        assert {id(buffer) for buffer in file.buffers} == {id(file.buffers[0])}, "one bytearray read into"
+        assert len(file.buffers[0]) == 65 and _zero(file.buffers[0])
+    for data in (("AB" * 32).encode("ascii"), ("ab" * 32 + "\n").encode("ascii"), ("ab" * 33).encode("ascii"),
+                 b"ab" * 31, ("ab" * 31 + "ag").encode("ascii"), ("ab" * 31 + " a").encode("ascii"),
+                 "é".encode("utf-8") * 32, b""):
+        file = _File(data)
+        assert cls.suite2_seed_read(file) is None, data
+        assert all(_zero(buffer) for buffer in file.buffers), data
+
+
+def test_the_digits_are_decoded_with_no_str_and_no_bytes_of_them_or_of_the_seed():
+    def called(name):
+        names = set()
+        for call in ast.walk(_method(name)):
+            if isinstance(call, ast.Call):
+                names.add(ast.unparse(call.func))
+        return names
+    assert called("suite2_seed_of") == {"bytearray", "range", "EtnySecureLock.wipe"}
+    assert called("suite2_seed_read") == {"bytearray", "len", "memoryview", "file.readinto",
+                                          "EtnySecureLock.suite2_seed_of", "EtnySecureLock.wipe"}
+    assert called("wipe") == {"bytes", "len"}, "the zeros of the wipe are the one bytes made"
+
+
+def test_the_key_pair_is_the_kem_s_of_the_seed_and_the_seed_handed_in_holds_zeros_after(monkeypatch, caplog):
+    mods = load_modules(monkeypatch)
+    cls = _seed_class(mods)
+    seed = bytearray(SL_SEED)
+    key, public_key = cls.suite2_key_pair(seed)
+    assert public_key == mods["suite2_kem"].KEM.key_pair(SL_SEED)[1] and key is not None
+    assert _zero(seed)
+    short = bytearray(SL_SEED[:31])
+    with caplog.at_level(logging.ERROR):
+        assert cls.suite2_key_pair(short) == (None, None)
+    assert _zero(short) and "suite-2 seed refused: ValueError" in caplog.text
+    assert cls.suite2_key_pair(None) == (None, None)
+
+
+class _Module:
+    """A key-generation module whose derive_suite2_seed answers the address
+    of `buffer`, or None where `buffer` is None; none at all where `derives`
+    is false."""
+
+    def __init__(self, buffer, derives=True):
+        self.buffer, self.roles = buffer, []
+        if derives:
+            def derive(role):
+                self.roles.append(role)
+                return None if buffer is None else ctypes.addressof(buffer)
+            self.derive_suite2_seed = derive
+
+
+def test_the_self_signing_seed_is_copied_from_the_module_s_buffer_the_buffer_zeroed_and_taken_the_same_way(
+        monkeypatch, caplog):
+    cls = _seed_class(load_modules(monkeypatch))
+    module = KeyModule()
+    monkeypatch.setattr(ctypes, "CDLL", lambda path: module)
+    seed = cls.unsafe_suite2_seed()
+    assert type(seed) is bytearray and seed == SL_SEED and module.roles == [0]
+    assert module.seed.raw == bytes(65), "the module's buffer of the digits and its NUL is zeroed"
+    for buffer in (ctypes.create_string_buffer(("ab" * 31 + "a").encode("ascii"), 65),
+                   ctypes.create_string_buffer(("AB" * 32).encode("ascii"), 65)):
+        other = _Module(buffer)
+        monkeypatch.setattr(ctypes, "CDLL", lambda path: other)
+        assert cls.unsafe_suite2_seed() is None and buffer.raw == bytes(65)
+    for other in (_Module(None), _Module(None, derives=False)):
+        monkeypatch.setattr(ctypes, "CDLL", lambda path: other)
+        with caplog.at_level(logging.ERROR):
+            assert cls.unsafe_suite2_seed() is None
+    assert "the key-generation module derives no suite-2 seed" in caplog.text
+
+
+def test_the_unsafe_securelock_s_vector_seed_gives_its_public_key_through_the_module_s_road(monkeypatch):
+    mods = load_modules(monkeypatch)
+    cls = _seed_class(mods)
+    image = suite2_spec("key-set.json")["vectors"]["images"]["unsafeSecurelock"]
+    digits = image["seed"][2:] if image["seed"].startswith("0x") else image["seed"]
+    module = _Module(ctypes.create_string_buffer(digits.encode("ascii"), 65))
+    monkeypatch.setattr(ctypes, "CDLL", lambda path: module)
+    key, public_key = cls.suite2_key_pair(cls.unsafe_suite2_seed())
+    assert key is not None and public_key.hex() == image["publicKey"].removeprefix("0x")
+
+
+def _opener(mods, envelope, order_id, chain_id, pox):
+    """An app of the template's __open_task (and clear_frames_of) whose
+    store answers `envelope` as task.securelock."""
+    import traceback
+    cls = _compiled(("clear_frames_of", "__open_task"),
+                    {"suite2_handover": mods["suite2_handover"], "NAMES": mods["suite2_handover"].NAMES,
+                     "logging": logging, "traceback": traceback},
+                    stubs=("def __get_file_bytes(self, name):\n    return self.files[name]\n",))
+    app = cls.__new__(cls)
+    app.files = {mods["suite2_handover"].NAMES.task: envelope}
+    app.order_id, app.chain_id, app.smart_contract_address = order_id, chain_id, pox
+    return app
+
+
+def test_the_hand_over_vectors_open_through_the_read_the_key_pair_and_one_opening_and_a_second_answers_no_key(
+        monkeypatch):
+    mods = load_modules(monkeypatch)
+    cls = _seed_class(mods)
+    v = suite2_spec("handover.json")["vectors"]
+    image = suite2_spec("key-set.json")["vectors"]["images"]["securelock"]
+    digits = image["seed"].removeprefix("0x")
+    file = _File(digits.encode("ascii"))
+    seed = cls.suite2_seed_read(file)
+    key, public_key = cls.suite2_key_pair(seed)
+    assert _zero(seed) and _zero(file.buffers[0]) and public_key.hex() == image["publicKey"].removeprefix("0x")
+    app = _opener(mods, bytes.fromhex(v["task"]["envelope"].removeprefix("0x")), v["orderId"], v["chainId"], v["pox"])
+    app.suite2_key, key = key, None
+    getattr(app, "_EtnySecureLock__open_task")()
+    assert app.suite2_key is None
+    assert (app.psk.hex(), app.psk_id.hex()) == (v["task"]["psk"].removeprefix("0x"),
+                                                 v["task"]["pskId"].removeprefix("0x"))
+    assert app.task_binding == {"order_id": v["orderId"], "challenge": v["enclaveChallenge"]}
+    with pytest.raises(ValueError, match="this securelock holds no suite-2 key: task.securelock is not opened"):
+        getattr(app, "_EtnySecureLock__open_task")()
+
+
+def test_an_opening_that_raises_leaves_its_frames_cleared_and_the_key_on_no_name(monkeypatch):
+    mods = load_modules(monkeypatch)
+    v = suite2_spec("handover.json")["vectors"]
+    image = suite2_spec("key-set.json")["vectors"]["images"]["securelock"]
+    key = mods["suite2_kem"].KEM.key_pair(bytes.fromhex(image["seed"].removeprefix("0x")))[0]
+    seen = []
+
+    def failing(private_key, enc):
+        seen.append(private_key is key)
+        raise RuntimeError("the decapsulation did not answer")
+    monkeypatch.setattr(mods["suite2_kem"].KEM, "decapsulate", failing)
+    app = _opener(mods, bytes.fromhex(v["task"]["envelope"].removeprefix("0x")), v["orderId"], v["chainId"], v["pox"])
+    app.suite2_key = key
+    with pytest.raises(RuntimeError) as raised:
+        getattr(app, "_EtnySecureLock__open_task")()
+    assert seen == [True] and app.suite2_key is None
+    # The traceback's first frame is this test's own, which holds `key`.
+    tb, held = raised.value.__traceback__.tb_next, []
+    while tb is not None:
+        held += [name for name, value in tb.tb_frame.f_locals.items() if value is key]
+        tb = tb.tb_next
+    assert held == [], "no frame of the traceback holds the key"
+
+
+def _names_none(names, but=()):
+    return all(value is None for name, value in names.items() if name not in but)
+
+
+def test_after_a_hand_over_that_opens_no_name_and_no_frame_holds_the_seed_or_the_key(monkeypatch, capsys, tmp_path):
+    run = run_main(monkeypatch, capsys, tmp_path, RECORDING, "", watch_key=True)
+    assert run.code == "0" and run.messages.count(run.harvest_line) == 1
+    assert len(run.key_pairs) == 1 and len(run.seeds) == 1 and _zero(run.seeds[0]) and len(run.seeds[0]) == 32
+    (opened,) = run.seed_opens
+    assert (opened.args, opened.kwargs) == (("r+b",), {"buffering": 0})
+    assert {len(buffer) for buffer in opened.buffers} == {65} and all(_zero(b) for b in opened.buffers)
+    assert (tmp_path / "SUITE2_KEY").read_bytes() == b"", "the seed's file is emptied"
+    assert [when for when, _, _ in run.held] == ["payload", "program", "result"]
+    for when, names, holders in run.held:
+        assert holders == [[]], when
+    _, at_payload, _ = run.held[0]
+    assert _names_none(at_payload, but=("app.private_key_pem",)) and at_payload["app.private_key_pem"] == SL_KEY
+    assert _names_none(run.held[1][1]), "at the program's first line the module and the app hold no key"
+    app = run.namespace["app"]
+    assert (app.suite2_key, app.private_key_pem) == (None, None)
+    assert all(run.namespace[name] is None for name in ("suite2_seed", "suite2_key", "private_key_pem"))
+
+
+@pytest.mark.parametrize("road", ["refused", "raises"])
+def test_after_a_hand_over_refused_or_whose_opening_raises_no_name_and_no_frame_holds_the_key(
+        monkeypatch, capsys, tmp_path, road):
+    def failing(private_key, enc):
+        raise RuntimeError("the decapsulation did not answer")
+    options = (dict(task_order=ORDER_ID + 1) if road == "refused" else
+               dict(before_start=lambda mods: monkeypatch.setattr(mods["suite2_kem"].KEM, "decapsulate", failing)))
+    run = run_main(monkeypatch, capsys, tmp_path, RECORDING, "", watch_key=True, **options)
+    assert run.exit_code == 0 and run.messages.count(run.harvest_line) == 1
+    assert ("Error: EnvelopeRefused" if road == "refused" else "Error: RuntimeError") in run.messages
+    assert "securelock.ready" not in [name for name, _, _ in run.store.puts]
+    assert run.store.payload_asked is False and run.program_starts == []
+    assert _zero(run.seeds[0]) and all(_zero(b) for b in run.seed_opens[0].buffers)
+    (when, names, holders), = run.held
+    assert when == "exit" and holders == [[]], "while the failure is reported no frame holds the key"
+    assert _names_none(names, but=("app.private_key_pem",))
+    assert run.namespace["app"].suite2_key is None and run.namespace["suite2_key"] is None
+
+
+def test_the_build_that_signs_its_own_certificate_takes_the_same_road(monkeypatch, capsys, tmp_path):
+    run = run_main(monkeypatch, capsys, tmp_path, RECORDING, "", self_signing=True, watch_key=True)
+    assert run.code == "0" and run.messages.count(run.harvest_line) == 1
+    assert any(message.startswith("PUBLIC_CERT: -----BEGIN CERTIFICATE-----") for message in run.messages)
+    module = run.key_module
+    assert module.roles == [0, 0], "the identity scalar, then the seed, each of the securelock's role"
+    assert module.scalar.raw == bytes(97) and module.seed.raw == bytes(65)
+    assert run.seed_opens == [] and len(run.seeds) == 1 and _zero(run.seeds[0])
+    assert [when for when, _, _ in run.held] == ["payload", "program", "result"]
+    assert all(holders == [[]] for _, _, holders in run.held) and _names_none(run.held[1][1])
+
+
+def test_the_identity_key_reaches_the_state_registry_and_neither_the_module_nor_the_app_holds_it(
+        monkeypatch, capsys, tmp_path):
+    esr = "0x" + "e5" * 20
+    payload = ("record_program_start()\nfrom ecld_state import StateRegistry\n"
+               "StateRegistry().commit('a', lambda s: {'n': 1})\necld.result('done')\n")
+    run = run_main(monkeypatch, capsys, tmp_path, payload, "", watch_key=True, declared=(1, 1),
+                   chain={esr: {"getState": lambda enclave, key_hash: [0, bytes(32), 0, 0]}},
+                   environment={"ESR_CONTRACT_ADDRESS": esr})
+    assert run.code == "0"
+    assert _names_none(run.held[1][1]), "at the program's first line"
+    import json
+    (commit,) = json.loads(run.opened("session.output.0"))["esr"]["commits"]
+    assert commit["signature"].startswith("0x") and len(commit["signature"]) == 132
+
+
+def test_the_module_s_steps_from_its_start_to_the_program_s_first_line():
+    main = _main()
+    steps = ["EtnySecureLock.suite2_seed_read(f)", "EtnySecureLock.unsafe_suite2_seed()",
+             "EtnySecureLock.suite2_key_pair(suite2_seed)", "suite2_seed = None",
+             "suite2_key_set.harvest_line(suite2_public_key)", "esr_wallet.derive_wallet_address(private_key_pem)",
+             "answered.until_answered(read_bucket_env", "EtnySecureLock.load_node_env(env_content)",
+             "app = EtnySecureLock(cert_pem, private_key_pem, suite2_key, swiftStreamClient)",
+             "suite2_key = private_key_pem = None", "app.prepare_task()", "app.start_probe()",
+             "app.wait_for_payload_and_input()", "app.validate_client_payload()", "app.execute()"]
+    at = 0
+    for step in steps:
+        assert step in main[at:], step
+        at = main.index(step, at) + len(step)
+    prepare = ast.unparse(_method("prepare_task"))
+    assert prepare.index("self.__open_task()") < prepare.index("self.__read_trustedzone_key()")
+    opening = _method("__open_task").body
+    assert ast.unparse(opening[1]) == "key, self.suite2_key = (self.suite2_key, None)", "the key taken first"
+    attempt = next(node for node in opening if isinstance(node, ast.Try))
+    assert ast.unparse(attempt.handlers[0].type) == "BaseException"
+    assert [ast.unparse(n) for n in attempt.handlers[0].body] == ["EtnySecureLock.clear_frames_of(error)", "raise"]
+    assert [ast.unparse(n) for n in attempt.finalbody] == ["key = None"]
+    configure = _method("configure_state_registry").body
+    assert ast.unparse(configure[1]) == "identity, self.private_key_pem = (self.private_key_pem, None)"
+    execute = ast.unparse(_method("execute"))
+    assert execute.index("self.configure_state_registry()") < execute.index("run_session(self, config)")
+    assert execute.rindex("self.configure_state_registry()") < execute.index("self.mark_start()")
