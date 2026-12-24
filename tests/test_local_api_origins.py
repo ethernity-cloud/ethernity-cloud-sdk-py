@@ -2,8 +2,11 @@
 port: an Origin whose host is localhost, 127.0.0.1 or [::1], at any port,
 http or https, passes and is echoed; every other Origin, `null` among them,
 is answered 403 before the body is read, and so is a Host that is not
-loopback; a request without an Origin, a program's, passes with a loopback
-Host. The payload of a refused request writes nothing. A refused request's
+loopback and a request from a peer whose address is not a loopback address
+(the server's own stand-in of the peer, _PeerServer), its Host and its
+Origin loopback ones; a request without an Origin, a program's, passes from
+a loopback peer with a loopback Host. The payload of a refused request
+writes nothing. A refused request's
 body is sent only once its answer has come (_answered_before_its_body): the
 answer comes before the body is read, or not at all. No chain."""
 import http.client
@@ -16,17 +19,38 @@ import pytest
 from tests.f_session_support import load_modules
 
 
+class _PeerServer(ThreadingHTTPServer):
+    """The server, each connection's peer address reported as `peer` (the
+    test's stand-in of a request from that address); the connection is the
+    loopback one the test makes."""
+    peer = None
+
+    def get_request(self):
+        connection, address = super().get_request()
+        return connection, ((self.peer, *address[1:]) if self.peer is not None else address)
+
+
 @pytest.fixture
 def served(monkeypatch, tmp_path):
     """The local API's Handler on 127.0.0.1 at a port the system gives;
-    answers (port, the file a payload writes)."""
+    answers (port, the file a payload writes). The fixture's server is
+    `served.server`, whose peer the test may set."""
     local_api = load_modules(monkeypatch)["local_api"]
-    server = ThreadingHTTPServer(("127.0.0.1", 0), local_api.Handler)
+    server = _PeerServer(("127.0.0.1", 0), local_api.Handler)
     monkeypatch.setattr(local_api.Handler, "log_message", lambda self, fmt, *args: None)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield server.server_address[1], tmp_path / "written.txt"
+    yield _Served(server.server_address[1], tmp_path / "written.txt", server, local_api)
     server.shutdown()
     server.server_close()
+
+
+class _Served(tuple):
+    """(port, the file a payload writes), with the server and the module."""
+
+    def __new__(cls, port, written, server, module):
+        served = super().__new__(cls, (port, written))
+        served.server, served.module = server, module
+        return served
 
 
 def _ask(port, method, path, host=None, origin=None, body=None, content_type="application/json"):
@@ -123,3 +147,32 @@ def test_a_request_without_an_origin_passes_with_a_loopback_host(served, host):
     assert "Access-Control-Allow-Origin" not in headers
     status, _, text = _ask(port, "POST", "/v1/task", host.format(port=port), None, _writing_payload(written))
     assert status == 200 and json.loads(text)["task_code"] == 0 and written.read_text() == "x"
+
+
+@pytest.mark.parametrize("peer", ["10.0.0.5", "192.168.1.7", "fd00::5", "::ffff:10.0.0.5", "0.0.0.0", "not an address"])
+@pytest.mark.parametrize("origin", [None, "http://localhost:3000"])
+def test_a_request_from_a_peer_that_is_not_loopback_is_refused_with_a_loopback_host_and_origin(served, peer, origin):
+    port, written = served
+    served.server.peer = peer
+    status, headers = _answered_before_its_body(port, "POST", "/v1/task", f"127.0.0.1:{port}", origin,
+                                                _writing_payload(written))
+    assert status == 403 and not written.exists()
+    for method in ("GET", "OPTIONS"):
+        status, _, text = _ask(port, method, "/v1/health", f"localhost:{port}", origin)
+        assert status == 403 and json.loads(text) == {"error": "this server answers this machine's loopback alone"}
+
+
+@pytest.mark.parametrize("peer", ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"])
+def test_the_same_request_from_a_loopback_peer_passes(served, peer):
+    port, written = served
+    served.server.peer = peer
+    status, _, text = _ask(port, "POST", "/v1/task", f"127.0.0.1:{port}", "http://localhost:3000",
+                           _writing_payload(written))
+    assert status == 200 and json.loads(text)["task_code"] == 0 and written.read_text() == "x"
+
+
+def test_loopback_peer_holds_the_loopback_addresses_alone(served):
+    loopback_peer = served.module.loopback_peer
+    assert [loopback_peer(a) for a in ("127.0.0.1", "127.255.255.254", "::1", "::ffff:127.0.0.1", "::1%lo")] == [True] * 5
+    assert [loopback_peer(a) for a in ("10.0.0.5", "::", "0.0.0.0", "fe80::1%eth0", "localhost", "", None)] == \
+        [False] * 7

@@ -476,11 +476,13 @@ release's.
   them), and persist between runs in `.ecld-esr-local.*.json`. The
   task caller defaults to your developer address; override it with `--caller`.
   `ecld-test serve` starts a local API so the runner's LOCAL mode drives your
-  real integration end to end. It answers this machine alone: a request
-  whose `Host` is not loopback (`localhost`, `127.0.0.1` or `[::1]`, any
-  port), and one whose `Origin` is not http or https on a loopback host (a
-  web page's, `null` among them), is answered 403 before its body is read;
-  a request without an `Origin`, a program's, passes, and an `Origin` that
+  real integration end to end. It answers this machine alone, on whatever
+  address `--host` binds it to: a request from a peer whose address is not a
+  loopback address, one whose `Host` is not loopback (`localhost`,
+  `127.0.0.1` or `[::1]`, any port), and one whose `Origin` is not http or
+  https on a loopback host (a web page's, `null` among them), is answered
+  403 before its body is read; a request without an `Origin`, a program's,
+  passes from a loopback peer with a loopback `Host`, and an `Origin` that
   passes is echoed in `Access-Control-Allow-Origin`. Exit code 0 on
   `SUCCESS`, 1 otherwise; a code the network would record is named by the
   sixteen task codes the trustedzones take of a securelock, and an order

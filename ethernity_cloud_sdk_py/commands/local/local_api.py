@@ -27,15 +27,18 @@ the process's, so the tasks run one at a time: a second request waits for
 the first task's end.
 
 The payload runs on the developer's machine, beside the project's files, so
-the server answers this machine alone: a request whose Host is not loopback
+the server answers this machine alone: a request whose peer's address is not
+a loopback address (loopback_peer: a server `ecld-test serve --host` started
+on another address answers no other machine), one whose Host is not loopback
 (localhost, 127.0.0.1 or [::1], any port), and one with an Origin whose host
 is not loopback or whose scheme is not http or https (`null` among them), is
 answered 403 before its body is read. A request without an Origin, a
-program's, passes with a loopback Host; an Origin that passes is echoed in
-Access-Control-Allow-Origin.
+program's, passes from a loopback peer with a loopback Host; an Origin that
+passes is echoed in Access-Control-Allow-Origin.
 """
 
 import hashlib
+import ipaddress
 import json
 import secrets
 import string
@@ -150,6 +153,19 @@ def loopback_host(host):
     return host is not None and _host_of(host.strip()) in LOOPBACK_HOSTS
 
 
+def loopback_peer(address):
+    """Whether the peer address `address` (the host of a request's client
+    address) is a loopback address: 127.0.0.0/8, ::1, or an IPv4 loopback
+    address mapped into IPv6."""
+    try:
+        ip = ipaddress.ip_address(str(address).split("%", 1)[0])
+    except ValueError:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback
+
+
 def loopback_origin(origin):
     """Whether the Origin header `origin` is http or https on this machine's
     loopback, at any port; `null` and every other origin are not."""
@@ -166,10 +182,13 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "ecld-local-api/1.0"
 
     def _admitted(self):
-        """Whether the request may be answered (the module's text); a request
-        that may not is answered 403, its body unread."""
+        """Whether the request may be answered (the module's text): its peer
+        a loopback address, its Host loopback and its Origin, where one is
+        sent, loopback; a request that may not is answered 403, its body
+        unread."""
         origin = self.headers.get("Origin")
-        if loopback_host(self.headers.get("Host")) and (origin is None or loopback_origin(origin)):
+        if (loopback_peer(self.client_address[0]) and loopback_host(self.headers.get("Host"))
+                and (origin is None or loopback_origin(origin))):
             return True
         self._send(403, {"error": "this server answers this machine's loopback alone"})
         self.close_connection = True

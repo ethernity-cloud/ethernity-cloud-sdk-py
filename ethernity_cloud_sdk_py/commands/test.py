@@ -202,7 +202,8 @@ def main(argv=None):
     parser.add_argument("--expect", help="expected result: the value the task returned (the envelope's data), "
                                          "or the full result string; exit non-zero on mismatch (ECLD_TEST_EXPECT)")
     parser.add_argument("--src", default="src", help="project source dir containing serverless/backend.py (default: src)")
-    parser.add_argument("--host", default="127.0.0.1", help="serve: bind address (default 127.0.0.1)")
+    parser.add_argument("--host", default="127.0.0.1", help="serve: bind address (default 127.0.0.1); on any "
+                        "address the server answers requests from this machine's loopback alone")
     parser.add_argument("--port", type=int, default=8745, help="serve: port (default 8745)")
     parser.add_argument("--caller", help="task caller address (default: your developer address; ECLD_TEST_CALLER)")
     args = parser.parse_args(argv)

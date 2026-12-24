@@ -54,8 +54,10 @@ emulated registry's `commitFor`, `commitDigest`, views and logs against
 `session-commits.json`, `refused.sequence` among them, and
 `test_info_recent_commits.py` `ecld-info`'s reads of it.
 `test_local_api_origins.py` serves the local API on a port the system gives
-and holds its rule of `Host` and `Origin`, a refused request's body sent only
-once its answer has come; `test_publish_key_export.py` what
+and holds its rule of the peer's address, `Host` and `Origin` (a peer that is
+not a loopback address refused with a loopback `Host` and `Origin`, the peer
+the server's stand-in), a refused request's body sent only once its answer
+has come; `test_publish_key_export.py` what
 `ecld-publish` writes of the key to `src/.env`.
 
 ## `unattended_acceptance.sh` — release gate
