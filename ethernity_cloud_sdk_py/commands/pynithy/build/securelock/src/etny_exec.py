@@ -10,6 +10,7 @@ import ast
 import json
 import logging
 import math
+import threading
 import traceback
 
 from log_text import error_class
@@ -185,6 +186,27 @@ class TaskStatus:
     # A save that would bring its envelope past the bound the trustedzone
     # takes (StateBoundError, spec handover.json texts.tooLarge).
     CONTENT_TOO_LARGE = 61
+
+
+# The answer of named_state_registry once asked, None before the first ask,
+# and the lock it is taken under.
+_named_state_registry = None
+_named_state_registry_lock = threading.Lock()
+
+
+def named_state_registry():
+    """The state registry this start names: the value of ESR_CONTRACT_ADDRESS
+    in the process's environment, stripped, the empty text where it holds
+    none. Read at the first ask; every later ask of the process answers the
+    same text, whatever the environment holds then. A start keeps saved state
+    where the answer is not empty: the state module is configured with it,
+    the identity key is kept past the start's first lines and a payload is
+    held to the form of payload_form."""
+    global _named_state_registry
+    with _named_state_registry_lock:
+        if _named_state_registry is None:
+            _named_state_registry = os.environ.get("ESR_CONTRACT_ADDRESS", "").strip()
+        return _named_state_registry
 
 
 def _empty_required_config():

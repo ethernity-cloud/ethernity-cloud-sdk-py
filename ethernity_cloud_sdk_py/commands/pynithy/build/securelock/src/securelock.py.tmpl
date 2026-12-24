@@ -34,7 +34,7 @@ from cryptography.x509.extensions import UnrecognizedExtension
 from web3 import Web3
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 from web3.middleware import ExtraDataToPOAMiddleware
-from etny_exec import execute_task_v3, TaskStatus, text_bytes
+from etny_exec import execute_task_v3, named_state_registry, TaskStatus, text_bytes
 from models import *
 from swift_stream_service import SwiftStreamService
 # Imported at load, not inside a function: a module that does not import
@@ -1406,8 +1406,8 @@ class EtnySecureLock:
             from ecld_state import StateRegistry
             StateRegistry().commit("key", lambda s: ...)
 
-        No-op when ESR is disabled (no ESR_CONTRACT_ADDRESS baked in), so
-        non-ESR enclaves are completely unaffected.
+        The registry is the one the start names (named_state_registry); on
+        a start that names none the module is not configured.
 
         The object holds the identity key no more from here, on every road:
         the state registry's run holds it where ESR is enabled, and nothing
@@ -1418,7 +1418,7 @@ class EtnySecureLock:
         from the registry itself rather than a task that died before starting.
         """
         identity, self.private_key_pem = self.private_key_pem, None
-        contract_address = os.getenv("ESR_CONTRACT_ADDRESS", "").strip()
+        contract_address = named_state_registry()
         if not contract_address:
             return
         try:
@@ -1561,7 +1561,7 @@ if __name__ == '__main__':
     # service: on a CAS-attested network the identity key is CAS-provisioned
     # and exists only inside this enclave, so nobody outside can compute the
     # address. Only the address is emitted — the private key never leaves.
-    if os.getenv("ESR_CONTRACT_ADDRESS", "").strip():
+    if named_state_registry():
         try:
             esr_address = esr_wallet.derive_wallet_address(private_key_pem)
             logging.info(f"ESR_WALLET_ADDRESS: {esr_address}")
