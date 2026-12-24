@@ -107,13 +107,18 @@ def bytes_of(value):
 def web3_modules(answers, events, block_number=CLOCK_BLOCK):
     """web3 and the modules of it the securelock imports, by name:
     Web3(provider).eth.contract(address=, abi=) answers the calls of
-    `answers[address]` through caller(block_identifier=...) and holds
+    `answers[address]` through caller(block_identifier=...) and through
+    functions.<name>(...).call(block_identifier=...), and holds
     `events[address]` as its events, and eth.block_number is
     `block_number`; web3.exceptions holds ContractLogicError and
     BadFunctionCallOutput, web3.providers.base a JSONBaseProvider."""
+    def bound(function):
+        return lambda *args: SimpleNamespace(call=lambda block_identifier=None: function(*args))
+
     class _Contract:
         def __init__(self, functions, contract_events):
             self._functions = functions
+            self.functions = SimpleNamespace(**{name: bound(f) for name, f in functions.items()})
             self.events = contract_events
 
         def caller(self, block_identifier=None):
@@ -200,7 +205,7 @@ def provisioned_without_registry(source):
 
 def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, inputs=(), config_text=None,
              request_session=None, clock=CLOCK, flip=(), checksums=None, later=None, refuse=None,
-             failing_checks=None, chain=None, validator_registry="", environment=None):
+             failing_checks=None, chain=None, validator_registry="", environment=None, declared=(0, 0)):
     """The template's securelock run as __main__ over one order: `payload`
     and `input_data` sealed under Kf as the trustedzone hands them over once
     the securelock's ready object opened, the order's metadata their
@@ -219,7 +224,8 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     maps a contract's address to calls (name: function) that stand beside
     or in the place of the order's; `validator_registry` is the
     ValidatorRegistry the template bakes, none where empty; `environment`
-    holds variables of the process environment of the run.
+    holds variables of the process environment of the run; `declared` the
+    commits and new keys task.securelock declares.
 
     Returns what was written (text, and messages: the logging module's), the
     exit code, the keys of the hand-over, the store (its puts in order as
@@ -249,7 +255,7 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
 
     sha = lambda text: hashlib.sha256(bytes_of(text)).hexdigest()
     task_text = json.dumps({"order_id": ORDER_ID, "challenge": CHALLENGE, "caller": OWNER, "handover": 3,
-                            "commits": 0, "new_keys": 0}, separators=(",", ":"))
+                            "commits": declared[0], "new_keys": declared[1]}, separators=(",", ":"))
     task, task_context = handover.seal_envelope(sl_public, handover.KIND_TASK, 1, ORDER_ID, task_text.encode("utf-8"),
                                                 CHAIN_ID, POX)
     psk = mods["suite2_hpke"].export(task_context, handover.PSK_LABEL, handover.PSK_BYTES)

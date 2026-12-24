@@ -688,8 +688,8 @@ def _executor(s2, monkeypatch, mark_end=None, session=False, config=("five secon
     and the session's run, on a request whose input string opens a session
     where `session`; returns the app and the record."""
     events = []
-    monkeypatch.setitem(sys.modules, "ecld_state", SimpleNamespace(restamp_ledger_caller=lambda caller: False,
-                                                                   ledger_attestation=lambda: None))
+    monkeypatch.setitem(sys.modules, "ecld_state",
+                        SimpleNamespace(finish=lambda: events.append(("finish",)) or False))
     sessions = SimpleNamespace(run_session=lambda app, config: (events.append(("session", config)), (0, "summary"))[1])
     monkeypatch.setitem(sys.modules, "etny_session_exec", sessions)
 
@@ -720,7 +720,8 @@ def _executor(s2, monkeypatch, mark_end=None, session=False, config=("five secon
 def test_execute_marks_the_start_after_the_state_registry_before_the_busy_flag_and_the_program(s2, monkeypatch):
     app, events = _executor(s2, monkeypatch)
     app.execute()
-    assert events == [("configure",), ("mark",), ("busy", "T"), ("program",), ("idle",)]
+    # The registry is finished after the program, before the result.
+    assert events == [("configure",), ("mark",), ("busy", "T"), ("program",), ("idle",), ("finish",)]
     assert (app.task_code, app.task_result) == ("0", "done")
 
 

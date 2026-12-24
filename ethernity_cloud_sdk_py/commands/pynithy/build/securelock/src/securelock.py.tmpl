@@ -1230,57 +1230,44 @@ class EtnySecureLock:
         self.task_code = str(task_result[0])
         self.task_result = task_result[1]
 
-        # Post-payload: re-assert the attested caller across the ESR ledger from
-        # THIS securelock's private copy (self.task_caller), captured before the
-        # payload ran and never handed to the payload's exec globals. Corrects
-        # any callerUsed the payload may have forged so the trustedzone reads the
-        # truth, and -- if a forgery is detected -- fails the task locally too.
-        # Defence in depth; the trustedzone (separate enclave) and the caller
-        # bound into each commit's CID remain the authoritative layers. The
-        # re-stamped ledger and the task binding are then attested inside the
-        # result envelope save_result seals under Kb, so the trustedzone reads
-        # them from the hand-over rather than from the node's storage.
-        attestation = None
-        try:
+        # Before a plain task's result: the saves in their turn end, the
+        # registry closes and every save envelope is taken by the store
+        # (ecld_state.finish; a session finished it at its own end). A save
+        # envelope's record whose callerUsed was not the attested caller,
+        # task.securelock's caller this securelock holds and never hands to
+        # the payload, was restamped as its envelope was made and ends the
+        # task under 35.
+        if not self._metadata.input_metadata_obj.session:
             import ecld_state
-            if ecld_state.restamp_ledger_caller(getattr(self, "task_caller", None)):
+            if ecld_state.finish():
                 logging.error(
-                    "ESR ledger caller was tampered with by the payload -- "
+                    "ESR record caller was tampered with by the payload -- "
                     "failing the task (SECURITY_VIOLATION).")
                 self.task_code = str(TaskStatus.SECURITY_VIOLATION)
                 self.task_result = (
                     "SECURITY_VIOLATION: the task attempted to forge the state "
                     "commit caller. The attested submitter was re-asserted and "
                     "the task was terminated.")
-            attestation = ecld_state.ledger_attestation()
-        except Exception as e:
-            logging.error(f"ESR ledger re-stamp skipped: {error_class(e)}")
         # A result is what ecld_result makes, code 0 alone: the program's
         # failure carries no binding, whatever its text.
         if self.task_code == str(TaskStatus.SUCCESS):
-            self.task_result = self._attach_task_attestation(
-                self.task_result, attestation, getattr(self, "task_binding", None))
+            self.task_result = self._attach_task_attestation(self.task_result, self.task_binding)
         # The code, and the result as the length and the SHA-256 of the text
         # save_result hands to the trustedzone; the result is encrypted for
         # the trustedzone and the data owner and is not logged.
         logging.info(f"TASK RESULT: code {self.task_code}, {result_digest(self.task_result)}")
 
     @staticmethod
-    def _attach_task_attestation(task_result, attestation, binding):
-        """Attest this securelock's view of the task inside the result envelope
-        save_result seals under Kb. esr.wallet is the enclave's ESR
-        address and esr.commits the signed authorization records it staged
-        (the same objects staged to esr.authorizations.json), taken AFTER
-        restamp_ledger_caller so they carry the attested caller; the payload's
-        own entries are kept. order_id and challenge are the task binding the
-        trustedzone forwarded, so a client can check the decrypted result
-        against the on-chain result record. Only an ecld envelope can carry
-        them; any other result (legacy plain text, or the SECURITY_VIOLATION
-        text) is returned unchanged, as is an envelope when there is nothing
-        to attest.
-        """
-        has_ledger = bool(attestation and attestation.get("wallet"))
-        if not has_ledger and not binding:
+    def _attach_task_attestation(task_result, binding):
+        """The task binding the trustedzone forwarded, order_id and
+        challenge, set in the result envelope save_result seals under Kb, so
+        a client can check the decrypted result against the on-chain result
+        record. Only an ecld envelope carries them; any other result (plain
+        text, or the SECURITY_VIOLATION text) is returned unchanged, as is
+        every result without a binding. The result carries no record of a
+        save: what it holds of states is the program's own text (spec
+        session-commits.json envelope.rules)."""
+        if not binding:
             return task_result
         try:
             envelope = json.loads(str(task_result))
@@ -1288,17 +1275,8 @@ class EtnySecureLock:
             return task_result
         if not isinstance(envelope, dict) or envelope.get("ecld") != 1:
             return task_result
-        if has_ledger:
-            esr = envelope.get("esr")
-            entries = esr.get("entries") if isinstance(esr, dict) and isinstance(esr.get("entries"), list) else []
-            envelope["esr"] = {
-                "wallet": attestation["wallet"],
-                "entries": entries,
-                "commits": attestation["commits"],
-            }
-        if binding:
-            envelope["order_id"] = binding["order_id"]
-            envelope["challenge"] = binding["challenge"]
+        envelope["order_id"] = binding["order_id"]
+        envelope["challenge"] = binding["challenge"]
         return json.dumps(envelope, default=str)
 
     def configure_state_registry(self):
