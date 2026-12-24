@@ -30,7 +30,7 @@ def _load_form():
 
 
 form = _load_form()
-# The table the rows are read on: what is called under each name.
+# The table the payloads are read on: what is called under each name.
 TABLE = {"hello": "hello()", "esr_increment": "esr_increment()", "handler": "handler()"}
 
 
@@ -55,31 +55,31 @@ def _sdk(kind, name, *args, inner=None, **kwargs):
 
 
 INSIDE = {
-    # row 1, 2
+    # a call, and one semicolon after it
     'hello("World")': _backend("hello", "World"),
     'hello("World");': _backend("hello", "World"),
-    # row 3
+    # a result function over one call
     '___etny_result___(hello("World"))': _sdk("result", "___etny_result___", inner=_backend("hello", "World")),
-    # row 4
+    # the handle's result function, with an option
     'ecld.result("done")': _sdk("result", "ecld_result", "done"),
     'ecld.result("done", keys=["p"])': _sdk("result", "ecld_result", "done", keys=["p"]),
-    # row 5
+    # the fetch under both names
     "esr_fetch('profile')": _sdk("fetch", "esr_fetch", "profile"),
     "ecld.fetch('a', 'b')": _sdk("fetch", "esr_fetch", "a", "b"),
-    # row 9
+    # the read calls
     "task_caller()": _sdk("read", "task_caller"),
     "esr_owner('k')": _sdk("read", "esr_owner", "k"),
     "esr_acl('k')": _sdk("read", "esr_acl", "k"),
     "esr_nonce('k')": _sdk("read", "esr_nonce", "k"),
-    # row 11
+    # escapes in strings
     'hello("a\\"b")': _backend("hello", 'a"b'),
     "hello('a\\'b')": _backend("hello", "a'b"),
     'hello("a\\nb")': _backend("hello", "a\nb"),
-    # row 16
+    # adjacent, raw and triple-quoted strings
     "hello('a' 'b')": _backend("hello", "ab"),
     "hello(r'a')": _backend("hello", "a"),
     "hello('''a''')": _backend("hello", "a"),
-    # row 17
+    # the numbers' spellings
     "hello(1)": _backend("hello", 1),
     "hello(1.5)": _backend("hello", 1.5),
     "hello(1e3)": _backend("hello", 1000.0),
@@ -87,31 +87,31 @@ INSIDE = {
     "hello(0o17)": _backend("hello", 15),
     "hello(0b11)": _backend("hello", 3),
     "hello(1_000)": _backend("hello", 1000),
-    # row 22
+    # one minus
     "hello(-1)": _backend("hello", -1),
     "hello(-0x10)": _backend("hello", -16),
-    # row 27
+    # the constants
     "hello(True)": _backend("hello", True),
     "hello(False)": _backend("hello", False),
     "hello(None)": _backend("hello", None),
-    # row 29, 31, 34, 36
+    # lists and dicts, of two equal keys the last
     'hello([1, [2, "a"]])': _backend("hello", [1, [2, "a"]]),
     'hello({"a": 1, "b": [2]})': _backend("hello", {"a": 1, "b": [2]}),
     'hello({"__proto__": 1})': _backend("hello", {"__proto__": 1}),
     'hello({"a": 1, "a": 2})': _backend("hello", {"a": 2}),
-    # row 39
+    # a keyword with a name
     'hello(msg="x")': _backend("hello", msg="x"),
-    # row 41
+    # the input's two names
     "hello(___etny_data_set___)": _backend("hello", INPUT),
     "hello(ecld.input)": _backend("hello", INPUT),
-    # row 43
+    # a result function over the input
     "___etny_result___(___etny_data_set___)": _sdk("result", "___etny_result___", INPUT),
-    # row 44
+    # a result function over a read call
     'ecld.result(esr_owner("k"))': _sdk("result", "ecld_result", inner=_sdk("read", "esr_owner", "k")),
-    # row 60
+    # parentheses around the call and around an argument
     '(hello("x"))': _backend("hello", "x"),
     'hello(("x"))': _backend("hello", "x"),
-    # row 62
+    # comments, empty lines, no argument, the quotes
     'hello("x")  # c': _backend("hello", "x"),
     '# first\n\nhello("x")\n\n# last\n': _backend("hello", "x"),
     "hello()": _backend("hello"),
@@ -166,48 +166,50 @@ def test_a_result_function_over_one_call(payload):
 
 
 OUTSIDE = [
-    # row 8
+    # the fetch's arguments: str constants, positional
     "esr_fetch(1)", "esr_fetch(key='a')", "ecld.fetch(ecld.input)",
-    # row 12
+    # a line end inside a one-quote string
     'hello("a\nb")',
-    # row 15
+    # an f-string, bytes, a template string (the parser's refusal where it
+    # has none)
     'hello(f"a")', 'hello(f"{x}")', 'hello(b"a")', 'hello(t"a")',
-    # row 18, 19, 21, 23
+    # an old octal, an infinite float, a complex number, minus an infinity
     "hello(017)", "hello(1e999)", "hello(1j)", "hello(-1e999)",
-    # row 24
+    # one minus, of an int or a float
     "hello(- -1)", "hello(+1)", "hello(~1)", "hello(-True)",
-    # row 25
+    # an integer past the parser's own bound
     "hello(" + "7" * 5000 + ")",
-    # row 26, 28
+    # names that are no literal
     "hello(true)", "hello(false)", "hello(null)",
     "hello(undefined)", "hello(NaN)", "hello(Infinity)", "hello(-Infinity)",
-    # row 30
+    # an empty item, a starred item
     "hello([1, , 2])", "hello([*a])",
-    # row 32, 33
+    # a dict key that is no str constant, dict unpacking, a set
     'hello({1: "a"})', "hello({a: 1})", "hello({**a})", "hello({a})", "hello({...a})",
-    # row 37, 40, 42
+    # a tuple, a set, Ellipsis, a starred argument, a keyword without a name,
+    # the input inside a list or a dict
     "hello((1, 2))", "hello({1, 2})", "hello(...)", 'hello(*["a"])', 'hello(**{"m": 1})',
     "hello([ecld.input])", 'hello({"a": ecld.input})',
-    # row 45, 46
+    # a call in a place other than a result function's first argument
     'ecld.result("x", hello())', 'ecld.result(esr_fetch("k"))', 'ecld_result(ecld_result("x"))',
     'hello(hello("x"))', "ecld.result(data=hello())",
-    # row 47, 48
+    # callees that are no admitted name
     "a.b()", 'hello.__call__("x")', 'ecld.state.get("k")', 'ecld["result"]("x")', "a()()", 'hello("x").upper()',
-    # row 57, 58
+    # statements that are no call
     "import os", "from os import path", "await hello()",
-    # row 61
+    # more than one statement
     'hello("a"); hello("b")', 'hello("a")\nhello("b")', 'hello("x");;', ';hello("x")',
-    # row 63
+    # no statement
     "", "   \n\t ", "# a comment alone",
-    # row 65
+    # white space before the first line
     ' hello("x")',
-    # row 75
+    # an assignment as a plain task
     "ecld.on_input = handler",
-    # the last row
+    # a def, a class, a lambda, an expression, a name, a named expression
     "def f():\n    return 1\n", "class K:\n    pass\n", "hello(lambda: 1)", 'hello("a" + "b")', "hello(key)",
     '(x := hello("x"))',
 ]
-# row 64: no text.
+# Payloads that are no text.
 NO_TEXT = [None, b'hello("x")', 7]
 
 

@@ -138,7 +138,9 @@ def test_each_form_outside_the_grammar_ends_5_over_the_text_and_runs_nothing(mon
     assert _calls() == [] and not hasattr(builtins, TRACE)
 
 
-# A backend that holds what each row of the names outside the table says.
+# A backend that holds each way a name stays outside the table: a private
+# name, imports, a name defined twice or bound again, a class, a lambda, a def
+# inside an if, a name a for loop binds to another module's function.
 OUTSIDE_THE_TABLE = '''import json
 import os
 from os.path import join

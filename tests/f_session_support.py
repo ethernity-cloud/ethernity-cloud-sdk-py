@@ -59,8 +59,9 @@ def stage_backend(monkeypatch, directory, source):
     """`source` staged as the backend the executor loads next:
     serverless/__init__.py and serverless/backend.py under `directory`,
     `directory` on sys.path, and the backend's modules out of sys.modules
-    now and at the test's end (each set and then deleted under monkeypatch,
-    so that its undo deletes whatever the test loaded under the name).
+    before the load and at the test's end (each set and then deleted under
+    monkeypatch, so that its undo deletes whatever the test loaded under the
+    name).
     Answers the backend's file."""
     package = directory / "serverless"
     package.mkdir(parents=True)
