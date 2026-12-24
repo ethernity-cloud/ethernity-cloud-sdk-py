@@ -1,22 +1,30 @@
 """The local emulation of ecld-test stands beside the securelock's sources and
 outside its image: local_api.py and esr_local.py in commands/local, no hook
-of theirs in ecld_state; esr_local applies each authorization ecld_state
-stages, a plain task's and a session step's, to its registry, and an
-install made again wraps ecld_state's own staging functions anew. ecld-test
-and the local test API name a task code by one table, the sixteen codes the
+of theirs in ecld_state. The three places outside the securelock's sources
+that load its state module keep loading it: ecld-info by the file's path
+(pointer_cid), esr_local by name, and ecld-test and the local test API,
+which begin a run of the module for each task over the store and the
+registry the process holds (esr_local.install), its records landed as the
+PoX lands them; the local test API runs one task at a time. ecld-test and
+the local test API name a task code by one table, the sixteen codes the
 trustedzones adopt of a securelock; the executor prints nothing of the
 payload's globals. No chain."""
 import importlib
 import json
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 
+from ethernity_cloud_sdk_py.commands import info
 from ethernity_cloud_sdk_py.commands import test as ecld_test
 from tests.f_session_support import LOCAL, SRC, load_modules
 
 CALLER = "0x" + "11" * 20
+OTHER_CALLER = "0x" + "22" * 20
+COUNTING = ("from ecld_state import StateRegistry\n"
+            "ecld_result(StateRegistry().commit('counter', lambda s: {'n': (s or {}).get('n', 0) + 1}))\n")
 
 
 def test_the_emulation_stands_outside_the_securelock_s_sources_and_ecld_state_holds_no_hook_of_it():
@@ -38,43 +46,91 @@ def state(monkeypatch):
     return ecld_state, esr_local
 
 
-def test_install_applies_a_plain_task_s_commit_to_the_registry_as_it_is_staged(state):
+def test_install_lands_a_plain_task_s_save_as_the_pox_lands_it_and_writes_no_file_of_a_commit(state):
     ecld_state, esr_local = state
     wired = esr_local.install(ecld_state, caller=CALLER, file_prefix=None)
     registry = ecld_state.StateRegistry()
     registry.commit("counter", lambda s: {"n": 1})
     assert registry.get_version("counter") == 1
     assert registry.get("counter") == {"n": 1}
-    held, ledger = wired["swift"].get_file_content_bytes("ecld-local", "esr.authorizations.json")
-    assert held and len(json.loads(ledger)) == 1
+    names = sorted(n.split("/", 1)[1] for n in wired["swift"]._store)
+    cid = wired["registry"].state(registry.wallet_address, ecld_state._key_hash("counter"))[0]
+    assert names == [f"state.{cid}.enc"]
+    assert ecld_state._run.chain_id == esr_local.LOCAL_CHAIN_ID and ecld_state._run.order_id == esr_local.LOCAL_ORDER_ID
 
 
-def test_a_relay_given_again_takes_the_place_of_the_one_before_and_stages_once(state):
-    ecld_state, esr_local = state
-    stage_commit, stage_step = ecld_state._stage_commit, ecld_state.stage_step_commits
-    esr_local.install(ecld_state, caller=CALLER, file_prefix=None)
-    first, second = [], []
-    esr_local.apply_as_staged(ecld_state, lambda *a: first.append(a))
-    esr_local.apply_as_staged(ecld_state, lambda *a: second.append(a))
-    assert ecld_state._stage_commit.esr_local_staging is stage_commit
-    assert ecld_state.stage_step_commits.esr_local_staging is stage_step
-    ecld_state.StateRegistry().commit("k", lambda s: {"v": 1})
-    assert first == [] and len(second) == 1
-    enclave, key_hash, cid, expected_version, nonce = second[0]
-    assert key_hash == ecld_state._key_hash("k") and expected_version == 0
+def test_ecld_info_loads_the_state_module_by_its_path_and_spells_a_pointer_s_cid(state):
+    ecld_state, _ = state
+    cid = ecld_state.cidv1_raw(b"read by ecld-info")
+    assert info._pointer_cid(*ecld_state.cid_pointer(cid)) == cid
+    assert info._pointer_cid(0, bytes(32)) is None
+    assert info._STATE.__file__ == str(SRC / "ecld_state.py")
 
 
-def test_a_session_step_s_commits_are_handed_to_the_relay_after_they_are_staged(state):
-    ecld_state, esr_local = state
-    esr_local.install(ecld_state, caller=CALLER, file_prefix=None)
-    relayed = []
-    esr_local.apply_as_staged(ecld_state, lambda *a: relayed.append(a))
-    ecld_state.begin_step()
-    ecld_state.StateRegistry().commit("s", lambda s: {"v": 1})
-    assert relayed == []
-    names, records, _ = ecld_state.stage_step_commits(1, CALLER)
-    assert len(names) == len(records) == len(relayed) == 1
-    assert relayed[0][1] == bytes.fromhex(records[0]["keyHash"][2:])
+def test_two_tasks_through_the_local_api_each_a_run_of_its_own_the_second_with_another_caller(monkeypatch):
+    local_api = load_modules(monkeypatch)["local_api"]
+    assert local_api._install_esr(default_caller=CALLER, persist=False)
+    first = local_api.run_task(COUNTING, None)
+    assert (first["task_code"], json.loads(first["result"])["data"]) == (0, {"n": 1})
+    ecld_state = sys.modules["ecld_state"]
+    assert ecld_state._run.closed and ecld_state._run.made == 1
+    # Another caller: the key is the first caller's, so the save is refused
+    # under 4; the first task's counts are gone.
+    second = local_api.run_task(COUNTING, None, caller=OTHER_CALLER)
+    assert second["task_code"] == 4 and "has no write permission" in second["result"]
+    assert ecld_state.task_caller() == OTHER_CALLER and ecld_state._run.made == 0
+    third = local_api.run_task(COUNTING, None)
+    assert (third["task_code"], json.loads(third["result"])["data"]) == (0, {"n": 2})
+
+
+def test_the_local_api_runs_one_task_at_a_time_each_task_s_records_its_own(monkeypatch):
+    local_api = load_modules(monkeypatch)["local_api"]
+    assert local_api._install_esr(default_caller=CALLER, persist=False)
+    ecld_state = sys.modules["ecld_state"]
+    registry = local_api._ESR["handles"]["registry"]
+    entered = threading.Event()
+    release = threading.Event()
+    seen = []
+    slow = ("from ecld_state import StateRegistry\nimport builtins\n"
+            "StateRegistry().commit('slow', lambda s: {'n': 1})\n"
+            "builtins.SLOW_ENTERED.set()\nbuiltins.SLOW_RELEASE.wait(5)\necld_result('slow')\n")
+    monkeypatch.setattr("builtins.SLOW_ENTERED", entered, raising=False)
+    monkeypatch.setattr("builtins.SLOW_RELEASE", release, raising=False)
+    answers = {}
+    first = threading.Thread(target=lambda: answers.setdefault("slow", local_api.run_task(slow, None)))
+    first.start()
+    assert entered.wait(5)
+    second = threading.Thread(target=lambda: answers.setdefault("fast", local_api.run_task(
+        "from ecld_state import StateRegistry\nStateRegistry().commit('fast', lambda s: {'n': 1})\n"
+        "ecld_result('fast')\n", None, caller=OTHER_CALLER)))
+    second.start()
+    second.join(0.3)
+    assert second.is_alive(), "the second task waits for the first task's end"
+    seen.append(ecld_state._run.made)
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert answers["slow"]["task_code"] == 0 and answers["fast"]["task_code"] == 0
+    wallet = ecld_state.StateRegistry().wallet_address
+    logs = registry.logs(enclave=wallet, from_block=0)
+    assert [log.args.key for log in logs] == [ecld_state._key_hash("slow"), ecld_state._key_hash("fast")]
+    assert seen == [1]
+
+
+def test_ecld_test_begins_a_run_for_its_task_and_its_state_persists_in_the_project(monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ECLD_TEST_CALLER", CALLER)
+    for name in ("ecld_state", "esr_local", "answered", "etny_exec"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    assert ecld_test.main([COUNTING, "--expect", '{"n":1}']) == 0
+    for name in ("ecld_state", "esr_local", "answered"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    assert ecld_test.main([COUNTING, "--expect", '{"n":2}']) == 0
+    assert sorted(p.name for p in tmp_path.glob(".ecld-esr-local.*.json")) == [
+        ".ecld-esr-local.registry.json", ".ecld-esr-local.swift.json"]
+    stored = json.loads((tmp_path / ".ecld-esr-local.swift.json").read_text())
+    assert [name for name in stored if "esr.commit" in name or "authorizations" in name] == []
 
 
 def test_one_table_names_the_sixteen_codes_the_trustedzones_adopt(monkeypatch):

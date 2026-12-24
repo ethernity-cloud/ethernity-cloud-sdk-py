@@ -2,13 +2,13 @@
 chain head backwards in eth_getLogs ranges of at most LOG_RANGE_BLOCKS
 blocks, inclusive, stopping at the range that completes the count asked for
 and at COMMITS_LOOKBACK_BLOCKS below the head; the logs come back oldest
-first. The section and `ecld-info esr count|state|list` read the
-registry's commitSeq, an enclave's keyCount and keysOf, and getState's
-pointer, whose CID they spell. Checked against esr_local's registry as the
-chain."""
+first. The section and `ecld-info esr count|state|version|nonce|list` read
+the registry's commitSeq, an enclave's keyCount and keysOf, and getState's
+pointer, whose CID they spell, and its version, the nonce `esr nonce`
+answers; no log and no answer holds a nonce. Checked against esr_local's
+registry as the chain, each save of a run landed as the PoX lands it."""
 import argparse
 import importlib
-import json
 import sys
 from types import SimpleNamespace
 
@@ -26,30 +26,17 @@ ESR = "0x" + "e5" * 20
 def chain(monkeypatch):
     monkeypatch.syspath_prepend(str(LOCAL))
     monkeypatch.syspath_prepend(str(SRC))
-    for name in ("ecld_state", "esr_local"):
+    for name in ("ecld_state", "esr_local", "answered"):
         sys.modules.pop(name, None)
     ecld_state = importlib.import_module("ecld_state")
     esr_local = importlib.import_module("esr_local")
     wired = esr_local.install(ecld_state, caller=CALLER, file_prefix=None)
-    staged = []
-    esr_local.apply_as_staged(
-        ecld_state, lambda enclave, key_hash, cid, expected_version, nonce=0:
-            staged.append(key_hash.hex()[:16]))
-    ecld_state.configure(
-        identity_priv=b"ecld-local-test-identity-key-0001",
-        swift_stream_service=wired["swift"], bucket="ecld-local",
-        contract_address="0xLOCAL", web3=wired["web3"], caller=CALLER)
     registry = ecld_state.StateRegistry()
 
     def land(block, key="counter"):
         """One commit of `key`, landed at `block`."""
-        registry.commit(key, lambda s: {"n": (s or {}).get("n", 0) + 1})
         wired["registry"].land_at(block)
-        swift = wired["swift"]
-        key16 = staged.pop(0)
-        name = sorted(n for n in swift._store
-                      if n.startswith("ecld-local/esr.commit.%s." % key16))[0]
-        wired["registry"].relay(json.loads(swift._store.pop(name)))
+        registry.commit(key, lambda s: {"n": (s or {}).get("n", 0) + 1})
 
     spans = []
     original = esr_local._StateCommittedEvent.get_logs
@@ -112,10 +99,22 @@ def test_the_section_reads_the_registrys_commits_the_enclaves_keys_and_the_cids(
     assert (out["esr_contract"], out["registry_commits"], out["enclave_keys"]) == (ESR, 4, 2)
     assert out["recent_commits"] == [
         {"key_hash": "0x" + counter.hex(), "version": 3, "cid": reg.state(wallet, counter)[0],
-         "sequence": 3, "nonce": 3, "block": 25},
+         "sequence": 3, "block": 25},
         {"key_hash": "0x" + other.hex(), "version": 1, "cid": reg.state(wallet, other)[0],
-         "sequence": 4, "nonce": 1, "block": 30}]
+         "sequence": 4, "block": 30}]
     assert "enclave_keys" not in info.section_esr(w3, ESR, None, 2)
+
+
+def test_the_full_summary_prints_each_recent_commit_with_no_nonce(chain, capsys):
+    w3, esr, wallet, spans, more = chain
+    info._print_full({"network": {"network": "LOCAL", "type": "testnet", "chain_id": 31337, "rpc": "local",
+                                  "protocol_contract": "-", "image_registry": "-", "esr_contract": ESR},
+                      "esr": info.section_esr(w3, ESR, wallet, 1),
+                      "execution": {"error": "none"}})
+    printed = capsys.readouterr().out
+    cid = more.reg.state(wallet, info._key_hash("counter"))[0]
+    assert f"    v3  sequence 3  0x{info._key_hash('counter').hex()}  {cid}  (block 25)" in printed
+    assert "nonce" not in printed
 
 
 def _query(monkeypatch, w3, **kwargs):
@@ -135,9 +134,8 @@ def test_count_state_and_list_read_the_registry_in_its_pointer_form(chain, monke
     assert _query(monkeypatch, w3, esr_cmd="count", enclave=wallet)["enclave_keys"] == 2
     state = _query(monkeypatch, w3, esr_cmd="state", enclave=wallet, key="counter")
     cid = reg.state(wallet, counter)[0]
-    assert (state["exists"], state["version"], state["nonce"], state["cid"], state["committed_block"]) == (
-        True, 3, 3, cid, 25)
-    assert state["pointer_kind"] == 2 and cid.startswith("bafkrei")
+    assert (state["exists"], state["version"], state["cid"], state["committed_block"]) == (True, 3, cid, 25)
+    assert state["pointer_kind"] == 2 and cid.startswith("bafkrei") and "nonce" not in state
     absent = _query(monkeypatch, w3, esr_cmd="state", enclave=wallet, key="never")
     assert (absent["exists"], absent["cid"], absent["pointer_kind"], absent["committed_block"]) == (False, None, 0, 0)
     listed = _query(monkeypatch, w3, esr_cmd="list", enclave=wallet, start=1, limit=5)
@@ -145,6 +143,19 @@ def test_count_state_and_list_read_the_registry_in_its_pointer_form(chain, monke
     assert listed["entries"] == [{"key_hash": "0x" + other.hex(), "cid": reg.state(wallet, other)[0],
                                   "version": 1, "committed_block": 30}]
     assert _query(monkeypatch, w3, esr_cmd="list", enclave=CALLER)["entries"] == []
+
+
+def test_esr_nonce_and_version_answer_the_version_get_state_gives_the_next_save_s_number_being_it_and_1(
+        chain, monkeypatch):
+    w3, esr, wallet, spans, more = chain
+    called = []
+    functions = type(esr.functions)
+    monkeypatch.setattr(functions, "getNonce", lambda self, *a: called.append(a), raising=False)
+    nonce = _query(monkeypatch, w3, esr_cmd="nonce", enclave=wallet, key="counter")
+    assert (nonce["nonce"], called) == (3, [])
+    assert "nonce + 1" in nonce["note"]
+    assert _query(monkeypatch, w3, esr_cmd="nonce", enclave=wallet, key="never")["nonce"] == 0
+    assert _query(monkeypatch, w3, esr_cmd="version", enclave=wallet, key="counter")["version"] == 3
 
 
 def test_list_and_count_take_the_enclave_on_the_command_line():

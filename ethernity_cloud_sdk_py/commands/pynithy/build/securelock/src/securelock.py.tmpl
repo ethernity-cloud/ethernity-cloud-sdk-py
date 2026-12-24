@@ -1244,10 +1244,7 @@ class EtnySecureLock:
                     "ESR record caller was tampered with by the payload -- "
                     "failing the task (SECURITY_VIOLATION).")
                 self.task_code = str(TaskStatus.SECURITY_VIOLATION)
-                self.task_result = (
-                    "SECURITY_VIOLATION: the task attempted to forge the state "
-                    "commit caller. The attested submitter was re-asserted and "
-                    "the task was terminated.")
+                self.task_result = ecld_state.FORGED_RUN_TEXT
         # A result is what ecld_result makes, code 0 alone: the program's
         # failure carries no binding, whatever its text.
         if self.task_code == str(TaskStatus.SUCCESS):

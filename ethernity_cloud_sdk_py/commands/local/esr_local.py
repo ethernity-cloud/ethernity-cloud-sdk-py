@@ -1,56 +1,58 @@
 """Local ESR emulator for `ecld-test` -- run state-using backends with no chain.
 
-Provides in-memory stand-ins for the two external dependencies StateRegistry
-talks to, so `get`/`commit`/`esr_grant`/... behave EXACTLY as on-chain but
-in-process and instantly, with zero orders and zero gas:
+In-memory stand-ins for the two external things StateRegistry talks to, so
+get/commit/esr_grant/... behave as on chain but in-process and at once, with
+zero orders and zero gas:
 
-  * MemSwift    -- the state-blob store (replaces the SwiftStream service):
+  * MemSwift    -- the store (replaces the SwiftStream service):
                    put_file_content / get_file_content_bytes over a dict,
                    optionally mirrored to a JSON file so state survives across
-                   `ecld-test` runs (the counter keeps counting).
+                   `ecld-test` runs.
   * MemRegistry -- the EnclaveStateRegistry of pox-smart-contract-litvm
-                   c7e8f4a9 (abi/EnclaveStateRegistry.json, esr.abi): getState
-                   (the CID's pointer kind and digest, the version and the
-                   committed block), getVersion, getNonce, relayNonce,
-                   commitDigest, keyCount / keysOf, commitSeq,
-                   lastCommitBlock, the StateCommitted logs, and the commit
-                   APPLY that the node's commitFor does on-chain, keyed by
+                   (abi/EnclaveStateRegistry.json, esr.abi): its views
+                   getState (the CID's pointer kind and digest, the version
+                   and the committed block), getVersion, exists, keyCount,
+                   keysOf, commitSeq, lastCommitBlock and commitDigest, the
+                   StateCommitted logs, and its one write commitFor, keyed by
                    (enclave, keccak(key)).
 
-A CID is held as its pointer (kind, digest) by the rules of ecld_state's
-cid_pointer (spec/session-rows.json pointerKinds); a CID of no pointer kind
-is refused as the contract refuses its kind (UnknownKind). commitDigest is
-the contract's: keccak256(abi.encode("EnclaveStateRegistry.commitFor",
-chainId, registry, enclave, key, uint8 kind, bytes32 digest, uint64
-expectedVersion, uint64 relayNonce, uint56 nonce)) with the registry's
-chain id and address (spec/session-commits.json record.digestRule).
+commitFor(orderId, enclave, key, kind, digest, expectedVersion, signature)
+tests in the registry's order: the stored version (VersionMismatch), the kind
+(UnknownKind), and the signature, which has to recover the enclave over
+commitDigest with the digest of the pointer the registry holds for the key,
+32 zero bytes for a key never committed (BadSignature); then the version
+plus one, the key listed at version 1, the sequence plus one and
+StateCommitted. commitDigest is the registry's: ecld_state.pointer_digest
+under this registry's chain id and address (spec/session-commits.json
+record.digestRule).
 
 The chain's block height is the registry's `block_number`; a commit lands at
 that height and `land_at(block)` moves it, so a test places landings on the
-blocks it needs. `relay(auth)` applies a staged `esr.commit.*.json`
-authorization as commitFor does (relay nonce checked and advanced).
+blocks it needs. The logs are served both ways web3 reads them:
+`w3.eth.get_logs(params)` answers eth_getLogs (address, topics, fromBlock,
+toBlock; raw logs with the ABI-encoded topics and data), and
+`contract.events.StateCommitted.get_logs` / `process_log` decode them to
+web3's EventData shape. A block bound that is absent or "latest" is the chain
+head, as eth_getLogs defaults it.
 
-The logs are served both ways web3 reads them: `w3.eth.get_logs(params)`
-answers eth_getLogs (address, topics, fromBlock, toBlock; raw logs with the
-ABI-encoded topics and data), and `contract.events.StateCommitted.get_logs`
-/ `process_log` decode them to web3's EventData shape. A block bound that is
-absent or "latest" is the chain head, as eth_getLogs defaults it.
-
-`install(ecld_state, caller=..., file=...)` wires these into the ecld_state
-module and applies each authorization it stages to the registry, as a node's
-relay applies it on chain, so no chain, node, or SGX is needed. This module
-stands beside the securelock's sources, outside the image: ecld-test and
-the local test API (local_api.py) load it with those sources on sys.path.
+`install(ecld_state, caller=..., ...)` configures ecld_state for one run over
+these, with the emulator's chain id, registry and order id, and its own put
+of an output, which lands each record of the envelope as the trustedzone and
+the PoX land it: the state object put as state.<cid>.enc, then commitFor with
+the run's order id, a refusal of VersionMismatch, BadSignature or
+UnknownKind passed over (spec/session-commits.json refused.rule). This
+module stands beside the securelock's sources, outside the image: ecld-test
+and the local test API (local_api.py) load it with those sources on
+sys.path.
 """
 
 import base64
 import hashlib
+import io
 import json
 import os
 
-from eth_abi import encode as abi_encode
-
-from ecld_state import cid_pointer
+from ecld_state import cid_pointer, pointer_cid, pointer_digest
 
 
 def _keccak256(data):
@@ -68,14 +70,32 @@ def _keccak256(data):
 
 # keccak256 of the event signature: topic 0 of every StateCommitted log.
 _STATE_COMMITTED_TOPIC = _keccak256(
-    b"StateCommitted(address,bytes32,uint8,bytes32,uint64,uint256,uint56,uint64,uint64)")
+    b"StateCommitted(address,bytes32,uint8,bytes32,uint64,uint256,uint64,uint64)")
 # The non-indexed fields of StateCommitted, one word each, in their order.
-_EVENT_FIELDS = ("kind", "digest", "version", "sequence", "nonce", "previousKeyBlock", "previousCommitBlock")
-# The registry an install binds when none is named, and the chain id of the
-# registry's commitDigest (Hardhat's local network).
+_EVENT_FIELDS = ("kind", "digest", "version", "sequence", "previousKeyBlock", "previousCommitBlock")
+# The registry an install binds when none is named, the chain id of the
+# registry's commitDigest (Hardhat's local network), the order id of a local
+# run and the bucket of its store.
 LOCAL_REGISTRY = "0x000000000000000000000000000000000000e5e5"
 LOCAL_CHAIN_ID = 31337
-_COMMIT_DOMAIN = "EnclaveStateRegistry.commitFor"
+LOCAL_ORDER_ID = 1
+LOCAL_BUCKET = "ecld-local"
+# A fixed, well-known local test identity: a stable wallet_address across
+# runs, for local runs alone.
+LOCAL_IDENTITY = b"ecld-local-test-identity-key-0001"
+# The refusals of commitFor the PoX passes over (session-commits.json
+# refused.rule).
+PASSED_OVER = ("VersionMismatch", "BadSignature", "UnknownKind")
+_KINDS = (1, 2, 3)
+
+
+class Refused(RuntimeError):
+    """A refusal of the registry: `name` the name of its error, its
+    arguments in the message."""
+
+    def __init__(self, name, detail=""):
+        super().__init__(f"{name}: {detail}" if detail else name)
+        self.name = name
 
 
 def _address_bytes(address):
@@ -100,8 +120,8 @@ def _topic_hex(topic):
 
 
 def _encode_event_data(log):
-    """ABI encoding of the non-indexed fields: seven static words, the
-    digest as its 32 bytes and every other field a big-endian integer."""
+    """ABI encoding of the non-indexed fields: six static words, the digest
+    as its 32 bytes and every other field a big-endian integer."""
     return b"".join(bytes.fromhex(log[f]) if f == "digest" else int(log[f]).to_bytes(32, "big")
                     for f in _EVENT_FIELDS)
 
@@ -201,15 +221,12 @@ class _Functions:
         _cid, version, _block = self._reg.state(enclave, key_hash)
         return _Callable(version)
 
-    def relayNonce(self, enclave, key_hash):
-        return _Callable(self._reg.relay_nonce(enclave, key_hash))
+    def exists(self, enclave, key_hash):
+        return _Callable(self._reg.state(enclave, key_hash)[1] > 0)
 
-    def commitDigest(self, enclave, key_hash, kind, digest, expected_version, relay_nonce, nonce):
-        return _Callable(self._reg.commit_digest(enclave, key_hash, kind, digest, expected_version, relay_nonce,
-                                                 nonce))
-
-    def getNonce(self, enclave, key_hash):
-        return _Callable(self._reg.idem_nonce(enclave, key_hash))
+    def commitDigest(self, order_id, enclave, key_hash, kind, digest, expected_version, previous_digest):
+        return _Callable(self._reg.commit_digest(order_id, enclave, key_hash, kind, digest, expected_version,
+                                                 previous_digest))
 
     def keyCount(self, enclave):
         return _Callable(self._reg.keys_of(enclave, 0, 0)[1])
@@ -243,7 +260,7 @@ class _StateCommittedEvent:
     it builds the eth_getLogs filter as web3 does (the event topic, one topic
     per indexed filter, the contract address) and decodes each raw log with
     process_log to web3's EventData: args (enclave, key, kind, digest,
-    version, sequence, nonce, previousKeyBlock, previousCommitBlock), event,
+    version, sequence, previousKeyBlock, previousCommitBlock), event,
     logIndex, transactionIndex, transactionHash, address, blockHash and
     blockNumber.
     """
@@ -306,11 +323,8 @@ class _Contract:
 
 
 class MemRegistry:
-    """In-memory ESR registry: (enclave, keyHash) -> (cid, version, block).
-
-    Applies commits directly (the job the node's commitFor does on-chain),
-    enforcing monotonic versions with optimistic concurrency.
-    """
+    """In-memory EnclaveStateRegistry: (enclave, keyHash) -> (cid, version,
+    block), landed by commit_for."""
 
     def __init__(self, file=None, address=LOCAL_REGISTRY, chain_id=LOCAL_CHAIN_ID):
         self._file = file
@@ -318,14 +332,13 @@ class MemRegistry:
         # and the chain id and address commitDigest is computed under.
         self.address = address
         self.chain_id = int(chain_id)
-        # key: "enclave|keyhash" -> {"cid":..., "version":int, "block":int,
-        # "nonce":int}; keyhash is the 64-hex-digit keccak without 0x.
+        # key: "enclave|keyhash" -> {"cid":..., "version":int, "block":int};
+        # keyhash is the 64-hex-digit keccak without 0x.
         self._entries = {}
-        self._nonce = {}
         # Every distinct (enclave, key) in first-commit order, as [enclave,
         # keyhash] pairs: keysOf lists an enclave's keys in this order.
         self._refs = []
-        # One StateCommitted log per applied commit, in landing order.
+        # One StateCommitted log per landed commit, in landing order.
         self._logs = []
         # The contract's commitSeq.
         self._seq = 0
@@ -337,13 +350,13 @@ class MemRegistry:
                     d = json.load(f)
             except Exception:
                 d = None
-            # A file without logs, or whose logs carry no pointer, was written
-            # by a registry of another form: it is not loaded and the registry
-            # starts empty.
+            # A file whose logs do not each carry a pointer and no nonce was
+            # written by a registry of another form: it is not loaded and the
+            # registry starts empty.
             logs = d.get("logs") if isinstance(d, dict) else None
-            if isinstance(logs, list) and all(isinstance(log, dict) and "digest" in log for log in logs):
+            if isinstance(logs, list) and all(isinstance(log, dict) and "digest" in log and "nonce" not in log
+                                               for log in logs):
                 self._entries = d["entries"]
-                self._nonce = d["nonce"]
                 self._refs = d["refs"]
                 self._logs = d["logs"]
                 self._seq = int(d["seq"])
@@ -355,8 +368,7 @@ class MemRegistry:
         try:
             tmp = self._file + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"entries": self._entries, "nonce": self._nonce,
-                           "refs": self._refs, "logs": self._logs,
+                json.dump({"entries": self._entries, "refs": self._refs, "logs": self._logs,
                            "seq": self._seq, "block": self._block}, f)
             os.replace(tmp, self._file)
         except Exception:
@@ -380,7 +392,7 @@ class MemRegistry:
         return self._block
 
     def land_at(self, block):
-        """Move the chain head to `block`: every commit applied from now on
+        """Move the chain head to `block`: every commit landed from now on
         lands there. The head never moves backwards."""
         block = int(block)
         if block < self._block:
@@ -404,15 +416,11 @@ class MemRegistry:
     def last_commit_block(self):
         return int(self._logs[-1]["blockNumber"]) if self._logs else 0
 
-    def commit_digest(self, enclave, key_hash, kind, digest, expected_version, relay_nonce, nonce):
-        """The contract's commitDigest of a commit under this registry's
-        chain id and address."""
-        return _keccak256(abi_encode(
-            ["string", "uint256", "address", "address", "bytes32", "uint8", "bytes32", "uint64", "uint64",
-             "uint56"],
-            [_COMMIT_DOMAIN, self.chain_id, _checksum_address(_address_bytes(self.address)),
-             _checksum_address(_address_bytes(enclave)), bytes.fromhex(self._kh(key_hash)), int(kind),
-             bytes(digest), int(expected_version), int(relay_nonce), int(nonce)]))
+    def commit_digest(self, order_id, enclave, key_hash, kind, digest, expected_version, previous_digest):
+        """The contract's commitDigest of a record of order `order_id` under
+        this registry's chain id and address."""
+        return pointer_digest(self.chain_id, self.address, order_id, enclave, bytes.fromhex(self._kh(key_hash)),
+                              kind, digest, expected_version, previous_digest)
 
     def _block_bound(self, value):
         """A block bound of eth_getLogs: absent or "latest" is the chain head,
@@ -498,53 +506,41 @@ class MemRegistry:
         kind, digest = cid_pointer(cid) if cid else (0, bytes(32))
         return [kind, digest, version, block]
 
-    def idem_nonce(self, enclave, key_hash):
-        """Last accepted idempotency nonce for (enclave, key) -- public data,
-        mirroring the on-chain getNonce view."""
-        e = self._entries.get(self._k(enclave, key_hash))
-        return int(e.get("nonce", 0)) if e else 0
+    # -- the write ----------------------------------------------------------
 
-    def relay_nonce(self, enclave, key_hash):
-        # Per (enclave, key), like the contract: same-key commits serialize,
-        # different keys are independent.
-        return int(self._nonce.get(self._k(enclave, key_hash), 0))
+    def commit_for(self, order_id, enclave, key_hash, kind, digest, expected_version, signature):
+        """The registry's commitFor, sent by the PoX for `order_id`: Refused
+        with VersionMismatch where expectedVersion is not the key's version,
+        UnknownKind for a kind that is not 1 to 3, BadSignature where the
+        signature does not recover the enclave over the digest of the pointer
+        the registry holds for the key (32 zero bytes for none), in that
+        order, nothing changing; else the key's next version lands at the
+        current block with StateCommitted(enclave, key, kind, digest,
+        version, sequence, the key's previous commit block, the registry's
+        previous commit block). Answers the version."""
+        from eth_account import Account
+        from eth_account.messages import encode_defunct
 
-    def apply_commit(self, enclave, key_hash, cid, expected_version, nonce=0):
-        """The on-chain commitFor: bump version if expected matches current.
-        Raises 'UnknownKind' for a CID of no pointer kind and
-        'VersionMismatch' (string in message) on a race, exactly like the
-        contract, so StateRegistry.commit's retry loop behaves the same.
-
-        The per-key nonce advances by EXACTLY 1 on every commit, like the
-        contract: nonce == 0 ("omitted") gets the next value assigned by the
-        registry itself; a non-zero nonce is a client-pinned guard and must
-        be EXACTLY the stored value + 1 (no gaps, no reuse) or
-        'NonceOutOfOrder' is raised."""
-        try:
-            kind, digest = cid_pointer(cid)
-        except ValueError as refused:
-            raise RuntimeError("UnknownKind: %s" % refused) from None
         k = self._k(enclave, key_hash)
-        entry = self._entries.get(k, {})
-        cur = int(entry.get("version", 0))
-        if int(expected_version) != cur:
-            raise RuntimeError("VersionMismatch: expected %s but current is %s"
-                               % (expected_version, cur))
-        stored_nonce = int(entry.get("nonce", 0))
-        n = int(nonce or 0)
-        if n == 0:
-            stored_nonce += 1
-        else:
-            if n != stored_nonce + 1:
-                raise RuntimeError("NonceOutOfOrder: stored %s, given %s"
-                                   % (stored_nonce, n))
-            stored_nonce = n
-        previous_key_block = int(entry.get("block", 0))
-        previous_commit_block = self.last_commit_block()
-        self._entries[k] = {"cid": cid, "version": cur + 1, "block": self._block,
-                            "nonce": stored_nonce}
-        self._nonce[k] = self.relay_nonce(enclave, key_hash) + 1
+        entry = self._entries.get(k)
+        actual = int(entry["version"]) if entry else 0
+        if int(expected_version) != actual:
+            raise Refused("VersionMismatch", "expected %s, actual %s" % (expected_version, actual))
+        if int(kind) not in _KINDS:
+            raise Refused("UnknownKind", str(kind))
+        held = cid_pointer(entry["cid"])[1] if entry else bytes(32)
+        signed = self.commit_digest(order_id, enclave, key_hash, kind, digest, expected_version, held)
+        try:
+            signer = Account.recover_message(encode_defunct(primitive=signed), signature=signature)
+        except Exception:
+            raise Refused("BadSignature") from None
+        if signer.lower() != str(enclave).lower():
+            raise Refused("BadSignature")
         kh = self._kh(key_hash)
+        version = actual + 1
+        previous_key_block = int(entry["block"]) if entry else 0
+        previous_commit_block = self.last_commit_block()
+        self._entries[k] = {"cid": pointer_cid(int(kind), bytes(digest)), "version": version, "block": self._block}
         if not entry:
             # Stored in the EIP-55 spelling web3 decodes an address to.
             self._refs.append([_checksum_address(_address_bytes(enclave)), kh])
@@ -552,38 +548,36 @@ class MemRegistry:
         # One transaction per landing; the log index counts the landings
         # already recorded at the head block.
         self._logs.append({
-            "enclave": str(enclave), "key": kh, "kind": kind, "digest": digest.hex(),
-            "version": cur + 1, "sequence": self._seq, "nonce": stored_nonce,
+            "enclave": str(enclave), "key": kh, "kind": int(kind), "digest": bytes(digest).hex(),
+            "version": version, "sequence": self._seq,
             "previousKeyBlock": previous_key_block, "previousCommitBlock": previous_commit_block,
             "blockNumber": self._block,
-            "transactionHash": hashlib.sha256(
-                b"esr-local commit %d" % self._seq).hexdigest(),
-            "logIndex": sum(1 for l in self._logs if l["blockNumber"] == self._block),
+            "transactionHash": hashlib.sha256(b"esr-local commit %d" % self._seq).hexdigest(),
+            "logIndex": sum(1 for log in self._logs if log["blockNumber"] == self._block),
         })
         self._persist()
+        return version
 
-    def relay(self, auth):
-        """The node's relay of a staged esr.commit.<key16>.<relayNonce>.json
-        authorization: commitFor. The authorization's relayNonce must equal
-        the registry's next relay nonce for (enclave, key) or
-        'RelayNonceMismatch' is raised (the contract's error) and nothing
-        changes; then the commit applies as apply_commit does."""
-        enclave = auth["enclave"]
-        key_hash = bytes.fromhex(self._kh(auth["keyHash"]))
-        expected = self.relay_nonce(enclave, key_hash)
-        given = int(auth["relayNonce"])
-        if given != expected:
-            raise RuntimeError("RelayNonceMismatch: expected %s, given %s"
-                               % (expected, given))
-        self.apply_commit(enclave, key_hash, auth["cid"],
-                          int(auth["expectedVersion"]), int(auth.get("nonce", 0)))
+    def land(self, order_id, record):
+        """A record of an envelope sent as the PoX sends it for `order_id`:
+        True where it lands, False where the registry refuses it with one of
+        PASSED_OVER; any other refusal raises."""
+        kind, digest = cid_pointer(record["cid"])
+        try:
+            self.commit_for(order_id, record["enclave"], record["keyHash"], kind, digest,
+                            record["expectedVersion"], record["signature"])
+            return True
+        except Refused as refused:
+            if refused.name in PASSED_OVER:
+                return False
+            raise
 
 
 # ---- web3 stand-in ---------------------------------------------------------
 
 class MemWeb3:
-    """Just enough of a web3 to satisfy ecld_state._contract(): eth.contract
-    binds the registry, eth.block_number is the registry's chain head and
+    """Just enough of a web3 for ecld_state and ecld-info: eth.contract binds
+    the registry, eth.block_number is the registry's chain head and
     eth.get_logs is the registry's eth_getLogs."""
 
     def __init__(self, reg):
@@ -611,68 +605,47 @@ class MemWeb3:
 
 # ---- installer -------------------------------------------------------------
 
-def install(ecld_state, caller=None, identity_priv=None, bucket="ecld-local",
-            contract_address=LOCAL_REGISTRY, file_prefix=".ecld-esr-local"):
-    """Wire the emulator into the ecld_state module for local testing.
+def land_envelope(swift, bucket, registry, order_id, text):
+    """The records of the envelope `text` landed as the trustedzone and the
+    PoX land them: each record's state object put as state.<cid>.enc, then
+    the record sent to commitFor for `order_id`, a refusal of PASSED_OVER
+    passed over."""
+    esr = json.loads(text)["esr"]
+    for record in esr["commits"]:
+        swift.put_file_content(bucket, f"state.{record['cid']}.enc", "",
+                               io.BytesIO(base64.b64decode(esr["objects"][record["cid"]])))
+        registry.land(order_id, record)
 
-    After this, StateRegistry() works fully in-process. `file_prefix` gives two
-    small JSON files (state blobs + registry) so state persists across runs;
-    pass None to keep everything in-memory only.
-    """
+
+def install(ecld_state, caller=None, identity_priv=None, bucket=LOCAL_BUCKET, contract_address=LOCAL_REGISTRY,
+            file_prefix=".ecld-esr-local", order_id=LOCAL_ORDER_ID, swift=None, registry=None, **run):
+    """Configures `ecld_state` for one local run of order `order_id` over
+    `swift` and `registry` where given, else over a fresh MemSwift and
+    MemRegistry (mirrored to two JSON files `file_prefix`.*.json where
+    `file_prefix` is given, so state persists across runs): the emulator's
+    chain id, registry and order id, its store and registry in the place of
+    the chain, and its put of an output (land_envelope). `run` holds further
+    options of ecld_state.configure for the run (session, declared, answer,
+    wait, floor, attested). Answers the store, the registry and the web3."""
     swift_file = (file_prefix + ".swift.json") if file_prefix else None
     reg_file = (file_prefix + ".registry.json") if file_prefix else None
-    swift = MemSwift(file=swift_file)
-    reg = MemRegistry(file=reg_file, address=contract_address)
-    web3 = MemWeb3(reg)
+    swift = swift if swift is not None else MemSwift(file=swift_file)
+    registry = registry if registry is not None else MemRegistry(file=reg_file, address=contract_address)
+    web3 = MemWeb3(registry)
 
-    if identity_priv is None:
-        # A fixed, well-known LOCAL test identity -- stable wallet_address across
-        # runs. NOT a real key; local testing only.
-        identity_priv = b"ecld-local-test-identity-key-0001"
+    def seal_output(text):
+        return lambda: land_envelope(swift, bucket, registry, order_id, text)
 
     ecld_state.configure(
-        identity_priv=identity_priv,
+        identity_priv=LOCAL_IDENTITY if identity_priv is None else identity_priv,
         swift_stream_service=swift,
         bucket=bucket,
-        contract_address=contract_address,
+        contract_address=registry.address,
         web3=web3,
         caller=caller,
+        chain_id=registry.chain_id,
+        order_id=order_id,
+        seal_output=seal_output,
+        **run,
     )
-    apply_as_staged(ecld_state, reg.apply_commit)
-    return {"swift": swift, "registry": reg, "web3": web3}
-
-
-def _staging(function):
-    """`function` as ecld_state defines it, under the wrapper of
-    apply_as_staged where one stands."""
-    return getattr(function, "esr_local_staging", function)
-
-
-def apply_as_staged(ecld_state, relay):
-    """ecld_state's two staging functions, _stage_commit (a plain task's
-    commit, and the held commits a session flushes) and stage_step_commits
-    (a session step's), made to hand each authorization they stage, once it
-    is staged, to `relay(enclave, key_hash, cid, expected_version, nonce)`,
-    the place of the node's relay of commitFor (install's: the registry's
-    apply_commit). Made again, it wraps ecld_state's own functions anew."""
-    stage_commit = _staging(ecld_state._stage_commit)
-    stage_step_commits = _staging(ecld_state.stage_step_commits)
-
-    def apply(auth):
-        relay(auth["enclave"], bytes.fromhex(auth["keyHash"][2:]), auth["cid"], int(auth["expectedVersion"]),
-              int(auth["nonce"]))
-
-    def staged_commit(auth, prefix="esr.commit"):
-        stage_commit(auth, prefix)
-        apply(auth)
-
-    def staged_step_commits(n, trusted_caller):
-        names, records, tampered = stage_step_commits(n, trusted_caller)
-        for auth in records:
-            apply(auth)
-        return names, records, tampered
-
-    staged_commit.esr_local_staging = stage_commit
-    staged_step_commits.esr_local_staging = stage_step_commits
-    ecld_state._stage_commit = staged_commit
-    ecld_state.stage_step_commits = staged_step_commits
+    return {"swift": swift, "registry": registry, "web3": web3}

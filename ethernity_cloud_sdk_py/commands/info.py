@@ -250,8 +250,6 @@ def section_esr(w3, esr_addr, enclave_wallet, events_n):
                 "version": int(l["args"]["version"]),
                 "cid": _pointer_cid(l["args"]["kind"], l["args"]["digest"]),
                 "sequence": int(l["args"]["sequence"]),
-                # PUBLIC per-key nonce (advances by 1 on every commit).
-                "nonce": int(l["args"]["nonce"]),
                 "block": l["blockNumber"],
             } for l in logs]
         except Exception as e:
@@ -330,14 +328,15 @@ def esr_query(args):
                                        _key_hash(args.key)).call())
         return {"enclave": args.enclave, "key": args.key, "version": v}
     if sub == "nonce":
-        n = int(c.functions.getNonce(Web3.to_checksum_address(args.enclave),
-                                     _key_hash(args.key)).call())
-        return {"enclave": args.enclave, "key": args.key, "nonce": n,
-                "note": ("per-key nonce, PUBLIC data (free eth_call); "
-                         "advances by 1 on every commit, 0 = key never "
+        _kind, _digest, version, _committed_block = c.functions.getState(
+            Web3.to_checksum_address(args.enclave), _key_hash(args.key)).call()
+        return {"enclave": args.enclave, "key": args.key, "nonce": int(version),
+                "note": ("the version the registry holds for the key, PUBLIC "
+                         "data (free eth_call of getState); 0 = key never "
                          "committed. For exactly-once, pass EXACTLY nonce + 1 "
-                         "to commit(); an omitted nonce is auto-assigned the "
-                         "next value by the registry")}
+                         "to commit(): a save under the number n is made "
+                         "where n - 1 is the version, and refused under any "
+                         "other")}
     if sub == "state":
         enclave = Web3.to_checksum_address(args.enclave)
         kh = _key_hash(args.key)
@@ -345,8 +344,6 @@ def esr_query(args):
         return {
             "network": net_name, "enclave": args.enclave, "key": args.key,
             "key_hash": "0x" + kh.hex(), "exists": int(version) != 0, "version": int(version),
-            # PUBLIC per-key nonce; 0 = key never committed.
-            "nonce": int(c.functions.getNonce(enclave, kh).call()),
             "cid": _pointer_cid(kind, digest), "pointer_kind": int(kind),
             "committed_block": int(committed_block),
             "note": "cid points at ENCRYPTED state; only the enclave can decrypt it"}
@@ -417,9 +414,8 @@ def _print_full(info):
         if "recent_commits" in e:
             print("  recent state commits for this enclave: %d" % len(e["recent_commits"]))
             for c in e["recent_commits"]:
-                print("    v%s  sequence %s  nonce %s  %s  %s  (block %s)"
-                      % (c["version"], c["sequence"], c["nonce"],
-                         c["key_hash"], c["cid"], c["block"]))
+                print("    v%s  sequence %s  %s  %s  (block %s)"
+                      % (c["version"], c["sequence"], c["key_hash"], c["cid"], c["block"]))
         elif e.get("recent_commits_note"):
             print("  %s" % e["recent_commits_note"])
         elif e.get("recent_commits_error"):

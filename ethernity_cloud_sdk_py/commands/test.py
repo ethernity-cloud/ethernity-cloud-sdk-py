@@ -249,14 +249,18 @@ def main(argv=None):
     executor = _load_enclave_executor(project_src)
 
     # ESR emulation ON by default so a state-using backend runs locally exactly
-    # as it would in an ESR-enabled enclave (no chain, node, or SGX). The caller
-    # (default: your developer address) is set for every task, so task_caller()
-    # and the state ACL behave as they do on-chain.
+    # as it would in an ESR-enabled enclave (no chain, node, or SGX): the task
+    # is a run of the state module of its own (esr_local.install: the counts,
+    # the turns, the caller, the registry open) over the store and the
+    # registry the project's .ecld-esr-local.*.json hold, finished before its
+    # result. The caller (default: your developer address) is the run's, so
+    # task_caller() and the state ACL behave as they do on-chain.
+    state = None
     try:
         import ecld_state
         import esr_local
         esr_local.install(ecld_state, caller=caller, file_prefix=".ecld-esr-local")
-        ecld_state._task_caller = ecld_state._norm_addr(caller) if caller else None
+        state = ecld_state
         print(f"esr     : local emulation ON   caller {caller or '(none)'}")
     except Exception as e:
         print(f"esr     : emulation unavailable ({e})")
@@ -265,6 +269,8 @@ def main(argv=None):
     print(f"input   : {'<empty>' if input_data is None else repr(input_data[:80])}")
     print("--- enclave executor ---")
     code, result = executor.execute_task_v3(payload, input_data)
+    if state is not None and state.finish():
+        code, result = executor.TaskStatus.SECURITY_VIOLATION, state.FORGED_RUN_TEXT
     print("--- end ---")
 
     name = TASK_STATUS_NAMES.get(code, f"UNKNOWN_{code}")

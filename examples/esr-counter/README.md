@@ -1,8 +1,8 @@
 # esr-counter — Enclave State Registry end-to-end example
 
 A minimal dApp that exercises the whole ESR path: encrypted state written by the
-enclave, relayed by the node, pointed to on-chain, and read back on the next
-run. The road state is saved by is pox-smart-contract-litvm
+enclave, landed with its order's rows, pointed to on-chain, and read back on
+the next run. The road state is saved by is pox-smart-contract-litvm
 `spec/session-commits.json`'s.
 
 Use it to verify an ESR deployment, or as the smallest working reference for
@@ -20,6 +20,18 @@ state.commit("e2e-counter", lambda s: {**s, "n": s.get("n", 0) + 1})
 Run `esr_increment` twice: the counter advances and the on-chain version
 increments. That is the proof state actually persisted and was read back — not
 just that a call returned.
+
+Each save of a plain task is a record the enclave signs, sealed with its
+encrypted state object in an output envelope of its own; the trustedzone puts
+the object as `state.<cid>.enc` and stages the record in a save row, a row of
+the request's purchase, which the PoX lands with the record. `commit` returns
+once the store took the envelope, and before the result every save's envelope
+is in the store. In a session a save the handler makes while its step is in
+hand rides the row that answers the step; a save the program makes outside a
+step takes a row of the purchase, and one that finds no row left ends the
+order under task code 34. The next run reads the key's pointer with the
+registry's `getState` and asks the node for the object by
+`state.want.<cid>`.
 
 ## Functions
 

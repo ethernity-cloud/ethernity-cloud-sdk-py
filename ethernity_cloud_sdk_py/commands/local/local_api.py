@@ -19,8 +19,12 @@ binary-fs. The runners' LOCAL mode talks to it:
                         "enclave_challenge": "<20 chars>",
                         "result_string": "v3:<code>:<checksum>:<challenge>:"}
 
-The enclave is stateless per task and so is this server: every POST is one
-isolated execution.
+Every POST is one task: the state module is configured again for it (a run
+of its own over the store and the registry the process holds: its counts,
+its turns, its caller, the registry open) and finished after it, as a
+securelock's plain task finishes it before its result. The module's state is
+the process's, so the tasks run one at a time: a second request waits for
+the first task's end.
 
 The payload runs on the developer's machine, beside the project's files, so
 the server answers this machine alone: a request whose Host is not loopback
@@ -35,6 +39,7 @@ import hashlib
 import json
 import secrets
 import string
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -47,6 +52,8 @@ from ethernity_cloud_sdk_py.commands.test import TASK_STATUS_NAMES
 # in-process against an in-memory registry + store -- no chain, node, or SGX.
 # See esr_local.py. Disabled only if installation fails (e.g. no web3 dep).
 _ESR = {"installed": False, "default_caller": None, "handles": None}
+# Held around a task's run: one task at a time.
+_TASK_LOCK = threading.Lock()
 
 
 def _challenge(length=20):
@@ -57,8 +64,9 @@ def _challenge(length=20):
 
 
 def _install_esr(default_caller=None, persist=True):
-    """Install the local ESR emulator into ecld_state (best-effort). ON by
-    default so ecld-test matches a real ESR-enabled build."""
+    """Install the local ESR emulator into ecld_state (best-effort): the
+    store and the registry the process holds for its tasks. ON by default so
+    ecld-test matches a real ESR-enabled build."""
     try:
         import ecld_state
         import esr_local
@@ -75,28 +83,36 @@ def _install_esr(default_caller=None, persist=True):
         return False
 
 
-def _set_caller(caller):
-    """Set the task caller EXACTLY as the real securelock does after the
-    trustedzone hands it the DO owner -- available to any payload via
-    task_caller(), and used by the ESR ACL. Applies whether or not the payload
-    uses ESR."""
-    try:
-        import ecld_state
-        ecld_state._task_caller = ecld_state._norm_addr(caller) if caller else None
-    except Exception:
-        pass
+def _begin_run(caller):
+    """The state module configured again for one task, the run of `caller`
+    over the store and the registry the process holds, where the emulation
+    is installed."""
+    if not _ESR["installed"]:
+        return
+    import ecld_state
+    import esr_local
+    handles = _ESR["handles"]
+    esr_local.install(ecld_state, caller=caller, swift=handles["swift"], registry=handles["registry"])
 
 
 def run_task(payload, input_data=None, caller=None):
-    """One task through the real executor; returns the API response dict.
+    """One task through the real executor, one at a time; returns the API
+    response dict.
 
     `caller` mirrors the trustedzone-attested DO owner the real securelock
-    receives: it is set for EVERY task (not just ESR ones), so task_caller()
-    behaves locally as it does in the enclave. Falls back to the server's
-    default caller when a request does not specify one."""
+    receives: the task's run of the state module is configured for it, so
+    task_caller() behaves locally as it does in the enclave. Falls back to
+    the server's default caller when a request does not specify one. The
+    run is finished before the result: a save that carried another caller
+    ends the task under 35."""
     effective_caller = caller if caller is not None else _ESR.get("default_caller")
-    _set_caller(effective_caller)
-    code, result = etny_exec.execute_task_v3(payload, input_data)
+    with _TASK_LOCK:
+        _begin_run(effective_caller)
+        code, result = etny_exec.execute_task_v3(payload, input_data)
+        if _ESR["installed"]:
+            import ecld_state
+            if ecld_state.finish():
+                code, result = etny_exec.TaskStatus.SECURITY_VIOLATION, ecld_state.FORGED_RUN_TEXT
     result_text = result if isinstance(result, str) else repr(result)
     checksum = hashlib.sha256(result_text.encode("utf-8")).hexdigest()
     challenge = _challenge()

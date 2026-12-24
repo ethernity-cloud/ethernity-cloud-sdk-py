@@ -110,6 +110,10 @@ NESTED_TEXT = ("a save asked inside the mutate of another save is refused: the m
 SECURITY_VIOLATION = 35
 FORGED_CALLER_TEXT = ("SECURITY_VIOLATION: the task attempted to forge the state commit caller. "
                       "The attested submitter was re-asserted.")
+# The text of a run whose save envelope's record carried another callerUsed
+# than the attested caller (finish answers True), under code 35.
+FORGED_RUN_TEXT = ("SECURITY_VIOLATION: the task attempted to forge the state commit caller. "
+                   "The attested submitter was re-asserted and the task was terminated.")
 CONTENT_TOO_LARGE = 61
 # The answers of a save envelope (session-commits.json envelope.rules[0]): a
 # plain task has no input object, a session's -1 names none.

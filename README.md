@@ -430,7 +430,9 @@ release's.
   single on-chain request is paid for. If your dApp uses ESR (Enclave State
   Registry), state is emulated locally and **on by default**: `StateRegistry`
   get/commit, ownership/ACL, and `task_caller()` all work in-process against an
-  in-memory registry, and persist between runs in `.ecld-esr-local.*.json`. The
+  in-memory registry that emulates the release's EnclaveStateRegistry (each
+  task a run of the state module of its own, its saves landed as the PoX lands
+  them), and persist between runs in `.ecld-esr-local.*.json`. The
   task caller defaults to your developer address; override it with `--caller`.
   `ecld-test serve` starts a local API so the runner's LOCAL mode drives your
   real integration end to end. It answers this machine alone: a request
@@ -556,28 +558,39 @@ release's.
   declared, else `ceil(expectedCommits / durationHours)` and at least 1; in
   mode `session` `ceil((expectedInputs + 1 + floor(expectedCommits / 16)) /
   durationHours)`, the one more the close row and a save row for each 16
-  records of a step; a session handler that saves after it answered takes a
-  save row more for that input, which the figure does not count.
+  records of a step. A save a session's program makes outside a step (in its
+  first run, or by work it left running between two steps) takes a row of
+  the purchase that the figure does not count, and one that finds no row left
+  ends the order under task code 34.
   `ecld-info execution` prints the block and that number, and
   `ecld-run --relays-per-hour N` replaces it.
 
 - **How state is saved**: with ESR enabled the backend saves state through
   `ecld_state.StateRegistry` (`commit(key, mutate)`), by the road of
   pox-smart-contract-litvm `spec/session-commits.json`. Each save is a record
-  the securelock's ESR wallet signs for its order, over the pointer of the
-  encrypted state object it saves, the key's version and the pointer the save
-  was made on. The records leave the securelock in the sealed envelope of the
-  step's output alone, a plain task's run being one step, each with its state
-  object; the trustedzone vets them and puts each object as
-  `state.<cid>.enc`, and the output row that answers the step carries them:
-  the PoX lands the row with its records or neither, relays each to the state
-  registry under its own order id, and counts them. A step of more than 16
-  records takes save rows first, 16 records each. The request declares the
-  commits and the new keys (`esr.expectedCommits`, `esr.expectedNewKeys`);
-  the securelock refuses a save past either to the program, and a step or a
-  task that does not handle the refusal ends under task code 34, as it ends
-  under 61 for a save that would bring the step's envelope past 8,388,608
-  bytes and under 36 for an idempotency number that is not the next. A new
+  of eight members the securelock's ESR wallet signs for its order, over the
+  pointer of the encrypted state object it saves, the key's version and the
+  pointer the save was made on, its digest computed in the enclave. A record
+  leaves the securelock in a sealed output envelope alone, with its state
+  object: a save a session's step makes leaves in that step's output; every
+  other save, each save of a plain task among them, leaves at once in an
+  envelope of its own, and `commit` returns once the store took it. The
+  trustedzone vets the records and puts each object as `state.<cid>.enc`: a
+  step's records ride the output row that answers it, the other saves' rows
+  of their own, save rows of at most 16 records, each a row of the purchase;
+  the PoX lands a row with its records or neither, relays each to the state
+  registry under its own order id, and counts them. The saves of a run are
+  made one after the other, each on the version and the pointer the one
+  before it gave the key; a read asks the registry's `getState` and takes a
+  state object another run saved from `state.<cid>.enc`, which it asks the
+  node for by `state.want.<cid>` and waits 120 s for. The request declares
+  the commits and the new keys (`esr.expectedCommits`,
+  `esr.expectedNewKeys`); the securelock refuses a save past either to the
+  program, and a step or a task that does not handle the refusal ends under
+  task code 34, as it ends under 61 for a save that would bring its envelope
+  past 8,388,608 bytes, under 36 for an idempotency number that is not the
+  next and under 38 for the 257th save of a run. Before a result every save
+  envelope is in the store and the registry signs no further save. A new
   version of a dApp is a new enclave identity with a state wallet of its own,
   so it starts with empty saved state; what the version before saved stays
   readable by that version alone.

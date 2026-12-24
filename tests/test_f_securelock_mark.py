@@ -262,5 +262,5 @@ def test_an_ecld_test_run_calls_the_program_without_a_mark(monkeypatch):
     response = local_api.run_task(COMMITTING, None, caller=caller)
     assert response["task_code"] == 0
     stored = list(local_api._ESR["handles"]["swift"]._store)
-    assert any("/esr.commit." in name for name in stored)
+    assert any(name.endswith(".enc") and "/state." in name for name in stored)
     assert [name for name in stored if name.endswith(("/" + MARK, "/" + CLOCK))] == []

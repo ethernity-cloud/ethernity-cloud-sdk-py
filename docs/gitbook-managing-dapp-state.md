@@ -14,17 +14,18 @@ your backend            securelock (SGX)              trustedzone (SGX)         
 state.commit(...)  -->  encrypt the state object
                         SIGN a record (key, pointer,
                         version, previous pointer)
-                        put it in the sealed envelope
-                        of the step's output     -->  vet each record,
+                        put it in a sealed envelope:
+                        the step's output, or one
+                        of its own           -->  vet each record,
                                                       put state.<cid>.enc,
-                                                      the output row carries
+                                                      a row carries
                                                       the records          -->  the PoX lands the row
                                                                                  with its records and
                                                                                  relays each to the
                                                                                  state registry
 ```
 
-A plain task's run is one step; a session's every input is one. Only a **pointer** goes on-chain — the content stays encrypted. Each key has a version that increments on every commit, and a record lands only on the pointer it was made on and for the order it was signed for. A step of more than 16 records takes save rows first, 16 records each, before the row that answers it.
+A session's every input is one step: a save its handler makes while the step is in hand leaves in that step's output, and the row that answers the step carries it; a step of more than 16 records takes save rows first, 16 records each, before the row that answers it. Every other save leaves at once in an envelope of its own and lands in a save row of its own, a row of the request's purchase: each save of a plain task, and a save a session's program makes outside a step (in its first run, or by work it left running between two steps); such a save that finds no row of the purchase left ends the order under task code 34. `commit` returns once the store took the save's envelope, and before a result every save's envelope is in the store. Only a **pointer** goes on-chain — the content stays encrypted. Each key has a version that increments on every commit, and a record lands only on the pointer it was made on and for the order it was signed for. A read asks the registry's `getState`; a state object another run saved is asked for by `state.want.<cid>` and read from `state.<cid>.enc` when the node brought it, within 120 s.
 
 ## Enabling it
 
@@ -86,7 +87,7 @@ async function addScore(userId, points) {
 
 ## What a save can end in
 
-The securelock refuses to the program a save past the commits or the new keys the request declared, and a step or a task that does not handle the refusal ends under **`ESR_GAS_LIMIT_EXCEEDED` (34)**; the trustedzone's own count stands behind it. A save that would bring the step's envelope, its objects and its data, past 8,388,608 bytes ends it under **`CONTENT_TOO_LARGE` (61)**, and an idempotency number that is not the next one under **`ESR_NONCE_VIOLATION` (36)**.
+The securelock refuses to the program a save past the commits or the new keys the request declared, and a step or a task that does not handle the refusal ends under **`ESR_GAS_LIMIT_EXCEEDED` (34)**; the trustedzone's own count stands behind it. A save that would bring its envelope, its objects and its data, past 8,388,608 bytes ends it under **`CONTENT_TOO_LARGE` (61)**, an idempotency number that is not the next one under **`ESR_NONCE_VIOLATION` (36)** and the 257th save of a run under **`ESR_COMMIT_LIMIT_EXCEEDED` (38)**. A save asked inside the `mutate` of another save, and a save once the run ended, are refused as well and end it under `BASE_EXCEPTION` (4).
 
 `wallet_address` is the on-chain identity your state is filed under, so a frontend reads state and metadata by that address (below).
 

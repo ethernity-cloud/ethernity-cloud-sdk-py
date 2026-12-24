@@ -45,10 +45,14 @@ ECLD_PRIVATE_KEY=0x... E2E_IPFS=http://127.0.0.1:5001 bash tests/e2e_testnet_cas
 
 `test_local_emulation.py`: `commands/local` holds `local_api.py` and
 `esr_local.py`, the securelock's sources neither of them, and `ecld_state`
-no hook of theirs; `esr_local` applies the authorizations `ecld_state`
-stages, a plain task's and a session step's, and a relay given again takes
-the place of the one before; one table names the sixteen task codes, and the
-executor prints nothing of the payload's globals.
+no hook of theirs; `esr_local.install` begins a run of the state module for
+each task of `ecld-test` and of the local API, whose saves land as the PoX
+lands them, the local API one task at a time; `ecld-info` loads the state
+module by its path; one table names the sixteen task codes, and the executor
+prints nothing of the payload's globals. `test_esr_local_logs.py` holds the
+emulated registry's `commitFor`, `commitDigest`, views and logs against
+`session-commits.json`, `refused.sequence` among them, and
+`test_info_recent_commits.py` `ecld-info`'s reads of it.
 `test_local_api_origins.py` serves the local API on a port the system gives
 and holds its rule of `Host` and `Origin`; `test_publish_key_export.py` what
 `ecld-publish` writes of the key to `src/.env`.

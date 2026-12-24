@@ -260,10 +260,7 @@ class SecureLockSession:
         if outcome is None:
             return None
         if ecld_state.finish():
-            return (TaskStatus.SECURITY_VIOLATION,
-                    "SECURITY_VIOLATION: the task attempted to forge the state "
-                    "commit caller. The attested submitter was re-asserted and "
-                    "the task was terminated.")
+            return TaskStatus.SECURITY_VIOLATION, ecld_state.FORGED_RUN_TEXT
         return outcome
 
     def _serve(self):
@@ -343,8 +340,8 @@ class SecureLockSession:
 def run_session(app, config):
     """Entry point used by securelock.execute(), `config` the session's
     config the securelock read. None when the service was transferred (no
-    result is written); a failure while staging the held authorizations is
-    an ordinary task error, never a hang."""
+    result is written); a failure of the executor is an ordinary task error,
+    never a hang."""
     try:
         return SecureLockSession(app, config).run()
     except Exception as e:

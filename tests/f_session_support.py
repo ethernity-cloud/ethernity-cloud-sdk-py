@@ -274,15 +274,14 @@ class StateEnv:
         return self.ecld_state.StateRegistry()
 
     def land(self, text, objects=True):
-        """The records of the envelope `text` landed, each state object put
-        as state.<cid>.enc first where `objects`."""
+        """The records of the envelope `text` landed for ORDER_ID, each
+        state object put as state.<cid>.enc first where `objects`."""
         esr = json.loads(text)["esr"]
         for record in esr["commits"]:
             if objects:
                 self.swift.put_file_content(BUCKET, f"state.{record['cid']}.enc", "",
                                             io.BytesIO(base64.b64decode(esr["objects"][record["cid"]])))
-            self.reg.apply_commit(record["enclave"], bytes.fromhex(record["keyHash"][2:]), record["cid"],
-                                  record["expectedVersion"])
+            assert self.reg.land(ORDER_ID, record), "the registry takes the record"
 
     def land_pending(self):
         while self.unlanded:
