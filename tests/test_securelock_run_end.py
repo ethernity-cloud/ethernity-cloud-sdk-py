@@ -8,7 +8,9 @@ not signed; on a plain task every session.output.<n> is taken before
 result.trustedzone is put and result_code.trustedzone is the last; the
 result carries the binding and the program's own text of states and no
 record. The template runs as its __main__ block over one order
-(tests/securelock_main.py), the session executor over FakeApp."""
+(tests/securelock_main.py) on a start that names a state registry, its
+saves made by a function of a staged backend that the payload calls; the
+session executor over FakeApp."""
 import json
 import threading
 
@@ -26,15 +28,21 @@ CASES = {case["name"]: case for case in FIXTURE["saves"]["cases"]}
 # getState of a key never saved.
 ESR = "0x" + "e5" * 20
 NEVER_SAVED = {ESR: {"getState": lambda enclave, key_hash: [0, bytes(32), 0, 0]}}
-SAVING = ('from ecld_state import StateRegistry\n'
-          'StateRegistry().commit("a", lambda s: {"n": 1})\n'
-          'StateRegistry().commit("b", lambda s: {"n": 1})\n'
-          'ecld.result("done")\n')
+# The backend whose functions make the saves.
+BACKEND = ('from ecld_state import StateRegistry\n\n\n'
+           'def save_two():\n'
+           '    StateRegistry().commit("a", lambda s: {"n": 1})\n'
+           '    StateRegistry().commit("b", lambda s: {"n": 1})\n'
+           '    return "done"\n\n\n'
+           'def save_last():\n'
+           '    StateRegistry().commit("last", lambda s: {"n": 0})\n'
+           '    return "done"\n')
+SAVING = "ecld.result(save_two())"
 
 
 def _with_state(monkeypatch, capsys, tmp_path, payload, **options):
     return run_main(monkeypatch, capsys, tmp_path, payload, "", chain=NEVER_SAVED,
-                    environment={"ESR_CONTRACT_ADDRESS": ESR}, declared=(4, 4), **options)
+                    environment={"ESR_CONTRACT_ADDRESS": ESR}, declared=(4, 4), backend=BACKEND, **options)
 
 
 def _taken(run):
@@ -64,9 +72,7 @@ def test_a_save_after_a_save_on_a_plain_task_two_envelopes_in_their_numbers_take
 def test_a_save_found_with_the_result_its_envelope_taken_before_the_result_s_put_begins(monkeypatch, capsys,
                                                                                          tmp_path):
     assert CASES["a-save-found-with-the-result"]["mode"] == "task"
-    run = _with_state(monkeypatch, capsys, tmp_path, 'from ecld_state import StateRegistry\n'
-                                                     'StateRegistry().commit("last", lambda s: {"n": 0})\n'
-                                                     'ecld.result("done")\n')
+    run = _with_state(monkeypatch, capsys, tmp_path, "ecld.result(save_last())")
     puts = [name for name, _, _ in run.store.puts]
     first_result = puts.index("result.trustedzone")
     assert "session.output.0" in puts[:first_result]
@@ -85,19 +91,18 @@ def test_the_result_of_a_task_that_saved_carries_the_binding_and_the_program_s_s
     assert "commits" not in json.dumps(result)
 
 
-def test_a_session_s_first_run_that_saves_and_fails_its_save_in_an_envelope_of_ack_minus_1_then_its_code_no_ready(
+def test_a_session_s_first_run_whose_payload_saves_and_fails_ends_5_with_no_ready_and_no_output(
         monkeypatch, capsys, tmp_path):
     session = {"order_id": ORDER_ID, "close_after_seconds": 5, "max_messages": 8}
     payload = ('from ecld_state import StateRegistry\n'
                'StateRegistry().commit("boot", lambda s: {"n": 1})\n'
                'raise ValueError("setup")\n')
     run = _with_state(monkeypatch, capsys, tmp_path, payload, session=session)
-    assert run.code == "4" and run.result.startswith("BASE_EXCEPTION: ValueError('setup')")
+    assert (run.code, run.result) == ("5", "PAYLOAD_NOT_DEFINED: the payload is not one call of a backend function "
+                                           "with literal arguments")
     taken = _taken(run)
-    assert "session.ready" not in taken
-    assert taken.index("session.output.0") < taken.index("result.trustedzone") < taken.index("result_code.trustedzone")
-    envelope = json.loads(run.opened("session.output.0"))
-    assert (envelope["ack"], envelope["code"], envelope["data"], len(envelope["esr"]["commits"])) == (-1, 0, "", 1)
+    assert "session.ready" not in taken and not [name for name in taken if name.startswith("session.output.")]
+    assert taken.index("run.started") < taken.index("result.trustedzone") < taken.index("result_code.trustedzone")
 
 
 AGAIN = """

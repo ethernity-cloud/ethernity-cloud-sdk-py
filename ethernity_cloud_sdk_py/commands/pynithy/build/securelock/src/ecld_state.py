@@ -1,6 +1,6 @@
 """Enclave State Registry (ESR): the in-enclave state API.
 
-Gives payload code durable, encrypted state across tasks:
+Gives the code of a dApp's backend durable, encrypted state across tasks:
 
     from ecld_state import StateRegistry
 
@@ -891,7 +891,7 @@ def _sign(run, digest):
 
 
 class StateRegistry:
-    """Durable encrypted state for enclave payload code."""
+    """Durable encrypted state for the code of a dApp's backend."""
 
     def __init__(self):
         _current()

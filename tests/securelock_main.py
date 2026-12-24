@@ -18,8 +18,8 @@ the securelock's key, opens the ready object the securelock writes and then
 seals the forward objects under Kf in the order of one run, numbered from
 0: on a session session.config, then the clock, the payload, the input and
 each session input after a clock of its own), exit() and time.sleep (capped
-at 0.02 s). A payload calls
-record_program_start() (a builtin the harness installs) to record its
+at 0.02 s). A payload, or a function of a backend staged for the run,
+calls record_program_start() (a builtin the harness installs) to record its
 start. The securelock modules are loaded anew from src/."""
 import builtins
 import ctypes
@@ -42,7 +42,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from tests.f_session_support import SRC, load_modules
+from tests.f_session_support import SRC, load_modules, stage_backend
 
 TEMPLATE = SRC / "securelock.py.tmpl"
 BUCKET = "etny-suite-v3"
@@ -271,7 +271,7 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
              request_session=None, clock=CLOCK, flip=(), checksums=None, later=None, refuse=None,
              failing_checks=None, chain=None, validator_registry="", environment=None, declared=(0, 0),
              hold_beats=False, busy_wait=None, task_order=ORDER_ID, self_signing=False, before_start=None,
-             watch_key=False):
+             watch_key=False, backend=None):
     """The template's securelock run as __main__ over one order: `payload`
     and `input_data` sealed under Kf as the trustedzone hands them over once
     the securelock's ready object opened, the order's metadata their
@@ -301,7 +301,8 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     the read of the payload, at the program's start, at the put of the
     result and at exit(), held records (when, the module's and the app's
     names of a seed or a key, the holders_of each private key the template
-    derived).
+    derived); `backend` the source of a backend staged for the executor
+    (stage_backend) under tmp_path/staged.
 
     Returns what was written (text, and messages: the logging module's), the
     exit code, the keys of the hand-over, the store (its puts in order as
@@ -312,6 +313,8 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     counter); the template's module namespace, the seeds and the private
     keys of KEM.key_pair's calls in the run, the seed file's opens (their
     arguments and the buffers read into), held, and the KeyModule."""
+    if backend is not None:
+        stage_backend(monkeypatch, tmp_path / "staged", backend)
     mods = load_modules(monkeypatch)
     kem, handover, key_set = mods["suite2_kem"].KEM, mods["suite2_handover"], mods["suite2_key_set"]
     _, sl_public = kem.key_pair(SL_SEED)

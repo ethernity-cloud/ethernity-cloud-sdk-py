@@ -1,5 +1,6 @@
 """Stand-ins shared by the WS-F tests (test_f_*.py): the securelock sources
-loaded fresh, a recording MemSwift, the heartbeat reader of
+loaded fresh, a backend staged for the executor, a recording MemSwift, the
+heartbeat reader of
 pox-smart-contract-litvm spec/heartbeat.json, a session environment over esr_local with the
 state registry configured, and the securelock app as the session executor
 and the probe see it (the trustedzone objects it verifies, the objects it
@@ -20,8 +21,10 @@ SRC = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py/commands/pyn
 # The local emulation beside the securelock's sources, outside its image:
 # esr_local and local_api.
 LOCAL = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py/commands/local"
-MODULES = ("suite2_key_set", "suite2_kem", "suite2_hpke", "suite2_handover", "answered", "etny_exec", "esr_wallet",
-           "ecld_state", "esr_local", "securelock_probe", "etny_session_exec", "local_api")
+MODULES = ("suite2_key_set", "suite2_kem", "suite2_hpke", "suite2_handover", "answered", "payload_form", "etny_exec",
+           "esr_wallet", "ecld_state", "esr_local", "securelock_probe", "etny_session_exec", "local_api")
+# The backend's modules the executor imports at its load.
+BACKEND_MODULES = ("serverless", "serverless.backend")
 # The registry, chain id and order of the state module's runs in the tests
 # (spec session-commits.json registry, chainId, orderId).
 REGISTRY = "0x1dc58496ed1ca66fd1e0b51fa28a9e7451970843"
@@ -50,6 +53,24 @@ def load_modules(monkeypatch):
     for name in MODULES:
         sys.modules.pop(name, None)
     return {name: importlib.import_module(name) for name in MODULES}
+
+
+def stage_backend(monkeypatch, directory, source):
+    """`source` staged as the backend the executor loads next:
+    serverless/__init__.py and serverless/backend.py under `directory`,
+    `directory` on sys.path, and the backend's modules out of sys.modules
+    now and at the test's end (each set and then deleted under monkeypatch,
+    so that its undo deletes whatever the test loaded under the name).
+    Answers the backend's file."""
+    package = directory / "serverless"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "backend.py").write_text(source, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(directory))
+    for name in BACKEND_MODULES:
+        monkeypatch.setitem(sys.modules, name, None)
+        monkeypatch.delitem(sys.modules, name)
+    return package / "backend.py"
 
 
 def decode_beat(body_base64, key, aad):

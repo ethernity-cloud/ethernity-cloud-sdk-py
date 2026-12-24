@@ -1,18 +1,23 @@
 """The run of a program in the securelock and its end.
 
-program_end turns the end of a run, a task's (Exec), a session's first run
-and a step's, into a code and a text. A result is what ecld_result makes
-alone (ProgramResult); every other exit and error is the program's failure
-under the code of its class, with its own text. text_bytes writes a text as
-it leaves the securelock."""
+On a start that keeps saved state (named_state_registry) a payload is held
+to the form of payload_form and the executor makes its one call itself; on
+a start that keeps none a payload runs as a script (Exec). program_end
+turns the end of a run, a task's, a session's first run and a step's, into a
+code and a text. A result is what ecld_result makes alone (ProgramResult);
+every other exit and error is the program's failure under the code of its
+class, with its own text. text_bytes writes a text as it leaves the
+securelock."""
 import os.path
 import ast
+import asyncio
 import json
 import logging
 import math
 import threading
 import traceback
 
+import payload_form
 from log_text import error_class
 
 # If the serverless backend fails to import, remember WHY. Previously any
@@ -147,6 +152,12 @@ def esr_fetch(*keys):
     _result(None, ecld_state.ledger_snapshot(include_state=True, keys=list(keys) or None))
 
 
+# The SDK's calls of a payload on a start that keeps saved state that this
+# module holds, by the name payload_form gives them; the read calls are
+# ecld_state's.
+_OWN_CALLS = {"___etny_result___": ___etny_result___, "ecld_result": ecld_result, "esr_fetch": esr_fetch}
+
+
 class TaskStatus:
     SUCCESS = 0
     SYSTEM_ERROR = 1
@@ -222,11 +233,14 @@ def _empty_required_config():
 
 
 def execute_task_v3(payload_data, input_data, globals=None):
-    """(code, text) of a run of the payload, a task's or a session's first
-    (Exec), in `globals`, the session's exec globals, or a task's own
-    (session_base_globals) where None. A required config value that is
-    empty ends it under CONFIG_ERROR, and a backend that did not import
-    under IMPORT_ERROR, before the payload runs."""
+    """(code, text) of a run of the payload, a task's or, where `globals`
+    is the session's exec globals, a session's first. A required config
+    value that is empty ends it under CONFIG_ERROR, and a backend that did
+    not import under IMPORT_ERROR, before the payload is looked at. On a
+    start that keeps saved state (named_state_registry) the payload is held
+    to the form of payload_form (_formed_run); on one that keeps none it runs
+    as a script (Exec) in `globals`, or in a task's own (session_base_globals)
+    where None."""
     missing = _empty_required_config()
     if missing:
         return (
@@ -247,33 +261,108 @@ def execute_task_v3(payload_data, input_data, globals=None):
             + " import inside backend.py (the enclave loads it as the package"
             + " 'serverless.backend' - use relative imports for sibling modules).",
         )
+    if named_state_registry():
+        return _formed_run(payload_data, input_data, globals)
     return Exec(payload_data, input_data, globals=session_base_globals() if globals is None else globals)
 
 
-class _Ecld:
-    """The single dApp-facing handle injected into every payload as `ecld`.
+# The backend's table (payload_form.backend_table), computed at the first
+# payload held to the form and held; the lock it is computed under.
+_table = None
+_table_lock = threading.Lock()
 
-    A namespaced front door over the same primitives a payload used to reach
-    by bare magic names, chosen to read like a contract object to Web3 devs:
+
+def _backend_table():
+    global _table
+    with _table_lock:
+        if _table is None:
+            _table = payload_form.backend_table(backend)
+        return _table
+
+
+def completed(value):
+    """`value`; where it is a coroutine (an async def's), the value it ends
+    with, run to its end on the calling thread (asyncio.run)."""
+    return asyncio.run(value) if asyncio.iscoroutine(value) else value
+
+
+def completing(function):
+    """The function that calls `function` and answers completed() of its
+    value."""
+    return lambda *args, **kwargs: completed(function(*args, **kwargs))
+
+
+def _called(call):
+    """The value of a payload's call (payload_form.Call), completed: a
+    function of the backend's table, or the SDK's function its name names
+    (_OWN_CALLS, else the read call of ecld_state); the value of its inner
+    call first, as its first positional argument."""
+    if call.kind == "backend":
+        function = call.callee
+    elif call.callee in _OWN_CALLS:
+        function = _OWN_CALLS[call.callee]
+    else:
+        import ecld_state
+        function = getattr(ecld_state, call.callee)
+    args = call.args if call.inner is None else (_called(call.inner),) + call.args
+    return completed(function(*args, **call.kwargs))
+
+
+def _run_call(call):
+    """Makes the payload's one call: a result function ends the program with
+    its result; any other value is the result ___etny_result___ makes of it,
+    a str as it stands, None as the empty text, any other value its JSON."""
+    value = _called(call)
+    ___etny_result___(value if isinstance(value, str) else "" if value is None else json.dumps(value, default=str))
+
+
+def _formed_run(payload_data, input_data, globals):
+    """(code, text) of a run of a payload on a start that keeps saved state.
+    The payload is held to the form of payload_form, a session's where
+    `globals` is the session's exec globals, with the backend's table and
+    `input_data` as the input's value. A payload outside the form ends under
+    PAYLOAD_NOT_DEFINED over PAYLOAD_REFUSED_TEXT, the log naming nothing of
+    it. A session's assignment sets the slot it names in `globals` to the
+    table's function and ends as the run of an assignment ends; a call is
+    made by the executor (_run_call), its end that of program_end."""
+    held = payload_form.held(payload_data, _backend_table(), input_data, session=globals is not None)
+    if held is None:
+        logging.error("payload refused: it is not of the form a dApp that keeps saved state takes")
+        return TaskStatus.PAYLOAD_NOT_DEFINED, payload_form.PAYLOAD_REFUSED_TEXT
+    if isinstance(held, payload_form.Slot):
+        if held.slot == payload_form.SLOT_NAME:
+            globals[payload_form.SLOT_NAME] = held.handler
+        else:
+            globals[payload_form.HANDLE].on_input = held.handler
+        return program_end(lambda: ___etny_result___(""))
+    return program_end(lambda: _run_call(held))
+
+
+class _Ecld:
+    """The handle a payload's globals hold as `ecld` on a start that keeps
+    no saved state (session_base_globals), a namespace over the names a
+    script reaches beside it:
 
         ecld.result(value)        # end the task with a result (+ESR state)
-        ecld.input                # the request payload (was ___etny_data_set___)
+        ecld.input                # the request's input (___etny_data_set___)
         ecld.caller               # the data owner's wallet (msg.sender-style)
-        ecld.on_input = fn        # session input handler (was ___etny_on_input___)
+        ecld.on_input = fn        # session input handler (___etny_on_input___)
         ecld.state.get(k) / .commit(k, v) / .grant(...) / ...   # ESR
         ecld.fetch("k1", "k2")    # standard state-fetch task body
 
-    Every legacy name (___etny_result___, ___etny_data_set___,
-    ___etny_on_input___, task_caller, esr_*, ...) still works unchanged; this
-    object adds a coherent surface without removing anything. `input` and the
-    session handler are populated per-run by the executor.
+    The names ___etny_result___, ___etny_data_set___, ___etny_on_input___,
+    task_caller and esr_* stand beside it. `input` is set per run by the
+    executor. On a start that keeps saved state a payload is one call or one
+    assignment (payload_form): it names ecld.result and ecld.fetch as
+    callees, ecld.input as an argument and ecld.on_input as a session's
+    slot, and the executor sets that slot of a session's handle.
     """
 
     def __init__(self):
         self.result = ecld_result
         self.fetch = esr_fetch
         self.input = None          # set by Exec() when input_data is present
-        self.on_input = None       # session handler slot; payload assigns it
+        self.on_input = None       # session handler slot (_resolve_handler)
         self.state = None          # StateRegistry-style handle if ESR present
         self._caller_fn = None     # bound to ecld_state.task_caller if present
 
@@ -290,9 +379,11 @@ class _Ecld:
 
 
 def session_base_globals():
-    """The exec globals every payload run receives. Public so the session
-    executor (etny_session_exec) builds ONE persistent dict and keeps payload
-    state alive across streamed inputs."""
+    """The exec globals of a payload's run on a start that keeps no saved
+    state. Public so the session executor (etny_session_exec) builds ONE
+    persistent dict for a session: on a start that keeps no saved state the
+    payload's state lives in it across streamed inputs; on one that keeps
+    saved state the executor sets its handler slot alone (_formed_run)."""
     ecld = _Ecld()
     base_globals = {
         "___etny_result___": ___etny_result___,   # legacy alias (no ESR)

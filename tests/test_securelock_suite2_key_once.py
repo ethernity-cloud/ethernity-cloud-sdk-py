@@ -299,11 +299,11 @@ def test_the_build_that_signs_its_own_certificate_takes_the_same_road(monkeypatc
 def test_the_identity_key_reaches_the_state_registry_and_neither_the_module_nor_the_app_holds_it(
         monkeypatch, capsys, tmp_path):
     esr = "0x" + "e5" * 20
-    payload = ("record_program_start()\nfrom ecld_state import StateRegistry\n"
-               "StateRegistry().commit('a', lambda s: {'n': 1})\necld.result('done')\n")
-    run = run_main(monkeypatch, capsys, tmp_path, payload, "", watch_key=True, declared=(1, 1),
+    backend = ("from ecld_state import StateRegistry\n\n\ndef save():\n    record_program_start()\n"
+               "    StateRegistry().commit('a', lambda s: {'n': 1})\n    return 'done'\n")
+    run = run_main(monkeypatch, capsys, tmp_path, "ecld.result(save())", "", watch_key=True, declared=(1, 1),
                    chain={esr: {"getState": lambda enclave, key_hash: [0, bytes(32), 0, 0]}},
-                   environment={"ESR_CONTRACT_ADDRESS": esr})
+                   environment={"ESR_CONTRACT_ADDRESS": esr}, backend=backend)
     assert run.code == "0"
     assert _names_none(run.held[1][1]), "at the program's first line"
     import json

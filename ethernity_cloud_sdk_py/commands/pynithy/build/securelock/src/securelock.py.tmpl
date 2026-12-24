@@ -1390,7 +1390,8 @@ class EtnySecureLock:
         return json.dumps(envelope, default=str)
 
     def configure_state_registry(self):
-        """Make StateRegistry usable from payload code, if ESR is enabled.
+        """Make StateRegistry usable from the backend's code, on a start
+        that keeps saved state.
 
         Wires the module to this enclave's identity key, the SwiftStream
         client and bucket the node shares with us, the registry address baked
@@ -1400,8 +1401,8 @@ class EtnySecureLock:
         (answered.until_answered) and its pause, the newest clock's block as
         the floor of its reads, the sealing of the run's outputs
         (seal_output), and the attested caller, the task caller this
-        securelock holds and never hands to the payload. Payload code then
-        just does:
+        securelock holds and never hands to the payload. A function of the
+        backend then does:
 
             from ecld_state import StateRegistry
             StateRegistry().commit("key", lambda s: ...)
@@ -1414,8 +1415,8 @@ class EtnySecureLock:
         where it is not.
 
         Never raises: a state-registry setup problem must not stop the task from
-        running. Payload code that then uses StateRegistry gets a clear error
-        from the registry itself rather than a task that died before starting.
+        running. Code that then uses StateRegistry gets a clear error from the
+        registry itself rather than a task that died before starting.
         """
         identity, self.private_key_pem = self.private_key_pem, None
         contract_address = named_state_registry()

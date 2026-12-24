@@ -1,15 +1,24 @@
 """Interactive session executor for the securelock enclave.
 
 Runs on an order whose request's input string opens a session, with the
-config the securelock read from 'session.config.securelock'. The payload
-context is created once and kept alive; every streamed input is delivered
-to the handler the payload registered:
+config the securelock read from 'session.config.securelock'. The payload's
+first run sets the session's handler, and every streamed input is delivered
+to it as a str of the input's bytes. On a start that keeps saved state
+(etny_exec.named_state_registry) the payload is one assignment that names a
+function of the backend (payload_form):
+
+    ecld.on_input = handler          # or ___etny_on_input___ = handler
+
+the executor sets that slot, no code of the payload runs in the first run,
+and a coroutine the handler returns is run to its end on the step's worker
+thread. On a start that keeps no saved state the payload is a script whose
+globals are kept alive across inputs and which registers its handler:
 
     def ___etny_on_input___(data):
         ...
         return "reply"
 
-A payload that defines no handler is not session-aware: each input is
+A payload that sets no handler is not session-aware: each input is
 answered with an explicit error output (no silent re-execution fallback),
 so the dApp developer sees the problem on the first message.
 
@@ -161,14 +170,19 @@ class SecureLockSession:
         return max(0.0, self.close_at - time.monotonic())
 
     def _initial_run(self):
-        """Mark the program's start (app.mark_start), then create the payload
-        context, a run of the payload as a task's (etny_exec.execute_task_v3,
-        its ends a task's) in the session's globals. Its own result is not a
-        session output -- setup code runs, a handler may get defined, state
-        gets created. No step is in hand: its saves leave at once in save
-        envelopes. A clock the mark refuses ends the session with the app's
-        end of it, its code and text, as a payload that cannot set up ends
-        it: nothing runs and no session.ready is written."""
+        """Mark the program's start (app.mark_start), then the payload's
+        first run, a run as a task's (etny_exec.execute_task_v3, its ends a
+        task's) in the session's globals. Its own result is not a session
+        output. On a start that keeps saved state the payload is one
+        assignment of a function of the backend to a handler slot, which the
+        executor sets: no code of the payload runs and no save is made, and a
+        payload outside that form ends the session under PAYLOAD_NOT_DEFINED.
+        On a start that keeps none the payload runs as a script: setup code
+        runs, a handler may get defined, state gets created, and no step is
+        in hand, so its saves leave at once in save envelopes. A clock the
+        mark refuses ends the session with the app's end of it, its code and
+        text, as a payload that cannot set up ends it: nothing runs and no
+        session.ready is written."""
         end = self.app.mark_start()
         if end is not None:
             return end
@@ -190,7 +204,9 @@ class SecureLockSession:
         in hand dropped and the registry closed to saves; CUT where the
         close point came first, the step still in hand. The handler runs on
         a worker thread, joined in TICK_SECONDS slices, and up to the close
-        point, with the control read between them. The worker cannot be
+        point, with the control read between them; on a start that keeps
+        saved state a coroutine it returns is run to its end on that thread
+        (etny_exec.completing). The worker cannot be
         stopped: a cut one runs on, what it returns is dropped and a save it
         asks is refused once the registry is closed."""
         handler = _resolve_handler(self.globals)
@@ -203,6 +219,8 @@ class SecureLockSession:
                     "processed. Set ecld.on_input = def handler(data): ... "
                     "(or the legacy ___etny_on_input___) in the payload and "
                     "republish.")
+        if etny_exec.named_state_registry():
+            handler = etny_exec.completing(handler)
         box = {}
 
         def work():
