@@ -770,6 +770,25 @@ class EtnySecureLock:
         logging.info(f'the program starts at block {block}')
         return None
 
+    def take_clock(self):
+        """The newest clock object (spec handover.json clock.later): the
+        trustedzone writes task.clock.securelock again under its next
+        forward counter before each session input it hands over. The object
+        the store holds under the name is taken where it opens above the
+        last counter taken under that name and is of the clock's form for
+        this order: its block is then the floor of the state registry's
+        reads (clock_block). One that does not pass is not taken and is no
+        fault. The read is made again until the store answers."""
+        data = self.__held_bytes(NAMES.clock)
+        if data is None:
+            return
+        try:
+            block = suite2_handover.clock_block(self.directions.read(NAMES.clock, data), self.order_id)
+        except ValueError as refused:
+            logging.info(f'{NAMES.clock} not taken: {error_class(refused)}')
+            return
+        self.clock_block = block
+
     def __held_bytes(self, object_name: str):
         """The bytes the store holds under `object_name`; None where its
         answer is that it holds none (answered.stored). The read is made
@@ -1222,7 +1241,7 @@ class EtnySecureLock:
                 self.task_code, self.task_result = end
                 raise ValueError(self.task_result)
             if self.probe is not None:
-                self.probe.busy(securelock_probe.PHASE_TASK)
+                self.probe.busy_start(securelock_probe.PHASE_TASK)
             task_result = execute_task_v3(self.payload_data, self.input_data)
             if self.probe is not None:
                 self.probe.idle()

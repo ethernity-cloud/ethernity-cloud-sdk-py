@@ -205,7 +205,8 @@ def provisioned_without_registry(source):
 
 def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, inputs=(), config_text=None,
              request_session=None, clock=CLOCK, flip=(), checksums=None, later=None, refuse=None,
-             failing_checks=None, chain=None, validator_registry="", environment=None, declared=(0, 0)):
+             failing_checks=None, chain=None, validator_registry="", environment=None, declared=(0, 0),
+             hold_beats=False, busy_wait=None):
     """The template's securelock run as __main__ over one order: `payload`
     and `input_data` sealed under Kf as the trustedzone hands them over once
     the securelock's ready object opened, the order's metadata their
@@ -225,7 +226,10 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     or in the place of the order's; `validator_registry` is the
     ValidatorRegistry the template bakes, none where empty; `environment`
     holds variables of the process environment of the run; `declared` the
-    commits and new keys task.securelock declares.
+    commits and new keys task.securelock declares; where `hold_beats` the
+    store answers no put of the heartbeat until the program calls
+    record_program_start(); `busy_wait` the probe's BUSY_BEAT_WAIT_SECONDS
+    for the run.
 
     Returns what was written (text, and messages: the logging module's), the
     exit code, the keys of the hand-over, the store (its puts in order as
@@ -243,6 +247,8 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     monkeypatch.setattr(mods["etny_session_exec"], "TICK_SECONDS", 0.02)
     monkeypatch.setattr(mods["securelock_probe"], "HEARTBEAT_PERIOD_SECONDS", 0.02)
     monkeypatch.setattr(mods["securelock_probe"], "IDLE_TAIL_SECONDS", 0.04)
+    if busy_wait is not None:
+        monkeypatch.setattr(mods["securelock_probe"], "BUSY_BEAT_WAIT_SECONDS", busy_wait)
     real_sleep = time.sleep
     monkeypatch.setattr(time, "sleep", lambda seconds: real_sleep(min(seconds, 0.02)))
     monkeypatch.setattr(sys, "excepthook", sys.excepthook)
@@ -297,6 +303,8 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
             self.sealed.append((name, len(self.sealed)))
 
         def put_file_content(self, bucket, object_name, prefix, io_obj):
+            if hold_beats and object_name == "securelock.heartbeat" and not started.is_set():
+                started.wait(30)
             if refused.get(object_name, 0) > 0:
                 refused[object_name] -= 1
                 self.puts.append((object_name, io_obj.getvalue(), False))
@@ -324,13 +332,16 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
                 raise ConnectionError(f"the store did not answer for {object_name}")
             return super().is_object_in_bucket(bucket, object_name)
 
+    started = threading.Event()
     store = _Trustedzone()
     store._store[f"{BUCKET}/.env"] = b"ETNY_ORDER_ID=%d\n" % ORDER_ID
     store._store[f"{BUCKET}/task.securelock"] = task
     program_starts = []
-    monkeypatch.setattr(builtins, "record_program_start",
-                        lambda: program_starts.append([name for name, _, taken in store.puts if taken]),
-                        raising=False)
+
+    def record_program_start():
+        program_starts.append([name for name, _, taken in store.puts if taken])
+        started.set()
+    monkeypatch.setattr(builtins, "record_program_start", record_program_start, raising=False)
 
     payload_sum, input_sum = checksums if checksums is not None else (sha(payload), sha(input_data))
     input_suite = "v4s" if (configured if request_session is None else request_session) else "v4"

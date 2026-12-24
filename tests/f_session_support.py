@@ -84,6 +84,7 @@ def session_env(monkeypatch, tick=0.02, period=0.02, tail=0.04, **options):
     settings = dict(identity_priv=IDENTITY, swift_stream_service=swift, bucket=BUCKET, contract_address=REGISTRY,
                     web3=web3, caller=CALLER, chain_id=CHAIN_ID, order_id=ORDER_ID, session=True,
                     answer=answered_at_once, wait=lambda seconds: None,
+                    floor=lambda: (apps[-1].clock_block if apps else None) or 0,
                     seal_output=lambda text: apps[-1].seal_output(text))
     settings.update(options)
     ecld_state.configure(**settings)
@@ -164,6 +165,7 @@ class FakeApp:
             self.stage(CLOCK, CLOCK_TEXT)
 
     def stage(self, name, text, refused=False):
+        """`text` (a text, or bytes as they are) staged under `name`."""
         self._objects[name] = text
         if refused:
             self._refused.add(name)
@@ -182,6 +184,30 @@ class FakeApp:
         if name in self._refused:
             raise ValueError(f"{name} does not open (aead)")
         return self._objects[name]
+
+    def read_trustedzone_bytes(self, name):
+        """The plaintext's bytes of `name` (a text staged as its UTF-8)."""
+        data = self.read_trustedzone_object(name)
+        return data if isinstance(data, bytes) else data.encode("utf-8")
+
+    # The template's text of an input that is no UTF-8, and its reading.
+    INPUT_NOT_TEXT = "INPUT DOES NOT DECRYPT TO UTF-8 TEXT"
+
+    @staticmethod
+    def handed_text(data):
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+
+    clock_block = None
+
+    def take_clock(self):
+        """The newest clock the bucket holds taken, as the securelock's
+        take_clock: its block the floor of the reads."""
+        self.log.append(("take_clock",))
+        if CLOCK in self._objects and CLOCK not in self._refused:
+            self.clock_block = json.loads(self._objects[CLOCK])["block"]
 
     def _write(self, name, data):
         self.pushed.append((name, data))

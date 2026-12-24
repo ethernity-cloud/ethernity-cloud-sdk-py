@@ -119,7 +119,7 @@ def test_the_transfer_exits_after_the_tail_without_a_result():
     assert "save_result" not in ast.unparse(transfer)
     execute = ast.unparse(_method("execute"))
     assert "if task_result is None:" in execute and "self.transferred = True" in execute
-    assert "self.probe.busy(securelock_probe.PHASE_TASK)" in execute and "self.probe.idle()" in execute
+    assert "self.probe.busy_start(securelock_probe.PHASE_TASK)" in execute and "self.probe.idle()" in execute
 
 
 def test_report_failure_ends_with_the_idle_tail():
@@ -710,7 +710,8 @@ def _executor(s2, monkeypatch, mark_end=None, session=False, config=("five secon
     app.events, app.mark_end, app.config = events, mark_end, config
     app._metadata = SimpleNamespace(input_metadata_obj=SimpleNamespace(session=session))
     app.CONFIG_END = (20, "INVALID CONFIG SIGNATURE")
-    app.probe = SimpleNamespace(busy=lambda phase: events.append(("busy", phase)), idle=lambda: events.append(("idle",)))
+    app.probe = SimpleNamespace(busy_start=lambda phase: events.append(("busy", phase)),
+                                idle=lambda: events.append(("idle",)))
     app.etny_bucket, app.validator_registry_address = "b", "0xVR"
     app.payload_data, app.input_data, app.task_binding, app.task_caller = "payload", "input", None, None
     app.transferred = False

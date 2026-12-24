@@ -91,15 +91,15 @@ def test_the_ready_object_precedes_the_beats_which_follow_the_payload_edges(mods
     first = [decode(b, key, AAD) for b in swift.beats[:3]]
     assert [b["seq"] for b in first] == [1, 2, 3]
     assert all((b["busy"], b["runs"], b["phase"]) == (0, 0, "B") for b in first)
-    probe.busy("T")
-    wait_for(lambda: decode(swift.beats[-1], key, AAD)["busy"] == 1)
-    assert decode(swift.beats[-1], key, AAD)["runs"] == 1
-    assert decode(swift.beats[-1], key, AAD)["phase"] == "T"
+    # A run's start puts its beat before it returns.
+    probe.busy_start("T")
+    stored = decode(swift._store["ecld-local/securelock.heartbeat"].decode("ascii"), key, AAD)
+    assert (stored["busy"], stored["runs"], stored["phase"]) == (1, 1, "T")
     probe.idle()
     wait_for(lambda: decode(swift.beats[-1], key, AAD)["busy"] == 0)
     assert decode(swift.beats[-1], key, AAD)["runs"] == 1
-    probe.busy("S")
-    wait_for(lambda: decode(swift.beats[-1], key, AAD)["runs"] == 2)
+    probe.busy_start("S")
+    assert decode(swift.beats[-1], key, AAD)["runs"] == 2
     before = len(swift.beats)
     started = time.monotonic()
     probe.stop()
@@ -128,6 +128,22 @@ def test_a_tick_due_while_a_put_is_in_flight_is_skipped_never_queued(mods):
     seqs = [decode(b, probe._key, AAD)["seq"] for b in swift.beats]
     assert seqs == list(range(1, len(seqs) + 1))
     assert 2 <= len(seqs) <= 15 // 3 + 2
+
+
+def test_a_run_s_start_puts_beats_busy_byte_for_byte_busy_turning_1_and_runs_moving_at_it(mods):
+    """heartbeat.json record.rules: busy turns 1 at the start of a payload
+    run and runs increments when it does; the beat a run's start puts is
+    beats.busy."""
+    probe_mod, esr_local = mods["securelock_probe"], mods["esr_local"]
+    swift = recording_swift(esr_local.MemSwift)
+    probe = probe_mod.SecurelockProbe(FakeApp(swift), CHALLENGE, ORDER_ID)
+    idle, busy = HB["beats"]["idle"], HB["beats"]["busy"]
+    probe._key, probe._aad = KEY, AAD
+    probe._seq, probe._runs, probe._phase = busy["seq"], idle["runs"], busy["phase"]
+    probe.busy_start(busy["phase"])
+    assert swift.beats == [busy["bodyBase64"]]
+    assert probe.state() == (busy["seq"] + 1, 1, busy["runs"], busy["phase"])
+    assert any("busy turns 1" in rule for rule in HB["record"]["rules"])
 
 
 def test_a_refused_heartbeat_put_is_logged_and_a_refused_ready_put_raises(mods, caplog):

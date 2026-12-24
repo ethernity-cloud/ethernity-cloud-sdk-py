@@ -22,11 +22,17 @@ suite2_handover.NAMES):
                                "max_messages"}, read by the securelock
                               before the clock (suite2_handover.
                               session_config) and handed to run_session
-  session.input.<seq>.securelock   one streamed input
+  session.input.<seq>.securelock   one streamed input, read as its bytes,
+                                   which have to be UTF-8 (else an output
+                                   of code 7 over INPUT_NOT_TEXT acks it,
+                                   the handler not called)
   task.clock.securelock            {"order_id", "block", "hash"} (spec
-                                   handover.json clock), read once by
+                                   handover.json clock), read by
                                    app.mark_start before the payload's
-                                   first run
+                                   first run, and the newest taken
+                                   (app.take_clock) before each input is
+                                   given to the handler: the floor of the
+                                   state registry's reads
   run.started                      the mark: the clock's bytes, the first
                                    back object, written before the
                                    payload's first run and before
@@ -121,8 +127,10 @@ class SecureLockSession:
     # ------------------------------------------------------------------ pieces
 
     def _busy(self):
+        """The beat of a payload run's start, put before the program runs
+        (SecurelockProbe.busy_start)."""
         if self.probe is not None:
-            self.probe.busy(securelock_probe.PHASE_SESSION)
+            self.probe.busy_start(securelock_probe.PHASE_SESSION)
 
     def _idle(self):
         if self.probe is not None:
@@ -303,15 +311,22 @@ class SecureLockSession:
                 time.sleep(TICK_SECONDS)
                 continue
             try:
-                data = self.app.read_trustedzone_object(obj)
+                data = self.app.read_trustedzone_bytes(obj)
             except Exception as e:
-                # Logged by class: a UnicodeDecodeError quotes the byte of the
-                # plaintext it refused, and its repr the whole plaintext.
                 logging.error(f"session: input {next_seq} failed verification: {error_class(e)}")
                 time.sleep(TICK_SECONDS)
                 continue
             self.seen += 1
-            outcome = self._handle(next_seq, data)
+            text = self.app.handed_text(data)
+            if text is None:
+                # Bytes that are no UTF-8: an output of code 7 that acks the
+                # object, with no record, and the next object.
+                self._emit(next_seq, TaskStatus.INPUT_CHECKSUM_ERROR, self.app.INPUT_NOT_TEXT)
+                next_seq += 1
+                continue
+            # The trustedzone writes the clock again before each input.
+            self.app.take_clock()
+            outcome = self._handle(next_seq, text)
             if outcome is TRANSFER:
                 return self._transfer()
             if outcome is not None:

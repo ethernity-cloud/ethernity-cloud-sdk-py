@@ -20,7 +20,10 @@ by one per beat; a tick that falls due while a put is in flight is skipped,
 never queued. busy is 1 from the start of a payload run to its output and
 runs counts the starts; the phase is B before the payload, T a task payload,
 S a session and E the idle tail, the IDLE_TAIL_SECONDS of beats with busy 0
-that stop() writes on its caller's thread before the process exits.
+that stop() writes on its caller's thread before the process exits. A
+payload run's start puts its beat and waits for the put (busy_start), once
+a put in flight has ended, BUSY_BEAT_WAIT_SECONDS at most in all, so that the
+store holds the beat of busy 1 when the program starts.
 """
 
 import base64
@@ -36,6 +39,9 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 HEARTBEAT_OBJECT = "securelock.heartbeat"
 HEARTBEAT_PERIOD_SECONDS = 1.0
 IDLE_TAIL_SECONDS = 10
+# The longest wait for the beat of a payload run's start, a put in flight
+# before it included, before the program starts.
+BUSY_BEAT_WAIT_SECONDS = 5
 KEY_BYTES = 32
 NONCE_BYTES = 12
 PLAINTEXT_BYTES = 32
@@ -94,6 +100,8 @@ class SecurelockProbe:
         self._key = secrets.token_bytes(KEY_BYTES)
         self._aad = heartbeat_aad(challenge, order_id)
         self._lock = threading.Lock()
+        # Held over each beat's put: one put in flight at a time.
+        self._put_lock = threading.Lock()
         self._seq = SEQ0
         self._busy = 0
         self._runs = 0
@@ -109,12 +117,26 @@ class SecurelockProbe:
         self._thread = threading.Thread(target=self._run, name="securelock-heartbeat", daemon=True)
         self._thread.start()
 
-    def busy(self, phase):
-        """A payload run starts: busy 1, runs + 1, the given phase."""
+    def busy_start(self, phase):
+        """A payload run starts: busy 1, runs + 1, the given phase, and its
+        beat put under the next seq once a put in flight has ended, so that
+        no beat put before it is stored after it. Returns once the store
+        answered the put, or BUSY_BEAT_WAIT_SECONDS after the call: a put the
+        store does not take, or does not answer by then, is logged and
+        passed over, and the program starts."""
         with self._lock:
             self._busy = 1
             self._runs += 1
             self._phase = phase
+        put = threading.Event()
+
+        def start_beat():
+            self.beat()
+            put.set()
+        threading.Thread(target=start_beat, name="securelock-start-beat", daemon=True).start()
+        if not put.wait(BUSY_BEAT_WAIT_SECONDS):
+            logging.error(f"heartbeat: the beat of the run's start was not answered within "
+                          f"{BUSY_BEAT_WAIT_SECONDS} s; the program starts")
 
     def idle(self):
         """The payload run's output is out: busy 0."""
@@ -131,9 +153,16 @@ class SecurelockProbe:
             return self._seq, self._busy, self._runs, self._phase
 
     def beat(self):
-        """Writes the next beat, one put, and returns its seq. A beat the
-        store does not take, a refused put or one that raises, is logged and
-        passed over: the next beat is the next attempt."""
+        """Writes the next beat, one put, once a put in flight has ended,
+        and returns its seq. A beat the store does not take, a refused put or
+        one that raises, is logged and passed over: the next beat is the
+        next attempt."""
+        with self._put_lock:
+            return self._put()
+
+    def _put(self):
+        """The put of the next beat, under _put_lock: its seq taken under
+        _lock with the state it beats."""
         with self._lock:
             seq = self._seq
             body = encode_beat(self._key, seq, self._busy, self._runs, self._phase, self._aad)
@@ -148,9 +177,15 @@ class SecurelockProbe:
         return seq
 
     def _run(self):
+        """The beats of the period, on the beat thread: a tick that finds a
+        put in flight, a run's start's among them, is skipped."""
         tick = time.monotonic()
         while not self._stop.is_set():
-            self.beat()
+            if self._put_lock.acquire(blocking=False):
+                try:
+                    self._put()
+                finally:
+                    self._put_lock.release()
             tick = next_tick(tick, time.monotonic())
             delay = tick - time.monotonic()
             if delay > 0:

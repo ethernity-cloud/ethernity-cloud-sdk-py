@@ -179,14 +179,16 @@ def test_a_session_writes_neither_its_input_its_output_nor_its_summary(monkeypat
     assert _result_line(0, run.result) in run.messages
 
 
-def test_a_session_input_that_does_not_decrypt_as_utf8_is_logged_by_class(monkeypatch, capsys, tmp_path):
+def test_a_session_input_that_does_not_decrypt_as_utf8_is_answered_under_7_and_writes_nothing_of_it(
+        monkeypatch, capsys, tmp_path):
     plaintext = SESSION_INPUT.encode("utf-8") + b"\xc3\x28"
     with pytest.raises(UnicodeDecodeError) as refused:
         plaintext.decode("utf-8")
     run = _run(monkeypatch, capsys, tmp_path, SESSION_PAYLOAD, session=SESSION_CONFIG, inputs=[plaintext])
     _assert_nothing_of(run, _secrets_of(run) + (str(refused.value),), "an input that is not UTF-8")
-    assert "session: input 0 failed verification: UnicodeDecodeError" in run.messages
-    assert json.loads(run.result)["seen"] == 0
+    output = json.loads(run.opened("session.output.0"))
+    assert (output["ack"], output["code"], output["data"]) == (0, 7, "INPUT DOES NOT DECRYPT TO UTF-8 TEXT")
+    assert json.loads(run.result)["seen"] == 1
 
 
 def test_a_session_code_of_the_program_s_own_is_its_failure_logged_by_class(monkeypatch, capsys, tmp_path):
