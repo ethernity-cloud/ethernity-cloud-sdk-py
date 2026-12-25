@@ -44,9 +44,19 @@ EXEC_* variables of the environment over it, and the flags over both:
 --headroom, --expected-inputs, --keep-open, --renew, --max-renewals,
 --expected-commits, --expected-new-keys. It is validated before the runner
 is constructed and passed nested as resources["execution"]. A request of
-mode task is sent through the runner's run(); one of mode session ends
-ecld-run with status 2 before anything is read from the chain or sent
-(SESSION_LATER).
+mode task is sent through the runner's run(); one of mode session through
+its run_session(), whose handle is given the inputs --send gives, one each,
+each after the answer to the one before, every output printed once as its
+row gives it; then the session is ended by its close row (close(wait=True)),
+or with --terminate by a termination (terminate(wait=True)), and the
+summary is printed. Before a key is asked for a session's run is refused
+with --input or --input-text, without --send, with more inputs than the
+schema gives session.expectedInputs at the most, with more input rows than
+the request buys (relays/h x durationHours, one kept for the close row),
+outside a session's form of payload_form on a dApp that keeps saved state,
+and where the runner this command loaded holds no call a session's run
+makes. The runner's lines of INFO and above are printed as the run goes
+(_RunnerLines); what an end bills is the runner's to say.
 
 The resources are the flat cpu, memory, storage and bandwidth, the execution
 and the runner's settings (ethernity-cloud-runner-py request_terms.SETTINGS)
@@ -56,12 +66,17 @@ headroomPercent of it), prints the price, the bid and the escrow, and sends
 that bid as max_price_per_cu_hour_wei.
 
 With --json the standard output holds the result's JSON alone, as the
-runner gives it; every other line goes to the error output. Each line is
-written as it is printed, so a run whose output is a pipe or a file and that
-ends on a signal leaves the lines printed before it. --timeout ends ecld-run's
-own wait; without it ecld-run waits until the runner's run ends. An interrupt,
-end or hang-up signal ends the run as Ctrl+C does (exit_on_interrupt), with
-status 130.
+runner gives it, and of a session's run one document of its order_id,
+do_request_id, inputs, outputs, summary and status; every other line goes to
+the error output. Each line is written as it is printed, so a run whose
+output is a pipe or a file and that ends on a signal leaves the lines printed
+before it. On a task --timeout ends ecld-run's own wait by the machine's
+clock; without it ecld-run waits until the runner's run ends. In a session
+each answer is waited for to the order's end by the chain's time, --timeout
+seconds of it sooner; --timeout bounds neither the wait for a node, nor the
+wait for the session's start, nor the end's wait for the summary. An
+interrupt, end or hang-up signal ends the run as Ctrl+C does
+(exit_on_interrupt), with status 130; a session's run names what it leaves.
 
 Usage, from the project root (where .config.json lives):
 
@@ -76,12 +91,19 @@ take the request; with no ceiling the escrow is counted for the pricing's
 default, and the part of it the order does not use comes back at the
 settlement.
 
-Exit code 0 on a SUCCESS task result, 1 otherwise, 2 for a usage error.
+Exit code 0 on a SUCCESS task result, and on a session whose inputs were
+each answered by an output of status ok and whose summary was read (with
+success true after a close row), 1 otherwise, 2 for a usage error, a
+payload outside its form, inputs the request does not take and a runner
+that holds no call a session's run makes, 130 at an interrupt.
 """
 
 import argparse
 import contextlib
+import importlib
+import inspect
 import json
+import logging
 import os
 import re
 import sys
@@ -97,11 +119,60 @@ from ethernity_cloud_sdk_py.commands.pynithy.local_kubo import exit_on_interrupt
 # not the project's VERSION.
 SECURELOCK_PROTOCOL_VERSION = "v3"
 
-# The end of a run of mode session: the runner's sessions are opened with its
-# own calls.
-SESSION_LATER = ("a session through ecld-run comes with a later version of this SDK: open one with the runner's own "
-                 "session calls, EthernityCloudRunner.run_session() and the session's send_input(), poll_outputs() "
-                 "and close(). Nothing was read from the chain or sent.")
+# The lines of a session's run, each written as `ecld-run: <text>` on the
+# error output. A session's payload outside the form on a dApp that keeps
+# saved state; inputs the rows the request buys do not take, the close row's
+# place kept among them; more inputs than a session takes; a call or the
+# class the loaded runner lacks.
+SESSION_FORM = ("this dApp keeps saved state: a session's payload names its input handler, a function of "
+                "src/serverless/backend.py: ecld.on_input = handler. Nothing was sent.")
+ROWS_BOUGHT = ("the inputs given and the place kept for the close row need more input rows than this request buys: "
+               "{k} + 1 against {r} x {h} = {n} in each direction. Raise --relays-per-hour or, where it is not "
+               "given, --expected-inputs. Nothing was sent.")
+MESSAGES_MOST = "a session takes {m} inputs at the most, and {k} were given. Nothing was sent."
+RUNNER_LACKS = ("the runner this command loaded holds no {call}(): a session through ecld-run needs a newer "
+                "ethernity-cloud-runner-py. Nothing was sent.")
+# A wait for an answer that ended without one.
+NO_ANSWER = "input {i} (row {p}) has no answer after {t} s of chain time: no further input is sent."
+# The note under the order's line once run_session() has answered its
+# handle; what a run that leaves the session as it stands prints of it.
+ORDER_NOTE = ("session order {o} is open, and while it runs it is paid by its hours: the runner's "
+              "attach_session({o}) takes it up from another run.")
+SESSION_LEFT = ("this run leaves session order {o} as it stands, and a session that runs is paid by its hours: the "
+                "runner's attach_session({o}) gives its handle, whose close() and terminate() end it.")
+# What a run that ends before the runner answered a handle names: the
+# request of the run where the runner read its id, with the order a node
+# placed on it where the runner read that.
+REQUEST_LEFT = ("where request {id} of this run still stands on the chain it holds its escrow, which the runner's "
+                "cancel_request({id}) returns while the request has no running order; its list_requests() names "
+                "the order a node placed on it, and its attach_session(<order id>) takes that order up: one that "
+                "waits for its approval it approves, which then runs and is paid by its hours, or, where its end "
+                "lies too near to run, rejects, cancelling the request.")
+ORDER_LEFT = ("the runner read order {o} as placed on request {id} of this run, and no handle of it was made; where "
+              "the request still stands on the chain it holds its escrow, which the runner's cancel_request({id}) "
+              "returns while the request has no running order; its attach_session({o}) takes the order up: one "
+              "that waits for its approval it approves, which then runs and is paid by its hours, or, where its "
+              "end lies too near to run, rejects, cancelling the request.")
+# The interrupt of a session's run before the runner read a request's id;
+# the clause before the line of what an interrupt leaves.
+INTERRUPTED_SESSION = ("if this run had handed over its request, it may be on the chain with its escrow: the "
+                       "runner's list_requests() names this wallet's requests, and its cancel_request(<id>) "
+                       "returns the escrow of one that has no running order.")
+HANDED_OVER = "if this run had handed over a transaction, it may still be mined; "
+# The usage errors of a session's flags.
+DATASET_FLAGS = "--input and --input-text give a task's input dataset: a session takes its inputs with --send"
+NO_SEND = "a session through ecld-run sends the inputs --send gives: give one at least"
+SESSION_FLAGS = "--send and --terminate belong to a run of mode session"
+# The description of the parser's group of a session's flags.
+SESSION_GROUP = ("a session's run: its inputs and its end. What an end bills is the runner's to say: its lines are "
+                 "printed as the run goes")
+
+# The class of the runner's session module, and the calls a session's run
+# asks of the runner's class and of that class before a key is asked for.
+SESSION_CLASS = "EthernityCloudSession"
+RUNNER_SESSION_CALLS = ("quote_task", "run_session")
+HANDLE_CALLS = ("send_input", "wait_output", "poll_outputs", "remaining_seconds", "get_status", "close",
+                "terminate")
 
 # The end of a run of a dApp that keeps saved state whose payload is outside
 # the form (payload_form).
@@ -110,6 +181,9 @@ NOT_ONE_CALL = ("this dApp keeps saved state: its payload is one call of a funct
                 "Nothing was sent.")
 # The backend whose text gives the names a payload may call.
 BACKEND_FILE = os.path.join("src", "serverless", "backend.py")
+
+# The end of a run whose runner's package does not import, before the error.
+NO_RUNNER = "the runner package is not installed (pip install ethernity-cloud-runner-py)"
 
 # The refusal of a run that names no IPFS API.
 NO_IPFS = ("a request's files go to an IPFS API you name: pass --ipfs <Kubo RPC API URL>, e.g. "
@@ -197,13 +271,13 @@ def _own_securelock(given, member, project):
     return not given or (bool(own) and given == own)
 
 
-def _outside_the_form(code):
-    """Whether `code` is outside a plain task's form of the securelock's
-    payload_form, with the names the text of BACKEND_FILE gives (none where
-    it cannot be read)."""
+def _outside_the_form(code, session=False):
+    """Whether `code` is outside the form of the securelock's payload_form,
+    a plain task's or with `session` a session's, with the names the text of
+    BACKEND_FILE gives (none where it cannot be read)."""
     from ethernity_cloud_sdk_py.commands.test import load_payload_form
     form = load_payload_form()
-    return form.held(code, dict.fromkeys(form.backend_file_names(BACKEND_FILE))) is None
+    return form.held(code, dict.fromkeys(form.backend_file_names(BACKEND_FILE)), session=session) is None
 
 
 def _resolve_network(explicit, cfg, member=None):
@@ -443,6 +517,289 @@ def nothing_sent(text):
     return f"{text[:-1] if text.endswith('.') else text}. {NOTHING_SENT}"
 
 
+def _most_inputs():
+    """The most inputs a session takes: the maximum the schema gives
+    session.expectedInputs (execution.SCHEMA)."""
+    return next(row["max"] for row in execution.SCHEMA if row["key"] == "session.expectedInputs")
+
+
+def _rows_refusal(count, relays_per_hour, hours):
+    """The line of `count` inputs a session's request of `relays_per_hour`
+    x `hours` rows in each direction does not take, None where it takes
+    them: more inputs than a session takes (MESSAGES_MOST), else more input
+    rows than the request buys, the close row's place kept (ROWS_BOUGHT)."""
+    most = _most_inputs()
+    if count > most:
+        return MESSAGES_MOST.format(m=most, k=count)
+    if count + 1 > relays_per_hour * hours:
+        return ROWS_BOUGHT.format(k=count, r=relays_per_hour, h=hours, n=relays_per_hour * hours)
+    return None
+
+
+def _loaded_runner(runner_calls, handle_calls):
+    """(EthernityCloudRunner of the runner this command loaded, None) where
+    that class holds each call of `runner_calls` and the class SESSION_CLASS
+    of the runner's session module each call of `handle_calls`; else (None,
+    the RUNNER_LACKS line of the first call, or of the class, it lacks).
+    Raises the error of the runner's module or its session module that does
+    not import."""
+    from ethernity_cloud_runner_py.runner import EthernityCloudRunner
+    handle_module = importlib.import_module("ethernity_cloud_runner_py.session")
+    for call in runner_calls:
+        if not callable(getattr(EthernityCloudRunner, call, None)):
+            return None, RUNNER_LACKS.format(call=call)
+    handle_class = getattr(handle_module, SESSION_CLASS, None)
+    if not inspect.isclass(handle_class):
+        return None, RUNNER_LACKS.format(call=SESSION_CLASS)
+    for call in handle_calls:
+        if not callable(getattr(handle_class, call, None)):
+            return None, RUNNER_LACKS.format(call=call)
+    return EthernityCloudRunner, None
+
+
+class _RunnerLines(logging.Handler):
+    """The handler a session's run puts on the runner's logger: the message
+    of each record of its level and above as one line on `stream`, each line
+    written as it is printed."""
+
+    def __init__(self, stream, level):
+        super().__init__(level)
+        self.stream = stream
+
+    def emit(self, record):
+        try:
+            print(record.getMessage(), file=self.stream, flush=True)
+        except Exception:
+            self.handleError(record)
+
+
+def _runner_lines(runner, log_level, out):
+    """Puts a _RunnerLines of `out` on the runner's logger, of INFO and
+    above, of DEBUG and above where `log_level` is DEBUG, then gives the
+    runner's set_log_level the word INFO, or DEBUG; answers the handler."""
+    debug = (log_level or "").strip().upper() == "DEBUG"
+    handler = _RunnerLines(out, logging.DEBUG if debug else logging.INFO)
+    runner.logger.addHandler(handler)
+    try:
+        runner.set_log_level("DEBUG" if debug else "INFO")
+    except Exception:
+        pass
+    return handler
+
+
+def _id_read(runner, name):
+    """The runner's attribute `name` (order_id, do_request_id) where it is a
+    whole number of 0 or more, else None."""
+    try:
+        value = getattr(runner, name, None)
+    except Exception:
+        return None
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _left_before_the_handle(runner):
+    """What a run that ends before the runner answered a handle names of
+    what it left: ORDER_LEFT where the runner read the order of the run's
+    request, else REQUEST_LEFT where it read the request's id, else None."""
+    order_id, request_id = _id_read(runner, "order_id"), _id_read(runner, "do_request_id")
+    if order_id is not None:
+        return ORDER_LEFT.format(o=order_id, id=request_id)
+    if request_id is not None:
+        return REQUEST_LEFT.format(id=request_id)
+    return None
+
+
+class _SessionRun:
+    """A session's run from the handle the runner answered: the inputs
+    --send gives, each after the answer to the one before, every output
+    printed once, the end, and what the run answers."""
+
+    def __init__(self, args, out, session):
+        self.args = args
+        self.out = out
+        self.session = session
+        # The handles of the session's inputs, the outputs printed in their
+        # order and their rows.
+        self.inputs = []
+        self.outputs = []
+        self.printed = set()
+        # The inputs given that an output of status ok with no why answered.
+        self.answered = 0
+        # Whether an error line or the no-answer line was printed, and the
+        # reason the error that stopped the sends carries.
+        self.failed = False
+        self.reason = None
+        # The summary the end answered, whether the end answered, and the
+        # last answer of get_status() read.
+        self.summary = None
+        self.ended = False
+        self.status = None
+
+    def say(self, line):
+        print(line, file=self.out, flush=True)
+
+    def error(self, e):
+        print(f"ecld-run: {e}", file=sys.stderr, flush=True)
+        self.failed = True
+        if self.reason is None:
+            self.reason = getattr(e, "reason", None)
+
+    def left(self):
+        print(f"ecld-run: {SESSION_LEFT.format(o=self.session.order_id)}", file=sys.stderr, flush=True)
+
+    def show(self, fresh):
+        """Prints each output of `fresh` not printed yet, in its row's order."""
+        for output in sorted(fresh, key=lambda given: given["position"]):
+            position = output["position"]
+            if position in self.printed:
+                continue
+            ack = output.get("ack")
+            line = f"output    : row {position}, " + (
+                "answering no input" if ack == -1 else f"answering input row {ack}") + f", status {output.get('status')}"
+            if output.get("status") == "error":
+                line += f", code {output.get('code')} ({output.get('name')})"
+            if output.get("why") is not None:
+                line += f", why {output.get('why')}"
+            self.say(line)
+            if output.get("data") is not None:
+                self.say(output["data"])
+            self.printed.add(position)
+            self.outputs.append(output)
+
+    def send(self, texts):
+        """Sends each of `texts`, each after the answer to the one before; an
+        input that gets no answer ends the sends."""
+        session, total = self.session, len(texts)
+        for number, text in enumerate(texts, 1):
+            self.say(f"sending   : input {number} of {total}; the runner sends it once the session has started, and "
+                     "waits for the start to the order's start deadline")
+            handle = session.send_input(text)
+            self.inputs.append(handle)
+            position = handle["position"]
+            self.say(f"input     : {number} of {total} is input row {position}")
+            left = session.remaining_seconds()
+            seconds = left if self.args.timeout is None else min(left, self.args.timeout)
+            answer = session.wait_output(handle, timeout=seconds)
+            if answer is None:
+                print(f"ecld-run: {NO_ANSWER.format(i=number, p=position, t=seconds)}", file=sys.stderr, flush=True)
+                self.failed = True
+                return
+            if answer.get("status") == "ok" and answer.get("why") is None:
+                self.answered += 1
+            self.show(session.poll_outputs())
+
+    def end(self, terminate):
+        """The run's end: terminate(wait=True) with `terminate`, else
+        close(wait=True); then the outputs one poll gives, the count's line
+        and the summary."""
+        session = self.session
+        if terminate:
+            self.say("ending    : terminate(); the runner sends the termination once this run's sends have ended, "
+                     "then waits for the order's end and reads the summary")
+        else:
+            self.say("ending    : close(); the runner sends the close row once this run's sends have ended, where "
+                     "the session has not started once it starts, waiting for that to the order's start deadline, "
+                     "then waits for the order's end and reads the summary")
+        try:
+            self.summary = session.terminate(wait=True) if terminate else session.close(wait=True)
+        except Exception as e:
+            self.error(e)
+            self.left()
+            return
+        self.ended = True
+        try:
+            self.show(session.poll_outputs())
+            self.status = session.get_status()
+            self.say(f"rows      : {self.status.get('outputs')} output rows of the session on the chain; this run "
+                     f"printed {len(self.outputs)} outputs")
+        except Exception as e:
+            self.error(e)
+        try:
+            self.show_summary()
+        except Exception as e:
+            self.error(e)
+
+    def show_summary(self):
+        summary = self.summary
+        if summary is None:
+            return
+        code = summary.get("result_task_code_int")
+        if code not in (None, 0):
+            self.say(f"task code : {code} ({summary.get('result_task_code')})")
+        self.say("result    :")
+        self.say(summary.get("value"))
+        rows = [handle["position"] if isinstance(handle, dict) else handle
+                for handle in summary.get("unanswered") or []]
+        if rows:
+            self.say(f"unanswered: input rows {', '.join(str(row) for row in rows)}, which no output answers")
+
+    def through(self, texts, terminate):
+        """The run from the handle on: the order's line and its note, the
+        inputs, the end; answers the exit status."""
+        session = self.session
+        try:
+            self.say(f"order     : {session.order_id} (DO request {session.request_id})")
+            print(f"ecld-run: {ORDER_NOTE.format(o=session.order_id)}", file=sys.stderr, flush=True)
+            self.send(texts)
+        except Exception as e:
+            self.error(e)
+        self.end(terminate)
+        if self.args.json:
+            print(json.dumps({"order_id": session.order_id, "do_request_id": session.request_id,
+                              "inputs": self.inputs, "outputs": self.outputs, "summary": self.summary,
+                              "status": self.status}, indent=2, default=str), flush=True)
+        read = self.ended and self.summary is not None and (terminate or self.summary.get("success") is True)
+        return 0 if not self.failed and self.answered == len(texts) and read else 1
+
+
+def _open_session(args, out, runner_class, network, securelock, trustedzone, code, run_execution, private_key,
+                  ipfs_token):
+    """A session's run: the runner constructed with its lines shown, its
+    key, its storage, connect(), the quote without --bid-wei, run_session()
+    and the road of its handle (_SessionRun); answers the exit status."""
+    runner = handler = run = None
+    try:
+        runner = runner_class(*network)
+        handler = _runner_lines(runner, args.log_level, out)
+        runner.set_private_key(private_key)
+        runner.set_storage_ipfs(ipfs_api_url(args.ipfs), ipfs_token)
+        runner.connect()
+        resources = _build_resources(args, run_execution)
+        if args.bid_wei is None:
+            try:
+                resources["max_price_per_cu_hour_wei"] = quoted_bid(runner, resources, securelock, trustedzone, out)
+            except RuntimeError as e:
+                print(f"ecld-run: {nothing_sent(e)}", file=sys.stderr)
+                return 1
+        print(f"resources : {resources}", file=out, flush=True)
+        print("submitting the request... (it is added on chain and costs gas)", file=out, flush=True)
+        try:
+            session = runner.run_session(resources, securelock, SECURELOCK_PROTOCOL_VERSION, code, args.node,
+                                         trustedzone_enclave=trustedzone)
+        except Exception as e:
+            print(f"ecld-run: run failed: {e}", file=sys.stderr, flush=True)
+            left = _left_before_the_handle(runner)
+            if left is not None:
+                print(f"ecld-run: {left}", file=sys.stderr, flush=True)
+            return 1
+        run = _SessionRun(args, out, session)
+        return run.through(args.send or [], args.terminate)
+    except KeyboardInterrupt:
+        if run is not None:
+            text = HANDED_OVER + SESSION_LEFT.format(o=run.session.order_id)
+        else:
+            left = None if runner is None else _left_before_the_handle(runner)
+            text = INTERRUPTED_SESSION if left is None else HANDED_OVER + left
+        print(f"\necld-run: interrupted; {text}", file=sys.stderr, flush=True)
+        return 130
+    except Exception as e:
+        print(f"ecld-run: run failed: {e}", file=sys.stderr, flush=True)
+        return 1
+    finally:
+        if handler is not None:
+            runner.logger.removeHandler(handler)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="ecld-run",
@@ -453,9 +810,10 @@ def build_parser():
                         "state one call of a backend function with literal values, else a script")
     parser.add_argument("--file", "-f", help="read the payload from a file instead")
     parser.add_argument("--input", "-i", dest="input_file",
-                        help="file whose content becomes ___etny_data_set___")
+                        help="file whose content becomes a task's input dataset, ___etny_data_set___ (a session "
+                             "takes its inputs with --send)")
     parser.add_argument("--input-text", dest="input_text",
-                        help="literal string for ___etny_data_set___")
+                        help="literal string for a task's input dataset, ___etny_data_set___")
     parser.add_argument("--network",
                         help="override the network, e.g. BLOXBERG_TESTNET "
                              "(default: BLOCKCHAIN_NETWORK from .config.json)")
@@ -476,12 +834,19 @@ def build_parser():
                         help="sent verbatim as the Authorization header to the API --ipfs names, "
                              "when it requires one (default: ECLD_IPFS_TOKEN)")
     parser.add_argument("--timeout", type=_whole_in("--timeout", 1, 2**63 - 1), default=None,
-                        help="seconds ecld-run waits for a result (default: until the runner's run ends)")
-    parser.add_argument("--log-level", default="ERROR",
-                        help="runner log level: ERROR|WARNING|INFO|DEBUG (default: ERROR)")
+                        help="seconds ecld-run waits for a task's result, by the machine's clock (default: until "
+                             "the runner's run ends); in a session the seconds of chain time it waits for each "
+                             "answer at the most, which is waited for to the order's end without it. It bounds "
+                             "neither the wait for a node, nor the wait for the session's start, nor the end's "
+                             "wait for the summary")
+    parser.add_argument("--log-level", default="WARNING",
+                        help="the runner's log level on a task: ERROR|WARNING|INFO|DEBUG (default: WARNING); a "
+                             "session's run prints the runner's lines of INFO and above, of DEBUG and above with "
+                             "DEBUG")
     parser.add_argument("--json", action="store_true",
                         help="print the result's JSON alone on the standard output, every other line "
-                             "on the error output")
+                             "on the error output; a session's run prints one JSON document of its order_id, "
+                             "do_request_id, inputs, outputs, summary and status")
     # The flat resources of run()'s resources object.
     for flag, dest, default in RESOURCE_FLAGS:
         parser.add_argument(flag, dest=dest, type=_whole_in(flag, 1, MAX_RESOURCE), default=default,
@@ -493,8 +858,8 @@ def build_parser():
     ex = parser.add_argument_group("execution",
                                    "override .config.json's EXECUTION block and the EXEC_* variables")
     ex.add_argument("--mode", choices=("task", "session"), help="execution.mode; a task is sent through the "
-                    "runner's run(), a session ends ecld-run with status 2 before anything is read or sent "
-                    "(a session through ecld-run comes with a later version)")
+                    "runner's run(), a session through its run_session(): the session is given the inputs --send "
+                    "gives and then ended by its close row, or with --terminate by a termination")
     ex.add_argument("--duration-hours", "--duration", dest="duration_hours", metavar="HOURS",
                     help="the order duration, 1-65535")
     ex.add_argument("--parallelism", metavar="N", help="orders opened at once, each its own enclave")
@@ -533,6 +898,14 @@ def build_parser():
     st.add_argument("--allow-large-files", dest="allow_large_files", action="store_true",
                     help="send a file above the network's file bound, whose checksum is not checked "
                          "against the file the operator delivers")
+    se = parser.add_argument_group("session", SESSION_GROUP)
+    se.add_argument("--send", action="append", metavar="TEXT",
+                    help="one input of the session, repeated for each input: they are sent in the order given, "
+                         "each after the answer to the one before, and each output is printed as its row gives "
+                         "it. A text that begins with a dash is given as --send=<text>")
+    se.add_argument("--terminate", action="store_true",
+                    help="end the session by a termination in the place of the close row, after the inputs "
+                         "--send gives; the summary is printed")
     return parser
 
 
@@ -604,14 +977,34 @@ def main(argv=None):
         run_execution = _build_execution(args, cfg, os.environ)
     except execution.ExecutionError as e:
         parser.error(str(e))
-    if run_execution["mode"] == "session":
-        print(f"ecld-run: {SESSION_LATER}", file=sys.stderr, flush=True)
-        return 2
-    if (cfg is not None and cfg.saved_state() and _own_securelock(args.securelock, member, project)
-            and _outside_the_form(code)):
+    sends = args.send or []
+    session = run_execution["mode"] == "session"
+    if not session and (sends or args.terminate):
+        parser.error(SESSION_FLAGS)
+    if session and (args.input_file is not None or args.input_text is not None):
+        parser.error(DATASET_FLAGS)
+    if session and not sends:
+        parser.error(NO_SEND)
+    own_form = cfg is not None and cfg.saved_state() and _own_securelock(args.securelock, member, project)
+    relays_per_hour = _relays_per_hour(args, run_execution)
+    if session:
+        refused = _rows_refusal(len(sends), relays_per_hour, run_execution["durationHours"])
+        if refused is None and own_form and _outside_the_form(code, session=True):
+            refused = SESSION_FORM
+        if refused is not None:
+            print(f"ecld-run: {refused}", file=sys.stderr, flush=True)
+            return 2
+        try:
+            runner_class, lacks = _loaded_runner(RUNNER_SESSION_CALLS, HANDLE_CALLS)
+        except Exception as e:
+            print(f"ecld-run: {NO_RUNNER}: {e}", file=sys.stderr)
+            return 1
+        if lacks is not None:
+            print(f"ecld-run: {lacks}", file=sys.stderr, flush=True)
+            return 2
+    elif own_form and _outside_the_form(code):
         print(f"ecld-run: {NOT_ONE_CALL}", file=sys.stderr, flush=True)
         return 2
-    relays_per_hour = _relays_per_hour(args, run_execution)
 
     try:
         private_key = _resolve_private_key(cfg)
@@ -623,16 +1016,22 @@ def main(argv=None):
     print(f"securelock: {securelock}  (protocol {SECURELOCK_PROTOCOL_VERSION})", file=out, flush=True)
     print(f"trustedzone: {trustedzone if trustedzone else '(runner default)'}", file=out, flush=True)
     print(f"payload   : {code!r}", file=out, flush=True)
-    print(f"input     : {'<empty>' if input_data is None else repr(input_data[:80])}", file=out, flush=True)
+    if session:
+        print(f"inputs    : {len(sends)}", file=out, flush=True)
+    else:
+        print(f"input     : {'<empty>' if input_data is None else repr(input_data[:80])}", file=out, flush=True)
     print(f"execution : {json.dumps(run_execution)}", file=out, flush=True)
     print(f"relays/h  : {relays_per_hour}", file=out, flush=True)
+
+    if session:
+        return _open_session(args, out, runner_class, (network_name, network_type), securelock, trustedzone, code,
+                             run_execution, private_key, ipfs_token)
 
     # ---- drive the runner ----
     try:
         from ethernity_cloud_runner_py.runner import EthernityCloudRunner
     except Exception as e:
-        print(f"ecld-run: the runner package is not installed "
-              f"(pip install ethernity-cloud-runner-py): {e}", file=sys.stderr)
+        print(f"ecld-run: {NO_RUNNER}: {e}", file=sys.stderr)
         return 1
 
     try:

@@ -9,13 +9,15 @@ the price and the escrow before the request, and a quote that fails says
 once that nothing was sent; a name of no network of this release and a
 network whose row holds no PoX end ecld-run before a key is asked for; with
 --json the standard output holds the result's JSON alone; --timeout has no
-default. On a
-project that keeps saved state the payload of the project's own securelock
-is held to the form of the securelock's payload_form before a key is asked
-for and ends ecld-run with status 2 outside it. No chain and no network: the
-runner is replaced."""
+default. On a project that keeps saved state the payload of the project's
+own securelock is held to the form of the securelock's payload_form before a
+key is asked for and ends ecld-run with status 2 outside it. No chain and no
+network: the runner is replaced, and the runner's session module with it
+(_Session, the stand-in handle tests/test_run_session.py drives)."""
 import json
+import logging
 import sys
+import types
 
 import pytest
 
@@ -29,10 +31,113 @@ QUOTE = {"price_per_cu_hour_wei": 4000000000000000000, "bid_wei": 50000000000000
          "escrow_wei": 23400000000000000000, "parts": {}, "serving_gas": 0}
 
 
+class _Refused(Exception):
+    """An error that carries a reason, as the runner's SessionError does."""
+
+    def __init__(self, message, reason=None):
+        super().__init__(message)
+        self.reason = reason
+
+
+# The levels each word of set_log_level sets on the runner's logger: the
+# runner's ECLog figures, and the logging module's own.
+ECLOG_LEVELS = {"ERROR": 1, "WARNING": 2, "INFO": 3, "DEBUG": 4}
+
+
+def _output(position, ack, data, **over):
+    """An output of the runner's handle: row `position` answering input row
+    `ack`, of status ok."""
+    return dict({"position": position, "ack": ack, "row_ack": str(ack), "status": "ok", "code": 0, "name": None,
+                 "cid": "bafkrei" + "a" * 52, "data": data, "block": 100 + position, "why": None}, **over)
+
+
+SUMMARY = {"order_id": 7, "success": True, "result_task_code": "SUCCESS", "result_task_code_int": 0,
+           "value": "session done", "unanswered": [], "fold_matches": True}
+STATUS = {"order_id": 7, "running": False, "session_status": 3, "terminated": False, "remaining_seconds": 0,
+          "admitted": 6, "inputs": 3, "outputs": 2, "unanswered": [], "outputs_given": 2}
+
+
+class _Session:
+    """The stand-in handle of a session: records each call in _Runner.calls
+    and answers what `plan` gives: "answers", per wait_output, an output's
+    members over an answer of status ok, or None; "polls", {index: outputs}
+    a poll_outputs adds; "remaining", "status", "summary"; "raise", {call:
+    an error, or a list of errors and None, one a call}; "log", {call:
+    [(level, message)]} the runner's logger takes inside the call."""
+    plan = {}
+
+    def __init__(self, order_id=7, request_id=9):
+        self.order_id = order_id
+        self.request_id = request_id
+        self._counts = {}
+        self._given = []
+
+    def _call(self, name, *args):
+        count = self._counts.get(name, 0)
+        self._counts[name] = count + 1
+        _Runner.calls.append((name, *args))
+        for level, message in _Session.plan.get("log", {}).get(name, []):
+            _Runner.last.logger.log(level, message)
+        fault = _Session.plan.get("raise", {}).get(name)
+        if isinstance(fault, list):
+            fault = fault[count] if count < len(fault) else None
+        if fault is not None:
+            raise fault
+        return count
+
+    def send_input(self, data):
+        count = self._call("send_input", data)
+        return {"order_id": self.order_id, "position": 10 + count}
+
+    def remaining_seconds(self):
+        self._call("remaining_seconds")
+        return _Session.plan.get("remaining", 4000)
+
+    def wait_output(self, handle, timeout=300):
+        count = self._call("wait_output", handle, timeout)
+        answers = _Session.plan.get("answers", [])
+        over = answers[count] if count < len(answers) else {}
+        if over is None:
+            return None
+        answer = _output(20 + count, handle["position"], f"answer {count + 1}", **over)
+        self._given.append(answer)
+        return answer
+
+    def poll_outputs(self):
+        count = self._call("poll_outputs")
+        fresh = self._given + list(_Session.plan.get("polls", {}).get(count, []))
+        self._given = []
+        return fresh
+
+    def get_status(self):
+        self._call("get_status")
+        return dict(_Session.plan.get("status", STATUS))
+
+    def close(self, wait=True):
+        self._call("close", wait)
+        return _Session.plan.get("summary", SUMMARY)
+
+    def terminate(self, wait=True):
+        self._call("terminate", wait)
+        return _Session.plan.get("summary", SUMMARY)
+
+
+def _session_module(handle_class=_Session):
+    """A module under the name of the runner's session module whose
+    EthernityCloudSession is `handle_class`."""
+    module = types.ModuleType("ethernity_cloud_runner_py.session")
+    module.EthernityCloudSession = handle_class
+    return module
+
+
 class _Runner:
     """Records the calls made and answers with the configured outcome: the
     state, the result, the quote, and the passes of is_running() that answer
-    true."""
+    true; run_session answers a _Session, after setting the ids "ids" of
+    _Session.plan gives and raising its "raise" of run_session. Its logger
+    passes every record; set_log_level records the word and, by `levels`,
+    sets no level, the ECLog figure of the word ("ecl") or the logging
+    module's level of that name ("logging")."""
     calls = []
     run_args = None
     run_kwargs = None
@@ -42,12 +147,21 @@ class _Runner:
     running = 0
     order_id = 7
     do_request_id = 9
+    levels = None
+    last = None
+    handlers_at_run = None
 
     def __init__(self, network_name, network_type):
         _Runner.calls.append(("init", network_name, network_type))
+        self.logger = logging.Logger("stand-in runner", 1)
+        _Runner.last = self
 
     def set_log_level(self, level):
-        pass
+        _Runner.calls.append(("log", level))
+        if _Runner.levels == "ecl":
+            self.logger.setLevel(ECLOG_LEVELS[level])
+        elif _Runner.levels == "logging":
+            self.logger.setLevel(getattr(logging, level))
 
     def set_private_key(self, key):
         _Runner.calls.append(("key",))
@@ -71,6 +185,18 @@ class _Runner:
         _Runner.calls.append(("run",))
         _Runner.run_args = (resources, securelock, version, code, node)
         _Runner.run_kwargs = {"trustedzone_enclave": trustedzone_enclave, "input_data": input_data}
+        _Runner.handlers_at_run = list(self.logger.handlers)
+
+    def run_session(self, resources, securelock, version, code, node="", trustedzone_enclave=None):
+        _Runner.calls.append(("run_session", json.loads(json.dumps(resources)), securelock, version, code, node,
+                              trustedzone_enclave))
+        for level, message in _Session.plan.get("log", {}).get("run_session", []):
+            self.logger.log(level, message)
+        self.order_id, self.do_request_id = _Session.plan.get("ids", (-1, -1))
+        fault = _Session.plan.get("raise", {}).get("run_session")
+        if fault is not None:
+            raise fault
+        return _Session()
 
     def is_running(self):
         if _Runner.running > 0:
@@ -99,11 +225,16 @@ def ecld_run(monkeypatch, tmp_path):
     monkeypatch.setenv("ECLD_PRIVATE_KEY", KEY)
     monkeypatch.delenv("ECLD_IPFS_TOKEN", raising=False)
     monkeypatch.setattr("ethernity_cloud_runner_py.runner.EthernityCloudRunner", _Runner)
+    monkeypatch.setitem(sys.modules, "ethernity_cloud_runner_py.session", _session_module())
     monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
     # The signal handlers are the process's: main's installing them is
     # recorded, not made.
     installed = []
     monkeypatch.setattr(run, "exit_on_interrupt", lambda: installed.append(True))
+    _Session.plan = {}
+    _Runner.levels = None
+    _Runner.calls = []
+    _Runner.quote = QUOTE
 
     def ecld_run(*argv, outcome=SUCCESS, ipfs=IPFS):
         _Runner.state, _Runner.result = outcome
@@ -258,7 +389,7 @@ def test_without_a_bid_the_quote_s_bid_is_sent_after_the_price_the_bid_and_the_e
     assert resources["execution"]["maxGflops"] == 100 and resources["relays_per_hour"] == 3
     assert "max_price_per_cu_hour_wei" not in resources
     assert (securelock, trustedzone) == ("demo", "etny-pynithy-testnet-pox20")
-    assert [call[0] for call in _Runner.calls] == ["init", "key", "ipfs", "connect", "quote", "run"]
+    assert [call[0] for call in _Runner.calls] == ["init", "log", "key", "ipfs", "connect", "quote", "run"]
     assert _resources()["max_price_per_cu_hour_wei"] == QUOTE["bid_wei"]
     out = capsys.readouterr().out
     assert f"price     : {QUOTE['price_per_cu_hour_wei']} wei per CU-hour" in out
@@ -451,24 +582,6 @@ def test_every_execution_flag_is_parsed_and_the_boolean_flags_stand_alone(ecld_r
         "esr": {"expectedCommits": 4, "expectedNewKeys": 3}}
 
 
-@pytest.mark.parametrize("config", [None, {"EXECUTION": {"mode": "session"}}], ids=["--mode session",
-                                                                                   "a session block"])
-def test_a_session_ends_ecld_run_with_status_2_before_anything_is_read_or_sent(ecld_run, tmp_path, capsys, config,
-                                                                               monkeypatch):
-    if config is not None:
-        (tmp_path / ".config.json").write_text(json.dumps(config), encoding="utf-8")
-    keys = []
-    monkeypatch.setattr(run, "_resolve_private_key", lambda cfg: keys.append(cfg) or KEY)
-    argv = ("--mode", "session") if config is None else ()
-    assert ecld_run(*argv) == 2
-    out, err = capsys.readouterr()
-    assert _Runner.calls == [] and keys == [] and out == ""
-    assert err == f"ecld-run: {run.SESSION_LATER}\n"
-    assert ("a session through ecld-run comes with a later version of this SDK: open one with the runner's own "
-            "session calls, EthernityCloudRunner.run_session() and the session's send_input(), poll_outputs() "
-            "and close(). Nothing was read from the chain or sent.") == run.SESSION_LATER
-
-
 def test_ecld_run_takes_the_interrupt_signal_as_the_publish_does(ecld_run):
     import inspect
     assert ecld_run() == 0 and ecld_run.installed == [True]
@@ -532,8 +645,9 @@ def test_relays_per_hour_is_printed_by_the_file_s_rule_and_a_given_value_wins(ec
     assert "relays/h  : 0" in capsys.readouterr().out
     assert ecld_run("--expected-commits", "3", "--duration-hours", "2") == 0
     assert "relays/h  : 2" in capsys.readouterr().out
-    assert ecld_run("--mode", "session", "--expected-inputs", "5", "--duration-hours", "3") == 2
-    assert "relays/h" not in capsys.readouterr().out, "a session ends before its figure is printed"
+    assert ecld_run("--mode", "session", "--expected-inputs", "5", "--duration-hours", "3", "--send", "x") == 0
+    assert "relays/h  : 2" in capsys.readouterr().out
+    assert _named("run_session")[0][1]["execution"]["mode"] == "session"
     assert ecld_run("--relays-per-hour", "20") == 0
     assert "relays/h  : 20" in capsys.readouterr().out
     assert _resources()["relays_per_hour"] == 20

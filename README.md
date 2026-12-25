@@ -552,23 +552,31 @@ release's.
   0, the network's `gflopsMaxDefault`, then the network's, the validators'
   and the two images' fees of it and the chain fee of the request's rows,
   commits and new keys. A request of mode `task` is sent through the runner's
-  `run()`. A session through `ecld-run` (`--mode session`, or a mode
-  `session` of the execution object) comes with a later version of this SDK:
-  `ecld-run` ends with status 2 before anything is read from the chain or
-  sent, and names the runner's own session calls,
-  `EthernityCloudRunner.run_session()` and the session's `send_input()`,
-  `poll_outputs()` and `close()`. The run ends itself (the runner waits for a
-  node's order and then for the result, each to its own bound); `--timeout
-  <seconds>` ends `ecld-run`'s own wait sooner. With `--json` the standard
-  output holds the result's JSON alone, as the runner gives it, and every
-  other line goes to the error output. Each line is written as it is
-  printed, so a run whose output is a pipe or a file keeps the lines printed
-  before it ends; an interrupt, end or hang-up signal ends it as Ctrl+C does,
-  with status 130.
+  `run()`. A session (`--mode session`, or a mode `session` of the execution
+  object) is sent through the runner's `run_session()`: each `--send <text>`
+  is one input, sent in the order given, each after the answer to the one
+  before, and each output is printed as its row gives it; then the session
+  is ended by its close row, or with `--terminate` by a termination, and its
+  summary is printed. The runner's lines are printed as the run goes, and
+  what an end bills is the runner's to say, in those lines. A task's run
+  ends itself (the runner waits for a node's order and then for the result,
+  each to its own bound); `--timeout <seconds>` ends `ecld-run`'s own wait
+  sooner, by the machine's clock. In a session each answer is waited for to
+  the order's end, counted in the chain's time, and `--timeout` seconds of
+  it sooner; it bounds neither the wait for a node, nor the wait for the
+  session's start, nor the end's wait for the summary. With `--json` the
+  standard output holds the result's JSON alone, as the runner gives it, or
+  of a session one document of its `order_id`, `do_request_id`, `inputs`,
+  `outputs`, `summary` and `status`, and every other line goes to the error
+  output. Each line is written as it is printed, so a run whose output is a
+  pipe or a file keeps the lines printed before it ends; an interrupt, end or
+  hang-up signal ends it as Ctrl+C does, with status 130.
   `--input <file>` / `--input-text <string>` send the task's input dataset, read
   as `___etny_data_set___` (`ecld.input`); it travels encrypted, and the
   trustedzone checks it against the sha256 the request carries.
-  Exit code 0 on a `SUCCESS` task result, 1 otherwise; a task that raised in the
+  Exit code 0 on a `SUCCESS` task result, and on a session whose inputs were
+  each answered by an output of status `ok` and whose summary was read
+  (`success` true after a close row), 1 otherwise; a task that raised in the
   enclave prints its task code (e.g. `4 (BASE_EXCEPTION)`) and the traceback as
   its result. (`python src/ethernity_task.py`, which takes its IPFS API from
   `IPFS_API` and `IPFS_TOKEN` in `src/.env` and sends the same request,

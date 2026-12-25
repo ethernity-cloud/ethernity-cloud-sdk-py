@@ -1,20 +1,23 @@
 """ecld-run's calls of the runner, held to the runner's source at
 RUNNER_COMMIT (tests/runner_checkout.py): ethernity_cloud_runner_py/runner.py
-at that commit is read as text and parsed, and nothing of it is imported. The
-class EthernityCloudRunner defines each call the command makes of it, each
-takes the arguments the command gives it, by position and by name, and the
-attributes and the keys of the answers the command reads stand in it. The
-stand-in runner of tests/test_run_task.py defines no call the runner's class
-does not define, and takes no more positional arguments than the runner's.
-Each test skips where no checkout holds the commit."""
+and ethernity_cloud_runner_py/session.py at that commit are read as text and
+parsed, and nothing of them is imported. The class EthernityCloudRunner, and
+for a session the handle's class EthernityCloudSession, defines each call
+the command makes of it, each takes the arguments the command gives it, by
+position and by name, and the attributes and the keys of the answers the
+command reads stand in it. The stand-in runner and the stand-in handle of
+tests/test_run_task.py define no call the runner's classes do not define,
+and take no more positional arguments than theirs. Each test that reads the
+runner skips where no checkout holds the commit."""
 import ast
 import inspect
 import math
 
 import pytest
 
+from ethernity_cloud_sdk_py.commands import run
 from tests.runner_checkout import not_held, runner_file
-from tests.test_run_task import _Runner
+from tests.test_run_task import _Runner, _Session
 
 RUNNER = "ethernity_cloud_runner_py/runner.py"
 
@@ -37,6 +40,29 @@ TASK_CALLS = (
 STATE_KEYS = ("status", "progress", "last_error", "processed_events", "remaining_events")
 QUOTE_KEYS = ("price_per_cu_hour_wei", "bid_wei", "escrow_wei")
 RESULT_KEYS = ("result_task_code_int", "result_task_code", "value")
+
+SESSION = "ethernity_cloud_runner_py/session.py"
+# The calls a session's run makes of the runner's class and of the handle's,
+# EthernityCloudSession of the runner's session module, as TASK_CALLS.
+RUNNER_SESSION_CALLS = (
+    ("run_session", 5, ("trustedzone_enclave",)),
+)
+HANDLE_CALLS = (
+    ("send_input", 1, ()),
+    ("remaining_seconds", 0, ()),
+    ("wait_output", 1, ("timeout",)),
+    ("poll_outputs", 0, ()),
+    ("get_status", 0, ()),
+    ("close", 0, ("wait",)),
+    ("terminate", 0, ("wait",)),
+)
+# The keys of an output, of get_status() and of the summary a session's run
+# reads: the summary is the result's dict (_order_result) with the
+# session's members (_summarize).
+OUTPUT_KEYS = ("position", "ack", "status", "code", "name", "why", "data")
+STATUS_KEYS = ("outputs",)
+SUMMARY_KEYS = ("success", "result_task_code_int", "result_task_code", "value")
+SUMMARY_SESSION_KEYS = ("unanswered",)
 
 
 def source_tree(path):
@@ -146,9 +172,31 @@ def keys_of(function):
     return keys
 
 
+def stand_in_calls(cls):
+    """{name: function} of the calls the stand-in class `cls` defines: its
+    functions but its own helpers, whose names begin with an underscore."""
+    return {name: value for name, value in vars(cls).items()
+            if inspect.isfunction(value) and (name == "__init__" or not name.startswith("_"))}
+
+
+def held_to(stand_in, methods):
+    """Asserts that each call of the stand-in class is one `methods` holds,
+    taking no more positional arguments."""
+    calls = stand_in_calls(stand_in)
+    assert calls
+    for name, function in calls.items():
+        assert name in methods, f"the stand-in {stand_in.__name__} defines {name}, which the runner's class does not"
+        assert stand_in_positional(function) <= positional_of(methods[name]), name
+
+
 @pytest.fixture
 def runner_class():
     return class_of(source_tree(RUNNER), "EthernityCloudRunner")
+
+
+@pytest.fixture
+def handle_class():
+    return class_of(source_tree(SESSION), "EthernityCloudSession")
 
 
 @pytest.mark.parametrize("name, positional, names", TASK_CALLS, ids=[call[0] for call in TASK_CALLS])
@@ -174,9 +222,45 @@ def test_get_state_quote_task_and_a_task_s_result_answer_the_keys_the_command_re
 
 
 def test_the_stand_in_runner_defines_only_the_runner_s_calls_and_takes_no_more_positional_arguments(runner_class):
+    held_to(_Runner, methods_of(runner_class))
+
+
+# ------------------------------------------------------------------ a session
+
+@pytest.mark.parametrize("name, positional, names", RUNNER_SESSION_CALLS, ids=[c[0] for c in RUNNER_SESSION_CALLS])
+def test_the_runner_s_class_defines_each_call_of_a_session_and_takes_its_arguments(runner_class, name, positional,
+                                                                                  names):
     methods = methods_of(runner_class)
-    calls = {name: value for name, value in vars(_Runner).items() if inspect.isfunction(value)}
-    assert calls
-    for name, function in calls.items():
-        assert name in methods, f"the stand-in defines {name}, which EthernityCloudRunner does not"
-        assert stand_in_positional(function) <= positional_of(methods[name]), name
+    assert name in methods, f"EthernityCloudRunner defines no {name}"
+    assert binds(methods[name], positional, names)
+
+
+@pytest.mark.parametrize("name, positional, names", HANDLE_CALLS, ids=[call[0] for call in HANDLE_CALLS])
+def test_the_handle_s_class_defines_each_call_of_a_session_and_takes_its_arguments(handle_class, name, positional,
+                                                                                  names):
+    methods = methods_of(handle_class)
+    assert name in methods, f"EthernityCloudSession defines no {name}"
+    assert binds(methods[name], positional, names)
+
+
+def test_the_command_s_names_of_the_calls_a_session_asks_are_the_held_ones():
+    assert run.RUNNER_SESSION_CALLS == ("quote_task", "run_session")
+    assert set(run.HANDLE_CALLS) == {name for name, _, _ in HANDLE_CALLS}
+
+
+def test_the_logger_the_order_id_and_the_request_id_are_attributes_the_constructors_set(runner_class, handle_class):
+    assert "__init__" in set_on_self(runner_class).get("logger", [])
+    handle = set_on_self(handle_class)
+    assert "__init__" in handle.get("order_id", []) and "__init__" in handle.get("request_id", [])
+
+
+def test_an_output_the_status_and_the_summary_hold_the_keys_the_command_reads(runner_class, handle_class):
+    handle = methods_of(handle_class)
+    assert set(OUTPUT_KEYS) <= keys_of(handle["_give"])
+    assert set(STATUS_KEYS) <= keys_of(handle["get_status"])
+    assert set(SUMMARY_KEYS) <= keys_of(methods_of(runner_class)["_order_result"])
+    assert set(SUMMARY_SESSION_KEYS) <= keys_of(handle["_summarize"])
+
+
+def test_the_stand_in_handle_defines_only_the_handle_s_calls_and_takes_no_more_positional_arguments(handle_class):
+    held_to(_Session, methods_of(handle_class))

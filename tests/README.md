@@ -539,13 +539,33 @@ an unknown stored key or an unknown `ECLD_EXEC_*` variable;
 held to `EthernityState20.sol` and `runner-terms.json`, the bid of the
 runner's `quote_task` without `--bid-wei`, `--json` and `--timeout`, the
 execution flags over the `EXEC_*` variables over the `.config.json` block,
-the usage error of an unknown option or `EXEC_*` variable, a session (the
-flag or the block's mode) ending with status 2 before a key is read or the
-runner made, on a project that keeps saved state a payload of the project's
-own securelock outside the form ending with status 2 before a key is read or
-the runner made (one inside it sent, a script sent without saved state, with
-another dApp's securelock or without a `.config.json`), and the signal
-handlers installed;
+the usage error of an unknown option or `EXEC_*` variable, a quote that
+fails saying once that nothing was sent, a network of no row of this release
+or whose row holds no PoX ending with status 1 before a key is read, on a
+project that keeps saved state a payload of the project's own securelock
+outside the form ending with status 2 before a key is read or the runner
+made (one inside it sent, a script sent without saved state, with another
+dApp's securelock or without a `.config.json`), and the signal handlers
+installed; its stand-ins, the runner, the runner's session module and the
+handle (`_Session`), are those `test_run_session.py` drives a session over:
+the calls of a session of two inputs in their order and each line printed,
+the usage errors and the refusals made before a key is read (the dataset's
+flags, no `--send`, inputs above the rows the request buys less the close
+row's place, held to `session-rows.json`'s `closeVector` and the session
+cases of `execution-spec.json`'s `relays`, inputs above the schema's most, a
+session's payload outside its form on a project that keeps saved state, a
+loaded runner without a call a session makes or a session module without
+its class), the quote, a `run_session` that raises and what it names, every
+way out after the handle going through the end, an end that raises, an
+interrupt before and after the handle, the wait for an answer and
+`--timeout`, each output printed once in its row's order, `--json`, the
+runner's lines through the command's handler and the handler taken off, the
+exit status and the count's line;
+`test_runner_names.py` holds each call, attribute and key of the runner
+`ecld-run` reads, and the stand-ins, to the runner's source at
+`RUNNER_COMMIT` of `tests/runner_checkout.py` (`git show` in the checkout
+`ETHERNITY_CLOUD_RUNNER_PY` names, or one beside the repository; the tests
+skip without one);
 `test_run_ipfs.py` the IPFS API a request needs; `test_template_task.py` the
 template's task, which sends the same way.
 `test_command_help_and_signals.py` holds `--help` and `-h` of `ecld-init`,
