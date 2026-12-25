@@ -1,4 +1,6 @@
-"""ecld-run -- submit a payload to the Ethernity Cloud network and print the result.
+"""ecld-run -- submit a payload to the Ethernity Cloud network and print the
+result, or run a session: open one, give it inputs and end it, or take one
+up again.
 
 The network-side sibling of `ecld-test`: same payload flags (a code string,
 --file, --input/--input-text), but instead of executing locally it drives the
@@ -8,13 +10,15 @@ names, wait for a node to process it, download and decrypt the result.
 
 Where the project keeps saved state (.config.json ESR.enabled) and the
 securelock is the project's own (no --securelock, or the name ecld-run takes
-without it), the payload is held to a plain task's form of the securelock's
-payload_form with the names the text of src/serverless/backend.py gives: one
-call of a function of the backend, or of the SDK's result and read calls,
-with literal values. A payload outside it ends ecld-run with status 2 before
-a key is asked for and before anything is read from the chain or sent
-(NOT_ONE_CALL). The backend is not loaded. Without saved state, or with
---securelock of another dApp, the payload is sent as given.
+without it), the payload is held to the form of the securelock's
+payload_form with the names the text of src/serverless/backend.py gives: a
+task's is one call of a function of the backend, or of the SDK's result and
+read calls, with literal values; a session's is the one assignment of its
+input handler, ecld.on_input = handler. A payload outside it ends ecld-run
+with status 2 before a key is asked for and before anything is read from the
+chain or sent (NOT_ONE_CALL, SESSION_FORM). The backend is not loaded.
+Without saved state, or with --securelock of another dApp, the payload is
+sent as given.
 
 Where ecld-test answers "does my CALL work?", ecld-run answers "does it work on
 the network, on the enclave I published?" -- it costs gas and needs a funded
@@ -45,27 +49,38 @@ EXEC_* variables of the environment over it, and the flags over both:
 --headroom, --expected-inputs, --keep-open, --renew, --max-renewals,
 --expected-commits, --expected-new-keys. It is validated before the runner
 is constructed and passed nested as resources["execution"]. A request of
-mode task is sent through the runner's run(); one of mode session through
-its run_session(), whose handle is given the inputs --send gives, one each,
-each after the answer to the one before, every output printed once as its
-row gives it. --attach <order id> takes a session order of this wallet up
-(attach_session) and reads its inputs so far, its outputs and its state
-before its sends; --sessions prints the runner's list_sessions(). The end of
-every run of a session (_SessionRun.end_of): --terminate a termination
-(terminate(wait=True)), --close the close row (close(wait=True)), a
-session.keepOpen of the execution none; with none of them a run that opened
-the session makes the close row, and a run of --attach the close row where
-a send of it answered a handle and none where none did. A run that makes no
-end prints the line of a session left as it stands (SESSION_LEFT). Before a
-key is asked for a session's run is refused with two of --close,
---terminate and --keep-open, with --input or --input-text, without --send
-where it is to end its session, with more inputs than the
-schema gives session.expectedInputs at the most, with more input rows than
-the request buys (relays/h x durationHours, one kept for the close row),
-outside a session's form of payload_form on a dApp that keeps saved state,
-and where the runner this command loaded holds no call a session's run
-makes. The runner's lines of INFO and above are printed as the run goes
-(_RunnerLines); what an end bills is the runner's to say.
+mode task is sent through the runner's run(). A name of no network of this
+release and a network whose row holds no PoX end ecld-run with status 1
+before a key is asked for (_network_refusal).
+
+A session (_SessionRun): a run of mode session sends its request through
+the runner's run_session(), after a session's quote; its handle is given
+the inputs --send gives, one each, each after the answer to the one before,
+every output printed once in its row's order. --attach <order id> takes a
+session order of this wallet up through attach_session() in the place of
+opening one, and reads the session's inputs so far, its outputs and its
+state before its sends; it asks for no payload and no securelock.
+--sessions prints the runner's list_sessions() and needs no --ipfs. The end
+of every run of a session (_SessionRun.end_of): --terminate a termination
+(terminate(wait=True)), --close the close row (close(wait=True)) whatever
+session.keepOpen says, a keepOpen of the execution no end; with none of
+them a run that opened the session makes the close row, and a run of
+--attach makes it where a send of it answered a handle and no end where
+none did. A run that makes no end prints the line of a session left as it
+stands (SESSION_LEFT), and makes the close row after an error whose reason
+says the session takes no input (NO_INPUT_REASONS). Before a key is asked
+for a session's run is refused with two of --close, --terminate and
+--keep-open, with --input or --input-text, without --send where it is to
+end its session, with more inputs than the schema gives
+session.expectedInputs at the most, with more input rows than the request
+buys (relays/h x durationHours, one kept for the close row), outside a
+session's form of payload_form on a dApp that keeps saved state, and where
+the runner this command loaded holds no call its road makes (_loaded_runner).
+The runner's lines of INFO and above are printed as the run goes
+(_RunnerLines); what an end bills is the runner's to say. Once the handle
+is made the order's line and its note name the order and what takes it up;
+a run that ends before the runner answered a handle names the request or
+the order the runner read (_left_before_the_handle).
 
 The resources are the flat cpu, memory, storage and bandwidth, the execution
 and the runner's settings (ethernity-cloud-runner-py request_terms.SETTINGS)
@@ -75,17 +90,19 @@ headroomPercent of it), prints the price, the bid and the escrow, and sends
 that bid as max_price_per_cu_hour_wei.
 
 With --json the standard output holds the result's JSON alone, as the
-runner gives it, and of a session's run one document of its order_id,
-do_request_id, inputs, outputs, summary and status; every other line goes to
+runner gives it; of a session's run one document of its order_id,
+do_request_id, inputs, outputs, summary (null where the run made no end)
+and status; of --sessions the runner's entries; every other line goes to
 the error output. Each line is written as it is printed, so a run whose
 output is a pipe or a file and that ends on a signal leaves the lines printed
 before it. On a task --timeout ends ecld-run's own wait by the machine's
 clock; without it ecld-run waits until the runner's run ends. In a session
 each answer is waited for to the order's end by the chain's time, --timeout
 seconds of it sooner; --timeout bounds neither the wait for a node, nor the
-wait for the session's start, nor the end's wait for the summary. An
-interrupt, end or hang-up signal ends the run as Ctrl+C does
-(exit_on_interrupt), with status 130; a session's run names what it leaves.
+wait for the session's start, nor the end's wait for the summary, and every
+wait of a session's run counts the chain's time. An interrupt, end or
+hang-up signal ends the run as Ctrl+C does (exit_on_interrupt), with status
+130; a session's run makes no end then and names what it leaves.
 
 Usage, from the project root (where .config.json lives):
 
@@ -94,18 +111,20 @@ Usage, from the project root (where .config.json lives):
     ecld-run --ipfs http://127.0.0.1:5001 --input data.json 'process(___etny_data_set___)'
     ecld-run --ipfs http://127.0.0.1:5001 --bid-wei 1200000000000000000 'hello("World")'
     ecld-run --ipfs http://127.0.0.1:5001 --json 'hello("World")'
+    ecld-run --ipfs http://127.0.0.1:5001 --mode session --send first --send second 'ecld.on_input = handler'
+    ecld-run --ipfs http://127.0.0.1:5001 --attach 1234
 
 A node whose offer is above a request's ceiling (--max-gflops) does not
 take the request; with no ceiling the escrow is counted for the pricing's
 default, and the part of it the order does not use comes back at the
 settlement.
 
-Exit code 0 on a SUCCESS task result, and on a session whose inputs were
-each answered by an output of status ok and, where the run made an end,
-whose summary was read (with success true after a close row), 1 otherwise,
-2 for a usage error, a
-payload outside its form, inputs the request does not take and a runner
-that holds no call a session's run makes, 130 at an interrupt.
+Exit code 0 on a SUCCESS task result, and on a session's run whose inputs
+were each answered by an output of status ok with its object opened and,
+where the run made an end, whose summary was read (with success true after
+a close row), 1 otherwise, 2 for a usage error and for a payload outside its
+form, inputs the request does not take and a runner that holds no call a
+session's road makes, 130 at an interrupt.
 """
 
 import argparse

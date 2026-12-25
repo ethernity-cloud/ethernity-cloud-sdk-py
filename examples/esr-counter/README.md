@@ -70,18 +70,24 @@ pattern — the backend's function decides what leaves the enclave. A payload
 of this dApp, which keeps saved state, is one call of one of these functions,
 as in `esr_increment()`.
 
-A client can still observe *metadata* (version, `updatedAt`) via `ESRContract`
-in either runner, and wait for a commit to land with `waitForVersion`.
+A client can still read a key's metadata with the Python runner's
+`esr_version(key, enclave_wallet)`, which answers the key's `version`, the CID
+of its pointer and its `committed_block`, and wait for a commit to land with
+`esr_wait_for_version(key, since_version, enclave_wallet)`.
 
 ## Networks
 
-ESR is deployed on Bloxberg (mainnet and testnet share one chain, so both use
-the same registry) and LitVM LiteForge. On a network without a deployment,
-`ecld-build` fails rather than sealing an empty address into the image.
+This release holds the state registry of one network, the bloxberg testnet's
+(`BLOXBERG_TESTNET`). That registry is the state registry of the bloxberg
+testnet's PoX 2.0, and it is the one `ecld-build` takes. On every other
+network of this release a project with saved state on ends `ecld-build` and
+`ecld-publish` over `This release holds no PoX 2.0 contract of <network>.`
+This release holds no mainnet.
 
-## Caveat on testnet
+## The enclave identity on each network
 
-The testnet enclave identity is reproducible by anyone who runs the published
-image — there is no attestation. So testnet state is readable by anyone who
-reproduces the identity. Treat testnet state as functional testing only, and do
-not store real user data in it.
+On the bloxberg testnet the securelock runs in an enclave attested through the
+chain's CAS validator set. Its identity key is the one that CAS provisions to
+the attested enclave, and the state's keys are made from it. On an `-unsafe`
+network an enclave derives its identity from its measurement. No `-unsafe`
+network holds a state registry in this release.
