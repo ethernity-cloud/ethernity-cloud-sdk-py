@@ -1,8 +1,10 @@
 """ecld-run's session: a run of mode session sends its request through the
 runner's run_session(), gives the handle the inputs --send gives, each after
 the answer to the one before, prints every output once in its row's order,
-and ends the session by its close row, or with --terminate by a
-termination, on every way out but an interrupt. What needs no chain is
+and, given no keepOpen, ends the session by its close row, or with
+--terminate by a termination, on every way out but an interrupt
+(tests/test_run_attach.py holds the rule of a run's end whole). What needs
+no chain is
 checked before a key is asked for: the flags, the inputs against the rows
 the request buys and the most the schema gives session.expectedInputs, the
 payload's form on a dApp that keeps saved state, and the calls of the runner
@@ -74,24 +76,6 @@ def test_the_lines_of_a_session_s_run_stand_letter_for_letter():
         "the runner this command loaded holds no {call}(): a session through ecld-run needs a newer "
         "ethernity-cloud-runner-py. Nothing was sent.")
     assert run.NO_ANSWER == "input {i} (row {p}) has no answer after {t} s of chain time: no further input is sent."
-    assert run.ORDER_NOTE == (
-        "session order {o} is open, and while it runs it is paid by its hours: the runner's attach_session({o}) "
-        "takes it up from another run.")
-    assert run.SESSION_LEFT == (
-        "this run leaves session order {o} as it stands, and a session that runs is paid by its hours: the "
-        "runner's attach_session({o}) gives its handle, whose close() and terminate() end it.")
-    assert run.REQUEST_LEFT == (
-        "where request {id} of this run still stands on the chain it holds its escrow, which the runner's "
-        "cancel_request({id}) returns while the request has no running order; its list_requests() names the "
-        "order a node placed on it, and its attach_session(<order id>) takes that order up: one that waits for "
-        "its approval it approves, which then runs and is paid by its hours, or, where its end lies too near to "
-        "run, rejects, cancelling the request.")
-    assert run.ORDER_LEFT == (
-        "the runner read order {o} as placed on request {id} of this run, and no handle of it was made; where the "
-        "request still stands on the chain it holds its escrow, which the runner's cancel_request({id}) returns "
-        "while the request has no running order; its attach_session({o}) takes the order up: one that waits for "
-        "its approval it approves, which then runs and is paid by its hours, or, where its end lies too near to "
-        "run, rejects, cancelling the request.")
     assert run.INTERRUPTED_SESSION == (
         "if this run had handed over its request, it may be on the chain with its escrow: the runner's "
         "list_requests() names this wallet's requests, and its cancel_request(<id>) returns the escrow of one "
@@ -99,8 +83,6 @@ def test_the_lines_of_a_session_s_run_stand_letter_for_letter():
     assert run.HANDED_OVER == "if this run had handed over a transaction, it may still be mined; "
     assert run.DATASET_FLAGS == ("--input and --input-text give a task's input dataset: a session takes its "
                                  "inputs with --send")
-    assert run.NO_SEND == "a session through ecld-run sends the inputs --send gives: give one at least"
-    assert run.SESSION_FLAGS == "--send and --terminate belong to a run of mode session"
     assert run.SESSION_GROUP == ("a session's run: its inputs and its end. What an end bills is the runner's to "
                                  "say: its lines are printed as the run goes")
 

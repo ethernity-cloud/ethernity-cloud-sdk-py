@@ -63,7 +63,8 @@ class _Session:
     members over an answer of status ok, or None; "polls", {index: outputs}
     a poll_outputs adds; "remaining", "status", "summary"; "raise", {call:
     an error, or a list of errors and None, one a call}; "log", {call:
-    [(level, message)]} the runner's logger takes inside the call."""
+    [(level, message)]} the runner's logger takes inside the call;
+    "handles", what handles() answers."""
     plan = {}
 
     def __init__(self, order_id=7, request_id=9):
@@ -121,6 +122,10 @@ class _Session:
         self._call("terminate", wait)
         return _Session.plan.get("summary", SUMMARY)
 
+    def handles(self):
+        self._call("handles")
+        return [dict(handle) for handle in _Session.plan.get("handles", [])]
+
 
 def _session_module(handle_class=_Session):
     """A module under the name of the runner's session module whose
@@ -134,7 +139,9 @@ class _Runner:
     """Records the calls made and answers with the configured outcome: the
     state, the result, the quote, and the passes of is_running() that answer
     true; run_session answers a _Session, after setting the ids "ids" of
-    _Session.plan gives and raising its "raise" of run_session. Its logger
+    _Session.plan gives and raising its "raise" of run_session;
+    attach_session answers a _Session of the order, and list_sessions the
+    plan's "sessions", each unless the plan's "raise" names it. Its logger
     passes every record; set_log_level records the word and, by `levels`,
     sets no level, the ECLog figure of the word ("ecl") or the logging
     module's level of that name ("logging")."""
@@ -197,6 +204,22 @@ class _Runner:
         if fault is not None:
             raise fault
         return _Session()
+
+    def attach_session(self, order_id):
+        _Runner.calls.append(("attach_session", order_id))
+        for level, message in _Session.plan.get("log", {}).get("attach_session", []):
+            self.logger.log(level, message)
+        fault = _Session.plan.get("raise", {}).get("attach_session")
+        if fault is not None:
+            raise fault
+        return _Session(order_id=order_id)
+
+    def list_sessions(self, hours=None):
+        _Runner.calls.append(("list_sessions",))
+        fault = _Session.plan.get("raise", {}).get("list_sessions")
+        if fault is not None:
+            raise fault
+        return list(_Session.plan.get("sessions", []))
 
     def is_running(self):
         if _Runner.running > 0:

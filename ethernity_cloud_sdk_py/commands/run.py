@@ -35,7 +35,8 @@ The signing key pays for the request:
 
 A request's files go to an IPFS API the caller names: --ipfs, a Kubo RPC API
 URL, with --ipfs-token / ECLD_IPFS_TOKEN sent verbatim as its Authorization
-header. Without --ipfs ecld-run ends before anything is sent.
+header. Without --ipfs a run ends before anything is sent; --sessions needs
+none.
 
 The execution object (commands/execution.py, pox-smart-contract-litvm
 spec/execution-spec.json) comes from .config.json's EXECUTION block, the
@@ -47,10 +48,18 @@ is constructed and passed nested as resources["execution"]. A request of
 mode task is sent through the runner's run(); one of mode session through
 its run_session(), whose handle is given the inputs --send gives, one each,
 each after the answer to the one before, every output printed once as its
-row gives it; then the session is ended by its close row (close(wait=True)),
-or with --terminate by a termination (terminate(wait=True)), and the
-summary is printed. Before a key is asked for a session's run is refused
-with --input or --input-text, without --send, with more inputs than the
+row gives it. --attach <order id> takes a session order of this wallet up
+(attach_session) and reads its inputs so far, its outputs and its state
+before its sends; --sessions prints the runner's list_sessions(). The end of
+every run of a session (_SessionRun.end_of): --terminate a termination
+(terminate(wait=True)), --close the close row (close(wait=True)), a
+session.keepOpen of the execution none; with none of them a run that opened
+the session makes the close row, and a run of --attach the close row where
+a send of it answered a handle and none where none did. A run that makes no
+end prints the line of a session left as it stands (SESSION_LEFT). Before a
+key is asked for a session's run is refused with two of --close,
+--terminate and --keep-open, with --input or --input-text, without --send
+where it is to end its session, with more inputs than the
 schema gives session.expectedInputs at the most, with more input rows than
 the request buys (relays/h x durationHours, one kept for the close row),
 outside a session's form of payload_form on a dApp that keeps saved state,
@@ -92,8 +101,9 @@ default, and the part of it the order does not use comes back at the
 settlement.
 
 Exit code 0 on a SUCCESS task result, and on a session whose inputs were
-each answered by an output of status ok and whose summary was read (with
-success true after a close row), 1 otherwise, 2 for a usage error, a
+each answered by an output of status ok and, where the run made an end,
+whose summary was read (with success true after a close row), 1 otherwise,
+2 for a usage error, a
 payload outside its form, inputs the request does not take and a runner
 that holds no call a session's run makes, 130 at an interrupt.
 """
@@ -134,25 +144,38 @@ RUNNER_LACKS = ("the runner this command loaded holds no {call}(): a session thr
                 "ethernity-cloud-runner-py. Nothing was sent.")
 # A wait for an answer that ended without one.
 NO_ANSWER = "input {i} (row {p}) has no answer after {t} s of chain time: no further input is sent."
+# What a run of --attach does (ATTACH_DOES) and the ways on of a session
+# (WAYS_ON): every text that names --attach holds the first, the order's
+# note and the line of a session left as it stands hold both.
+ATTACH_DOES = ("ecld-run --attach {o} reads the session and sends it no input and no close row. It approves an "
+               "order that waits for its approval, which then runs and is paid by its hours; one whose end lies too "
+               "near to run it rejects, and cancels its request.")
+WAYS_ON = ("While the session takes inputs, --attach {o} --send <text> gives it inputs and the run then ends it by "
+           "its close row, unless --keep-open or the execution's session.keepOpen has the run leave it open; "
+           "--attach {o} --close ends it by its close row; --attach {o} --terminate by a termination. Of a session "
+           "whose inputs are closed, --attach {o} --close prints the summary and sends no close row.")
 # The note under the order's line once run_session() has answered its
 # handle; what a run that leaves the session as it stands prints of it.
-ORDER_NOTE = ("session order {o} is open, and while it runs it is paid by its hours: the runner's "
-              "attach_session({o}) takes it up from another run.")
-SESSION_LEFT = ("this run leaves session order {o} as it stands, and a session that runs is paid by its hours: the "
-                "runner's attach_session({o}) gives its handle, whose close() and terminate() end it.")
+ORDER_NOTE = ("session order {o} is open, and while it runs it is paid by its hours. " + ATTACH_DOES + " "
+              + WAYS_ON)
+SESSION_LEFT = ("this run leaves order {o} as it stands, and a session that runs is paid by its hours. "
+                + ATTACH_DOES + " " + WAYS_ON)
 # What a run that ends before the runner answered a handle names: the
 # request of the run where the runner read its id, with the order a node
 # placed on it where the runner read that.
 REQUEST_LEFT = ("where request {id} of this run still stands on the chain it holds its escrow, which the runner's "
-                "cancel_request({id}) returns while the request has no running order; its list_requests() names "
-                "the order a node placed on it, and its attach_session(<order id>) takes that order up: one that "
-                "waits for its approval it approves, which then runs and is paid by its hours, or, where its end "
-                "lies too near to run, rejects, cancelling the request.")
+                "cancel_request({id}) returns while the request has no running order; the runner's list_requests() "
+                "names the order a node placed on it. " + ATTACH_DOES.replace("{o}", "<order id>"))
 ORDER_LEFT = ("the runner read order {o} as placed on request {id} of this run, and no handle of it was made; where "
               "the request still stands on the chain it holds its escrow, which the runner's cancel_request({id}) "
-              "returns while the request has no running order; its attach_session({o}) takes the order up: one "
-              "that waits for its approval it approves, which then runs and is paid by its hours, or, where its "
-              "end lies too near to run, rejects, cancelling the request.")
+              "returns while the request has no running order. " + ATTACH_DOES)
+# The line before attach_session() is called, and the line after an error
+# it raised.
+ATTACHING = ("taking up order {o}: the runner's attach_session approves an order that waits for its approval, which "
+             "then runs and is paid by its hours, or rejects one whose end lies too near to run and cancels its "
+             "request.")
+NO_KEYS = ("the runner's terminate_order({o}) ends a running order of this wallet by a termination and needs no keys "
+           "of its request.")
 # The interrupt of a session's run before the runner read a request's id;
 # the clause before the line of what an interrupt leaves.
 INTERRUPTED_SESSION = ("if this run had handed over its request, it may be on the chain with its escrow: the "
@@ -161,18 +184,50 @@ INTERRUPTED_SESSION = ("if this run had handed over its request, it may be on th
 HANDED_OVER = "if this run had handed over a transaction, it may still be mined; "
 # The usage errors of a session's flags.
 DATASET_FLAGS = "--input and --input-text give a task's input dataset: a session takes its inputs with --send"
-NO_SEND = "a session through ecld-run sends the inputs --send gives: give one at least"
-SESSION_FLAGS = "--send and --terminate belong to a run of mode session"
-# The description of the parser's group of a session's flags.
+NO_SEND = ("a run of mode session that ends its session gives one --send at least; with --keep-open and no --send "
+           "it opens the session and leaves it open")
+SESSION_FLAGS = "--send, --close and --terminate belong to a session: a run of mode session, or --attach"
+TWO_ENDS = ("--close, --terminate and --keep-open each say how the run leaves the session: give one of them at the "
+            "most")
+ATTACH_PAYLOAD = "--attach takes up a session order: it takes no payload and no --file"
+ATTACH_IPFS = ("--attach sends a session's inputs to an IPFS API you name and reads its outputs through it: pass "
+               "--ipfs <Kubo RPC API URL>, e.g. http://127.0.0.1:5001")
+SESSIONS_ALONE = ("--sessions lists this wallet's session requests: it takes no payload and none of --send, "
+                  "--attach, --close and --terminate")
+# The description of the parser's group of a session's flags, and the help
+# of the flags of a session's end and of --attach.
 SESSION_GROUP = ("a session's run: its inputs and its end. What an end bills is the runner's to say: its lines are "
                  "printed as the run goes")
+CLOSE_HELP = ("end the session by its close row after the inputs --send gives, whatever session.keepOpen says: the "
+              "session takes no further input, the inputs sent before it are served and the summary, which names "
+              "the input rows no output answered, is printed. No close row is sent to a session whose inputs are "
+              "closed; where the rows bought leave no place for it the runner terminates the order in its place and "
+              "says so")
+TERMINATE_HELP = ("end the session by a termination after the inputs --send gives: the session stops at once, an "
+                  "input not answered yet gets no answer, and the summary is printed")
+KEEP_OPEN_HELP = ("session.keepOpen: where neither --close nor --terminate is given a run of a session leaves the "
+                  "session as it stands at its end, and a run of mode session with no --send opens the session and "
+                  "leaves it open; --no-keep-open turns a keepOpen of .config.json or of EXEC_SESSION_KEEP_OPEN off "
+                  "for the run")
+ATTACH_HELP = ("take up session order ORDER_ID of this wallet in the place of opening one. With none of --send, "
+               "--close and --terminate the run reads the session, its outputs and its state, and sends it no input "
+               "and no close row. An order that waits for its approval is approved and then runs, paid by its hours; "
+               "one whose end lies too near to run is rejected and its request cancelled. The runner terminates an "
+               "order whose program ended before its session opened")
 
-# The class of the runner's session module, and the calls a session's run
-# asks of the runner's class and of that class before a key is asked for.
+# The class of the runner's session module, and the calls each road of a
+# session asks of the runner's class and of that class before a key is
+# asked for.
 SESSION_CLASS = "EthernityCloudSession"
 RUNNER_SESSION_CALLS = ("quote_task", "run_session")
+RUNNER_ATTACH_CALLS = ("attach_session",)
+RUNNER_SESSIONS_CALLS = ("list_sessions",)
 HANDLE_CALLS = ("send_input", "wait_output", "poll_outputs", "remaining_seconds", "get_status", "close",
                 "terminate")
+ATTACH_HANDLE_CALLS = HANDLE_CALLS + ("handles",)
+# The reasons of an error after which a session takes no input: a run that
+# makes no end makes close(wait=True) after one.
+NO_INPUT_REASONS = ("terminated", "closed", "program-ended")
 
 # The end of a run of a dApp that keeps saved state whose payload is outside
 # the form (payload_form).
@@ -623,8 +678,10 @@ class _SessionRun:
         self.inputs = []
         self.outputs = []
         self.printed = set()
-        # The inputs given that an output of status ok with no why answered.
+        # The inputs given that an output of status ok with no why answered,
+        # and whether a send_input of the run answered a handle.
         self.answered = 0
+        self.sent = False
         # Whether an error line or the no-answer line was printed, and the
         # reason the error that stopped the sends carries.
         self.failed = False
@@ -674,6 +731,7 @@ class _SessionRun:
             self.say(f"sending   : input {number} of {total}; the runner sends it once the session has started, and "
                      "waits for the start to the order's start deadline")
             handle = session.send_input(text)
+            self.sent = True
             self.inputs.append(handle)
             position = handle["position"]
             self.say(f"input     : {number} of {total} is input row {position}")
@@ -733,9 +791,40 @@ class _SessionRun:
         if rows:
             self.say(f"unanswered: input rows {', '.join(str(row) for row in rows)}, which no output answers")
 
-    def through(self, texts, terminate):
-        """The run from the handle on: the order's line and its note, the
-        inputs, the end; answers the exit status."""
+    def end_of(self, opened, keep_open):
+        """The end the run makes after its sends, None for none: with
+        --terminate a termination, with --close the close row; with neither,
+        none where `keep_open`, else the close row where the run `opened` the
+        session or a send_input of it answered a handle. A run that makes no
+        end makes the close row after an error whose reason says the
+        session takes no input (NO_INPUT_REASONS)."""
+        if self.args.terminate:
+            return "terminate"
+        if self.args.close:
+            return "close"
+        if not keep_open and (opened or self.sent):
+            return "close"
+        return "close" if self.reason in NO_INPUT_REASONS else None
+
+    def finish(self, texts, end):
+        """The end `end` made (or, for None, the line of a session left as
+        it stands), the JSON document with --json; answers the exit status."""
+        session = self.session
+        if end is None:
+            self.left()
+        else:
+            self.end(end == "terminate")
+        if self.args.json:
+            print(json.dumps({"order_id": session.order_id, "do_request_id": session.request_id,
+                              "inputs": self.inputs, "outputs": self.outputs, "summary": self.summary,
+                              "status": self.status}, indent=2, default=str), flush=True)
+        read = end is None or (self.ended and self.summary is not None
+                               and (end == "terminate" or self.summary.get("success") is True))
+        return 0 if not self.failed and self.answered == len(texts) and read else 1
+
+    def through(self, texts, keep_open):
+        """The run of a session it opened, from the handle on: the order's
+        line and its note, the inputs, the end; answers the exit status."""
         session = self.session
         try:
             self.say(f"order     : {session.order_id} (DO request {session.request_id})")
@@ -743,13 +832,29 @@ class _SessionRun:
             self.send(texts)
         except Exception as e:
             self.error(e)
-        self.end(terminate)
-        if self.args.json:
-            print(json.dumps({"order_id": session.order_id, "do_request_id": session.request_id,
-                              "inputs": self.inputs, "outputs": self.outputs, "summary": self.summary,
-                              "status": self.status}, indent=2, default=str), flush=True)
-        read = self.ended and self.summary is not None and (terminate or self.summary.get("success") is True)
-        return 0 if not self.failed and self.answered == len(texts) and read else 1
+        return self.finish(texts, self.end_of(True, keep_open))
+
+    def taken_up(self, texts, keep_open):
+        """The run of a session attach_session() took up, from the handle
+        on: the order's line, the session's inputs so far (handles()), its
+        outputs, its state, the inputs, the end; answers the exit status."""
+        session = self.session
+        try:
+            self.say(f"order     : {session.order_id} (DO request {session.request_id})")
+            self.say(f"reading   : the session of order {session.order_id}; the runner waits for a read that holds "
+                     "every row of it")
+            self.inputs = list(session.handles())
+            self.show(session.poll_outputs())
+            self.status = session.get_status()
+            status = self.status
+            self.say(f"state     : running {status.get('running')}, session_status {status.get('session_status')}, "
+                     f"terminated {status.get('terminated')}, remaining_seconds {status.get('remaining_seconds')}, "
+                     f"input rows {status.get('inputs')}, output rows {status.get('outputs')}, unanswered input "
+                     f"rows {status.get('unanswered')}; this run printed {len(self.outputs)} outputs")
+            self.send(texts)
+        except Exception as e:
+            self.error(e)
+        return self.finish(texts, self.end_of(False, keep_open))
 
 
 def _open_session(args, out, runner_class, network, securelock, trustedzone, code, run_execution, private_key,
@@ -783,7 +888,7 @@ def _open_session(args, out, runner_class, network, securelock, trustedzone, cod
                 print(f"ecld-run: {left}", file=sys.stderr, flush=True)
             return 1
         run = _SessionRun(args, out, session)
-        return run.through(args.send or [], args.terminate)
+        return run.through(args.send or [], run_execution["session"]["keepOpen"])
     except KeyboardInterrupt:
         if run is not None:
             text = HANDED_OVER + SESSION_LEFT.format(o=run.session.order_id)
@@ -800,11 +905,81 @@ def _open_session(args, out, runner_class, network, securelock, trustedzone, cod
             runner.logger.removeHandler(handler)
 
 
+def _take_up(args, out, runner_class, network, keep_open, private_key, ipfs_token):
+    """A run of --attach: the runner constructed with its lines shown, its
+    key, its storage, connect(), the attach's line, attach_session() and
+    the road of its handle (_SessionRun.taken_up); answers the exit
+    status."""
+    runner = handler = run = None
+    try:
+        runner = runner_class(*network)
+        handler = _runner_lines(runner, args.log_level, out)
+        runner.set_private_key(private_key)
+        runner.set_storage_ipfs(ipfs_api_url(args.ipfs), ipfs_token)
+        runner.connect()
+        print(f"ecld-run: {ATTACHING.format(o=args.attach)}", file=sys.stderr, flush=True)
+        try:
+            session = runner.attach_session(args.attach)
+        except Exception as e:
+            print(f"ecld-run: {e}", file=sys.stderr, flush=True)
+            print(f"ecld-run: {NO_KEYS.format(o=args.attach)}", file=sys.stderr, flush=True)
+            return 1
+        run = _SessionRun(args, out, session)
+        return run.taken_up(args.send or [], keep_open)
+    except KeyboardInterrupt:
+        order_id = args.attach if run is None else run.session.order_id
+        print(f"\necld-run: interrupted; {HANDED_OVER}{SESSION_LEFT.format(o=order_id)}", file=sys.stderr,
+              flush=True)
+        return 130
+    except Exception as e:
+        print(f"ecld-run: {e}", file=sys.stderr, flush=True)
+        return 1
+    finally:
+        if handler is not None:
+            runner.logger.removeHandler(handler)
+
+
+def _list_sessions(args, out, runner_class, network, private_key):
+    """A run of --sessions: the runner constructed with its lines shown, its
+    key, connect() and list_sessions(), a line for each entry, or with
+    --json the entries as the runner gives them; answers the exit status."""
+    runner = handler = None
+    try:
+        runner = runner_class(*network)
+        handler = _runner_lines(runner, args.log_level, out)
+        runner.set_private_key(private_key)
+        runner.connect()
+        entries = runner.list_sessions()
+        if args.json:
+            print(json.dumps(entries, indent=2, default=str), flush=True)
+            return 0
+        if not entries:
+            print("sessions  : no session request of this wallet with a running order among the requests the RPC "
+                  "answered for the hours list_sessions reads", file=out, flush=True)
+        for entry in entries:
+            keys = "held" if entry.get("keys_held") else "not held"
+            print(f"session   : order {entry.get('order_id')} of DO request {entry.get('do_request_id')}, escrow "
+                  f"{entry.get('escrow_wei')} wei, its keys {keys} in the runner's key store", file=out, flush=True)
+        return 0
+    except KeyboardInterrupt:
+        print("\necld-run: interrupted; nothing was sent: --sessions reads the chain alone.", file=sys.stderr,
+              flush=True)
+        return 130
+    except Exception as e:
+        print(f"ecld-run: {e}", file=sys.stderr, flush=True)
+        return 1
+    finally:
+        if handler is not None:
+            runner.logger.removeHandler(handler)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="ecld-run",
-        description="Submit a payload to the Ethernity Cloud network and print the result "
-                    "(costs gas; needs a funded key). Local sibling: ecld-test.",
+        description="Submit a payload to the Ethernity Cloud network and print the result, open a session and "
+                    "give it inputs (--mode session), take a session order of this wallet up again (--attach), "
+                    "or list the session requests of this wallet whose order is processing (--sessions). A "
+                    "request costs gas and needs a funded key. Local sibling: ecld-test.",
     )
     parser.add_argument("code", nargs="*", help="payload, e.g. 'hello(\"World\")': on a project that keeps saved "
                         "state one call of a backend function with literal values, else a script")
@@ -828,8 +1003,9 @@ def build_parser():
                         help="trustedzone enclave name (default: the network's, "
                              "else TRUSTED_ZONE_IMAGE)")
     parser.add_argument("--ipfs",
-                        help="the Kubo RPC API the request's files go to, e.g. http://127.0.0.1:5001 "
-                             "(/api/v0 is appended when the URL does not end in it); required")
+                        help="the Kubo RPC API a request's files and a session's inputs go to and a session's "
+                             "outputs are read through, e.g. http://127.0.0.1:5001 (/api/v0 is appended when the "
+                             "URL does not end in it); every run but --sessions needs it")
     parser.add_argument("--ipfs-token", dest="ipfs_token", default=None,
                         help="sent verbatim as the Authorization header to the API --ipfs names, "
                              "when it requires one (default: ECLD_IPFS_TOKEN)")
@@ -840,13 +1016,14 @@ def build_parser():
                              "neither the wait for a node, nor the wait for the session's start, nor the end's "
                              "wait for the summary")
     parser.add_argument("--log-level", default="WARNING",
-                        help="the runner's log level on a task: ERROR|WARNING|INFO|DEBUG (default: WARNING); a "
-                             "session's run prints the runner's lines of INFO and above, of DEBUG and above with "
-                             "DEBUG")
+                        help="the runner's log level on a task: ERROR|WARNING|INFO|DEBUG (default: WARNING); the "
+                             "run of a session, one opened or one taken up, and --sessions print the runner's "
+                             "lines of INFO and above, of DEBUG and above with DEBUG")
     parser.add_argument("--json", action="store_true",
                         help="print the result's JSON alone on the standard output, every other line "
-                             "on the error output; a session's run prints one JSON document of its order_id, "
-                             "do_request_id, inputs, outputs, summary and status")
+                             "on the error output; the run of a session, one opened or one taken up, prints one "
+                             "JSON document of its order_id, do_request_id, inputs, outputs, summary (null where "
+                             "the run made no end) and status, and --sessions the runner's entries")
     # The flat resources of run()'s resources object.
     for flag, dest, default in RESOURCE_FLAGS:
         parser.add_argument(flag, dest=dest, type=_whole_in(flag, 1, MAX_RESOURCE), default=default,
@@ -859,7 +1036,9 @@ def build_parser():
                                    "override .config.json's EXECUTION block and the EXEC_* variables")
     ex.add_argument("--mode", choices=("task", "session"), help="execution.mode; a task is sent through the "
                     "runner's run(), a session through its run_session(): the session is given the inputs --send "
-                    "gives and then ended by its close row, or with --terminate by a termination")
+                    "gives, then --close ends it by its close row and --terminate by a termination, --keep-open "
+                    "or the execution's session.keepOpen leaves it as it stands, and with none of them the run "
+                    "ends it by its close row")
     ex.add_argument("--duration-hours", "--duration", dest="duration_hours", metavar="HOURS",
                     help="the order duration, 1-65535")
     ex.add_argument("--parallelism", metavar="N", help="orders opened at once, each its own enclave")
@@ -871,7 +1050,7 @@ def build_parser():
     ex.add_argument("--expected-inputs", dest="expected_inputs", metavar="N",
                     help="inputs the dApp expects to send per session, 1-256")
     ex.add_argument("--keep-open", dest="keep_open", action=argparse.BooleanOptionalAction, default=None,
-                    help="keep the session open until the dApp closes it")
+                    help=KEEP_OPEN_HELP)
     ex.add_argument("--renew", action=argparse.BooleanOptionalAction, default=None,
                     help="open a new order on another node when the session expires with inputs pending")
     ex.add_argument("--max-renewals", dest="max_renewals", metavar="N", help="renewals allowed")
@@ -902,17 +1081,117 @@ def build_parser():
     se.add_argument("--send", action="append", metavar="TEXT",
                     help="one input of the session, repeated for each input: they are sent in the order given, "
                          "each after the answer to the one before, and each output is printed as its row gives "
-                         "it. A text that begins with a dash is given as --send=<text>")
-    se.add_argument("--terminate", action="store_true",
-                    help="end the session by a termination in the place of the close row, after the inputs "
-                         "--send gives; the summary is printed")
+                         "it; then the run ends the session as --close, --terminate and --keep-open say, and "
+                         "with none of them by its close row. A text that begins with a dash is given as "
+                         "--send=<text>")
+    se.add_argument("--close", action="store_true", help=CLOSE_HELP)
+    se.add_argument("--terminate", action="store_true", help=TERMINATE_HELP)
+    se.add_argument("--attach", type=_whole_in("--attach", 0, 2**256 - 1), default=None, metavar="ORDER_ID",
+                    help=ATTACH_HELP)
+    se.add_argument("--sessions", action="store_true",
+                    help="list the session requests of this wallet whose order is processing, as the runner's "
+                         "list_sessions() reads them: each with its order, its DO request, its escrow and whether "
+                         "this machine holds its keys. It needs no --ipfs, no payload and no securelock, and "
+                         "sends nothing")
     return parser
+
+
+def _run_network(args, parser, cfg):
+    """(member, (network name, network type)) of the run, or None once the
+    line of a network ecld-run refuses (_network_refusal) is printed; a name
+    --unsafe finds no -unsafe variant of is a usage error."""
+    try:
+        looked_for = _network_looked_for(args.network, cfg, unsafe=args.unsafe)
+    except ValueError as e:
+        parser.error(str(e))
+    member = _member_named(looked_for)
+    refused = _network_refusal(looked_for, member)
+    if refused is not None:
+        print(f"ecld-run: {refused}", file=sys.stderr, flush=True)
+        return None
+    return member, _resolve_network(args.network, cfg, member)
+
+
+def _session_runner(runner_calls, handle_calls):
+    """(EthernityCloudRunner of the loaded runner, None) where it holds the
+    calls (_loaded_runner), else (None, the exit status) once the line of
+    the runner's module that does not import (status 1) or of the call it
+    lacks (status 2) is printed."""
+    try:
+        runner_class, lacks = _loaded_runner(runner_calls, handle_calls)
+    except Exception as e:
+        print(f"ecld-run: {NO_RUNNER}: {e}", file=sys.stderr)
+        return None, 1
+    if lacks is not None:
+        print(f"ecld-run: {lacks}", file=sys.stderr, flush=True)
+        return None, 2
+    return runner_class, None
+
+
+def _attach_main(args, parser, out, ipfs_token):
+    """ecld-run --attach: the network, the execution built for its
+    session.keepOpen, the runner loaded and held to the calls of a run of
+    --attach, the key, the network's line and the run (_take_up)."""
+    cfg = _load_config()
+    found = _run_network(args, parser, cfg)
+    if found is None:
+        return 1
+    _, network = found
+    try:
+        run_execution = _build_execution(args, cfg, os.environ)
+    except execution.ExecutionError as e:
+        parser.error(str(e))
+    runner_class, status = _session_runner(RUNNER_ATTACH_CALLS, ATTACH_HANDLE_CALLS)
+    if runner_class is None:
+        return status
+    try:
+        private_key = _resolve_private_key(cfg)
+    except RuntimeError as e:
+        print(f"ecld-run: {e}", file=sys.stderr)
+        return 1
+    print(f"network   : {network[0]}_{network[1]}", file=out, flush=True)
+    return _take_up(args, out, runner_class, network, run_execution["session"]["keepOpen"], private_key,
+                    ipfs_token)
+
+
+def _sessions_main(args, parser, out):
+    """ecld-run --sessions: the network, the runner loaded and held to
+    list_sessions and the handle's calls, the key, the network's line and
+    the list (_list_sessions)."""
+    cfg = _load_config()
+    found = _run_network(args, parser, cfg)
+    if found is None:
+        return 1
+    _, network = found
+    runner_class, status = _session_runner(RUNNER_SESSIONS_CALLS, HANDLE_CALLS)
+    if runner_class is None:
+        return status
+    try:
+        private_key = _resolve_private_key(cfg)
+    except RuntimeError as e:
+        print(f"ecld-run: {e}", file=sys.stderr)
+        return 1
+    print(f"network   : {network[0]}_{network[1]}", file=out, flush=True)
+    return _list_sessions(args, out, runner_class, network, private_key)
 
 
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    if not (args.ipfs or "").strip():
+    if [args.close, args.terminate, args.keep_open is True].count(True) > 1:
+        parser.error(TWO_ENDS)
+    ipfs_given = bool((args.ipfs or "").strip())
+    if args.sessions:
+        if args.code or args.file or args.send or args.attach is not None or args.close or args.terminate:
+            parser.error(SESSIONS_ALONE)
+    elif args.attach is not None:
+        if args.code or args.file:
+            parser.error(ATTACH_PAYLOAD)
+        if args.input_file is not None or args.input_text is not None:
+            parser.error(DATASET_FLAGS)
+        if not ipfs_given:
+            parser.error(ATTACH_IPFS)
+    elif not ipfs_given:
         parser.error(NO_IPFS)
     # An interrupt, end or hang-up signal raises KeyboardInterrupt, a run
     # started in the background with the interrupt ignored included.
@@ -927,9 +1206,14 @@ def main(argv=None):
     except Exception:
         pass
 
-    # ---- payload ----
     env = os.environ.get
     ipfs_token = args.ipfs_token if args.ipfs_token is not None else env("ECLD_IPFS_TOKEN", "")
+    if args.sessions:
+        return _sessions_main(args, parser, out)
+    if args.attach is not None:
+        return _attach_main(args, parser, out, ipfs_token)
+
+    # ---- payload ----
     if args.file:
         with open(args.file, encoding="utf-8") as fh:
             code = fh.read()
@@ -951,16 +1235,10 @@ def main(argv=None):
 
     # ---- config / network / enclaves / key ----
     cfg = _load_config()
-    try:
-        looked_for = _network_looked_for(args.network, cfg, unsafe=args.unsafe)
-    except ValueError as e:
-        parser.error(str(e))
-    member = _member_named(looked_for)
-    refused = _network_refusal(looked_for, member)
-    if refused is not None:
-        print(f"ecld-run: {refused}", file=sys.stderr, flush=True)
+    found = _run_network(args, parser, cfg)
+    if found is None:
         return 1
-    network_name, network_type = _resolve_network(args.network, cfg, member)
+    member, (network_name, network_type) = found
     project = _cfg_or_env(cfg, "PROJECT_NAME")
     securelock = args.securelock or (
         member.securelock_name(project) if (member is not None and project) else project)
@@ -979,11 +1257,13 @@ def main(argv=None):
         parser.error(str(e))
     sends = args.send or []
     session = run_execution["mode"] == "session"
-    if not session and (sends or args.terminate):
+    if not session and (sends or args.close or args.terminate):
         parser.error(SESSION_FLAGS)
     if session and (args.input_file is not None or args.input_text is not None):
         parser.error(DATASET_FLAGS)
-    if session and not sends:
+    # Without --send a run of mode session opens the session alone where it
+    # is to leave it open: keepOpen, and neither --close nor --terminate.
+    if session and not sends and (args.close or args.terminate or not run_execution["session"]["keepOpen"]):
         parser.error(NO_SEND)
     own_form = cfg is not None and cfg.saved_state() and _own_securelock(args.securelock, member, project)
     relays_per_hour = _relays_per_hour(args, run_execution)
@@ -994,14 +1274,9 @@ def main(argv=None):
         if refused is not None:
             print(f"ecld-run: {refused}", file=sys.stderr, flush=True)
             return 2
-        try:
-            runner_class, lacks = _loaded_runner(RUNNER_SESSION_CALLS, HANDLE_CALLS)
-        except Exception as e:
-            print(f"ecld-run: {NO_RUNNER}: {e}", file=sys.stderr)
-            return 1
-        if lacks is not None:
-            print(f"ecld-run: {lacks}", file=sys.stderr, flush=True)
-            return 2
+        runner_class, status = _session_runner(RUNNER_SESSION_CALLS, HANDLE_CALLS)
+        if runner_class is None:
+            return status
     elif own_form and _outside_the_form(code):
         print(f"ecld-run: {NOT_ONE_CALL}", file=sys.stderr, flush=True)
         return 2

@@ -560,7 +560,17 @@ way out after the handle going through the end, an end that raises, an
 interrupt before and after the handle, the wait for an answer and
 `--timeout`, each output printed once in its row's order, `--json`, the
 runner's lines through the command's handler and the handler taken off, the
-exit status and the count's line;
+exit status and the count's line; `test_run_attach.py` holds the rule of a
+run's end line by line (`--terminate`, `--close` over a `keepOpen` of the
+flag, the block and the environment, no end under a `keepOpen`, the close
+row of a run that opened the session or whose `--attach` sent an input, the
+close row after an error whose reason says the session takes no input), two
+of `--close`, `--terminate` and `--keep-open` refused before a file is
+opened, a run of mode session with `--keep-open` and no `--send`, `--attach`
+(its calls in their order with none of the flags, its usage errors, an
+`attach_session` that raises, an interrupt inside it, the runner's lines of
+it, an error on a run that makes no end, `--json`'s inputs), `--sessions`,
+and the fixed texts letter for letter;
 `test_runner_names.py` holds each call, attribute and key of the runner
 `ecld-run` reads, and the stand-ins, to the runner's source at
 `RUNNER_COMMIT` of `tests/runner_checkout.py` (`git show` in the checkout

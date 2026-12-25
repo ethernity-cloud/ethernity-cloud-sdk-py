@@ -46,6 +46,8 @@ SESSION = "ethernity_cloud_runner_py/session.py"
 # EthernityCloudSession of the runner's session module, as TASK_CALLS.
 RUNNER_SESSION_CALLS = (
     ("run_session", 5, ("trustedzone_enclave",)),
+    ("attach_session", 1, ()),
+    ("list_sessions", 0, ()),
 )
 HANDLE_CALLS = (
     ("send_input", 1, ()),
@@ -55,14 +57,17 @@ HANDLE_CALLS = (
     ("get_status", 0, ()),
     ("close", 0, ("wait",)),
     ("terminate", 0, ("wait",)),
+    ("handles", 0, ()),
 )
-# The keys of an output, of get_status() and of the summary a session's run
-# reads: the summary is the result's dict (_order_result) with the
-# session's members (_summarize).
+# The keys of an output, of get_status(), of the summary and of an entry of
+# list_sessions() a session's run reads: the summary is the result's dict
+# (_order_result) with the session's members (_summarize), an entry
+# list_requests()' (_request_entry).
 OUTPUT_KEYS = ("position", "ack", "status", "code", "name", "why", "data")
-STATUS_KEYS = ("outputs",)
+STATUS_KEYS = ("running", "session_status", "terminated", "remaining_seconds", "inputs", "outputs", "unanswered")
 SUMMARY_KEYS = ("success", "result_task_code_int", "result_task_code", "value")
 SUMMARY_SESSION_KEYS = ("unanswered",)
+ENTRY_KEYS = ("order_id", "do_request_id", "escrow_wei", "keys_held")
 
 
 def source_tree(path):
@@ -244,8 +249,16 @@ def test_the_handle_s_class_defines_each_call_of_a_session_and_takes_its_argumen
 
 
 def test_the_command_s_names_of_the_calls_a_session_asks_are_the_held_ones():
-    assert run.RUNNER_SESSION_CALLS == ("quote_task", "run_session")
-    assert set(run.HANDLE_CALLS) == {name for name, _, _ in HANDLE_CALLS}
+    held = {name for name, _, _ in TASK_CALLS + RUNNER_SESSION_CALLS}
+    for asked in (run.RUNNER_SESSION_CALLS, run.RUNNER_ATTACH_CALLS, run.RUNNER_SESSIONS_CALLS):
+        assert set(asked) <= held
+    assert set(run.ATTACH_HANDLE_CALLS) == {name for name, _, _ in HANDLE_CALLS}
+    assert set(run.HANDLE_CALLS) == set(run.ATTACH_HANDLE_CALLS) - {"handles"}
+
+
+def test_list_sessions_takes_the_hours_it_reads(runner_class):
+    function = methods_of(runner_class)["list_sessions"]
+    assert [a.arg for a in function.args.args][1:] == ["hours"] and binds(function, 1, ())
 
 
 def test_the_logger_the_order_id_and_the_request_id_are_attributes_the_constructors_set(runner_class, handle_class):
@@ -260,6 +273,7 @@ def test_an_output_the_status_and_the_summary_hold_the_keys_the_command_reads(ru
     assert set(STATUS_KEYS) <= keys_of(handle["get_status"])
     assert set(SUMMARY_KEYS) <= keys_of(methods_of(runner_class)["_order_result"])
     assert set(SUMMARY_SESSION_KEYS) <= keys_of(handle["_summarize"])
+    assert set(ENTRY_KEYS) <= keys_of(methods_of(runner_class)["_request_entry"])
 
 
 def test_the_stand_in_handle_defines_only_the_handle_s_calls_and_takes_no_more_positional_arguments(handle_class):

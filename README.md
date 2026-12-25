@@ -517,8 +517,9 @@ release's.
   result. A request's files go to an IPFS API you name: `--ipfs <url>`, a
   Kubo RPC API (`/api/v0` is appended when the URL does not end in it), with
   `--ipfs-token` (or `ECLD_IPFS_TOKEN`) sent verbatim as its `Authorization`
-  header where it takes writes with a token; without `--ipfs` `ecld-run`
-  ends before anything is sent. It **costs gas and needs a funded key**.
+  header where it takes writes with a token; without `--ipfs` a run ends
+  before anything is sent, and `--sessions` needs none. It **costs gas and
+  needs a funded key**.
   Network and enclaves come from `.config.json` (`BLOCKCHAIN_NETWORK`,
   `PROJECT_NAME`, `TRUSTED_ZONE_IMAGE`), overridable with
   `--network`/`--securelock`/`--trustedzone`; the signing key is
@@ -555,9 +556,15 @@ release's.
   `run()`. A session (`--mode session`, or a mode `session` of the execution
   object) is sent through the runner's `run_session()`: each `--send <text>`
   is one input, sent in the order given, each after the answer to the one
-  before, and each output is printed as its row gives it; then the session
-  is ended by its close row, or with `--terminate` by a termination, and its
-  summary is printed. The runner's lines are printed as the run goes, and
+  before, and each output is printed as its row gives it. `--attach <order
+  id>` takes a session order of this wallet up in the place of opening one,
+  and `--sessions` lists this wallet's session requests whose order is
+  processing. At its end `--close` ends the session by its close row,
+  `--terminate` by a termination, `--keep-open`, or a `session.keepOpen` of
+  the execution where neither is given, leaves it as it stands; with none of
+  them a run that opened the session ends it by its close row, and a run of
+  `--attach` ends it by its close row after an input it sent and leaves it
+  where it sent none. The runner's lines are printed as the run goes, and
   what an end bills is the runner's to say, in those lines. A task's run
   ends itself (the runner waits for a node's order and then for the result,
   each to its own bound); `--timeout <seconds>` ends `ecld-run`'s own wait
@@ -575,8 +582,9 @@ release's.
   as `___etny_data_set___` (`ecld.input`); it travels encrypted, and the
   trustedzone checks it against the sha256 the request carries.
   Exit code 0 on a `SUCCESS` task result, and on a session whose inputs were
-  each answered by an output of status `ok` and whose summary was read
-  (`success` true after a close row), 1 otherwise; a task that raised in the
+  each answered by an output of status `ok` and, where the run made an end,
+  whose summary was read (`success` true after a close row), 1 otherwise; a
+  task that raised in the
   enclave prints its task code (e.g. `4 (BASE_EXCEPTION)`) and the traceback as
   its result. (`python src/ethernity_task.py`, which takes its IPFS API from
   `IPFS_API` and `IPFS_TOKEN` in `src/.env` and sends the same request,
@@ -606,7 +614,9 @@ release's.
   `headroomPercent` where no bid is given, the per cent over the quoted price
   the bid takes, 0-100;
   `session.expectedInputs` the inputs the dApp expects to send, 1-256;
-  `session.keepOpen` keeps the session open until the dApp closes it;
+  `session.keepOpen`, where it is true, has a run of a session through
+  `ecld-run` leave the session as it stands unless `--close` or `--terminate`
+  is given;
   `session.renew` opens a new order on another node when the session expires
   with inputs pending, `session.maxRenewals` (>= 1 when renewing) bounding
   the renewals; `esr.expectedCommits` the state commits the dApp makes per
