@@ -47,7 +47,7 @@ class _Runner:
     def set_private_key(self, key):
         _Runner.calls.append(("key",))
 
-    def set_public_intake(self, *args, **kwargs):
+    def set_public_intake(self, base_url=""):
         _Runner.calls.append(("intake",))
 
     def set_storage_ipfs(self, url, token=""):
@@ -62,10 +62,10 @@ class _Runner:
             raise _Runner.quote
         return dict(_Runner.quote)
 
-    def run(self, *args, **kwargs):
+    def run(self, resources, securelock, version, code, node="", trustedzone_enclave=None, input_data=None):
         _Runner.calls.append(("run",))
-        _Runner.run_args = args
-        _Runner.run_kwargs = kwargs
+        _Runner.run_args = (resources, securelock, version, code, node)
+        _Runner.run_kwargs = {"trustedzone_enclave": trustedzone_enclave, "input_data": input_data}
 
     def is_running(self):
         if _Runner.running > 0:
