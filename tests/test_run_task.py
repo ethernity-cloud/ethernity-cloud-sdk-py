@@ -5,17 +5,22 @@ flat cpu, memory, storage and bandwidth, the execution object nested (the
 EXECUTION block of .config.json, the EXEC_* variables over it, the flags
 over both) and the runner's settings each flag gives, under the runner's
 names. Without --bid-wei the bid is the runner's quote_task's, printed with
-the price and the escrow before the request; with --json the standard
-output holds the result's JSON alone; --timeout has no default. On a
+the price and the escrow before the request, and a quote that fails says
+once that nothing was sent; a name of no network of this release and a
+network whose row holds no PoX end ecld-run before a key is asked for; with
+--json the standard output holds the result's JSON alone; --timeout has no
+default. On a
 project that keeps saved state the payload of the project's own securelock
 is held to the form of the securelock's payload_form before a key is asked
 for and ends ecld-run with status 2 outside it. No chain and no network: the
 runner is replaced."""
 import json
+import sys
 
 import pytest
 
-from ethernity_cloud_sdk_py.commands import execution, run
+from ethernity_cloud_sdk_py.commands import execution, pox_check, run
+from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
 from tests.litvm_checkout import litvm_checkout, not_held, shown_at, spec_json
 
 KEY = "0x" + "44" * 32
@@ -279,6 +284,54 @@ def test_a_quote_that_fails_or_bids_outside_the_pox_s_bounds_sends_nothing(ecld_
     assert failing() == 1
     assert _named("run") == []
     assert "Nothing was sent." in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("refusal, line", [
+    ('resources holds "taskPrice", which this release does not read. Nothing was sent.',
+     'the quote failed: resources holds "taskPrice", which this release does not read. Nothing was sent.'),
+    ("the read failed", "the quote failed: the read failed. Nothing was sent."),
+    ("the read failed.", "the quote failed: the read failed. Nothing was sent."),
+], ids=["a refusal that says it", "a failure", "a failure ending in a period"])
+def test_a_quote_s_refusal_says_once_that_nothing_was_sent(ecld_run, capsys, refusal, line):
+    def refused(*argv):
+        _Runner.quote = RuntimeError(refusal)
+        return run.main(["--network", "BLOXBERG_TESTNET", "--securelock", "demo", "--ipfs", IPFS, *argv, "f()"])
+    _Runner.state, _Runner.result = SUCCESS
+    _Runner.calls = []
+    assert refused() == 1
+    assert _named("run") == []
+    assert capsys.readouterr().err == f"ecld-run: {line}\n"
+    assert run.nothing_sent(refusal).count("Nothing was sent.") == 1
+
+
+# ------------------------------------------------------------- the network
+
+@pytest.mark.parametrize("argv, refusal", [
+    (("--network", "BLOXBERG_MAINNET"), lambda: pox_check.unknown_network("BLOXBERG_MAINNET")),
+    (("--network", " bloxberg_mainnet "), lambda: pox_check.unknown_network("BLOXBERG_MAINNET")),
+    (("--network", "POLYGON_AMOY"), lambda: pox_check.no_contract(BlockchainNetworks.POLYGON_AMOY)),
+    (("--network", "BLOXBERG_TESTNET", "--unsafe"),
+     lambda: pox_check.no_contract(BlockchainNetworks.BLOXBERG_TESTNET_UNSAFE)),
+], ids=["no network of this release", "the name as given", "a row without a PoX", "a twin without a PoX"])
+def test_a_network_of_no_row_or_without_a_pox_ends_ecld_run_with_status_1_before_a_key_or_the_runner(
+        ecld_run, capsys, monkeypatch, argv, refusal):
+    keys = []
+    monkeypatch.setattr(run, "_resolve_private_key", lambda cfg: keys.append(cfg) or KEY)
+    monkeypatch.setitem(sys.modules, "ethernity_cloud_runner_py.runner", None)
+    assert ecld_run(*argv) == 1
+    out, err = capsys.readouterr()
+    assert err == f"ecld-run: {refusal()}\n" and out == ""
+    assert _Runner.calls == [] and keys == []
+
+
+def test_without_a_network_s_name_and_without_a_config_the_run_takes_the_bloxberg_testnet(ecld_run, monkeypatch):
+    for name in ("BLOCKCHAIN_NETWORK", "NETWORK_NAME", "NETWORK_TYPE"):
+        monkeypatch.delenv(name, raising=False)
+    _Runner.state, _Runner.result = SUCCESS
+    _Runner.calls = []
+    _Runner.quote = QUOTE
+    assert run.main(["--securelock", "demo", "--ipfs", IPFS, "f()"]) == 0
+    assert _Runner.calls[0] == ("init", "BLOXBERG", "TESTNET") and _named("run") == [("run",)]
 
 
 # ------------------------------------------------------------- the storage, --json, --timeout

@@ -2,7 +2,8 @@
 as ecld-run does: its files go to the IPFS API its environment names
 (IPFS_API, IPFS_TOKEN) and to no public intake, without one nothing is sent;
 the resources are the flat four and the execution of its EXEC_* variables,
-the bid the runner's quote_task's; its progress is read from the runner's
+the bid the runner's quote_task's, and a quote that fails ends the task
+saying once that nothing was sent; its progress is read from the runner's
 state. No chain and no network: the runner is replaced, and no .env file is
 read."""
 import importlib.util
@@ -21,6 +22,7 @@ QUOTE = {"price_per_cu_hour_wei": 4, "bid_wei": 5, "lowest_bid_wei": None, "escr
 class _Runner:
     calls = []
     states = []
+    quote_error = None
 
     def __init__(self, network_name, network_type):
         _Runner.calls.append(("init", network_name, network_type))
@@ -42,6 +44,8 @@ class _Runner:
 
     def quote_task(self, resources, securelock, trustedzone=None):
         _Runner.calls.append(("quote", dict(resources), securelock, trustedzone))
+        if _Runner.quote_error is not None:
+            raise _Runner.quote_error
         return dict(QUOTE)
 
     def run(self, resources, securelock, version, code, node, trustedzone):
@@ -85,6 +89,7 @@ def task(monkeypatch):
     monkeypatch.setenv("TRUSTED_ZONE_IMAGE", "etny-pynithy-testnet-pox20")
     monkeypatch.delenv("IPFS_TOKEN", raising=False)
     _Runner.calls = []
+    _Runner.quote_error = None
     _Runner.states = [{"status": "RUNNING", "progress": "INIT"}, {"status": "RUNNING", "progress": "ORDER_PLACED"},
                       {"status": "SUCCESS", "progress": "FINISHED", "last_error": None,
                        "processed_events": [], "remaining_events": []}]
@@ -124,3 +129,17 @@ def test_the_task_sends_through_its_ipfs_api_with_the_quoted_bid(task, monkeypat
     out = capsys.readouterr().out
     assert "[INIT] RUNNING" in out and "[ORDER_PLACED] RUNNING" in out
     assert "escrow    : 9 wei" in out and out.rstrip().endswith("Hello, World!")
+
+
+@pytest.mark.parametrize("refusal, text", [
+    ('resources holds "taskPrice", which this release does not read. Nothing was sent.',
+     'the quote failed: resources holds "taskPrice", which this release does not read. Nothing was sent.'),
+    ("the read failed", "the quote failed: the read failed. Nothing was sent."),
+], ids=["a refusal that says it", "a failure"])
+def test_a_quote_s_refusal_ends_the_task_saying_once_that_nothing_was_sent(task, monkeypatch, refusal, text):
+    monkeypatch.setenv("IPFS_API", "http://127.0.0.1:5001")
+    _Runner.quote_error = RuntimeError(refusal)
+    with pytest.raises(SystemExit) as raised:
+        task.execute_task("hello('World')")
+    assert raised.value.code == text
+    assert [call[0] for call in _Runner.calls] == ["init", "key", "ipfs", "connect", "quote"]

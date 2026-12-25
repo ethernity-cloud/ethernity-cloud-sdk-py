@@ -496,7 +496,7 @@ release's.
   passes is echoed in `Access-Control-Allow-Origin`. Exit code 0 on
   `SUCCESS`, 1 otherwise; a code the network would record is named by the
   sixteen task codes the trustedzones take of a securelock, and an order
-  whose program fails is paid in full.
+  whose program fails is paid as run.
 
 - **Run (on the network)**: To submit a payload to the network and print the
   decrypted result, run:

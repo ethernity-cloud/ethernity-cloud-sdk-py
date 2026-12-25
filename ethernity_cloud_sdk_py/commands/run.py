@@ -141,18 +141,44 @@ def _cfg_or_env(cfg, key, env_key=None):
     return os.environ.get(env_key or key)
 
 
-def _network_member(explicit, cfg, unsafe=False):
-    """The BlockchainNetworks member named by --network, else by
-    BLOCKCHAIN_NETWORK, or None when neither names one. With `unsafe`, its
-    -unsafe variant (<NAME>_UNSAFE); a network without one raises ValueError."""
+def _network_looked_for(explicit, cfg, unsafe=False):
+    """The member name --network, else BLOCKCHAIN_NETWORK, gives, stripped
+    and in upper case, "" where neither names one. With `unsafe`, its -unsafe
+    variant's (<NAME>_UNSAFE); a network without one raises ValueError."""
     from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
     raw = (explicit or _cfg_or_env(cfg, "BLOCKCHAIN_NETWORK") or "").strip().upper()
     if unsafe and raw and not raw.endswith("_UNSAFE"):
         raw = f"{raw}_UNSAFE"
         if raw not in BlockchainNetworks.__members__:
             raise ValueError(f"{raw[:-len('_UNSAFE')]} has no -unsafe variant")
-    if raw in BlockchainNetworks.__members__:
-        return BlockchainNetworks[raw]
+    return raw
+
+
+def _member_named(name):
+    """The BlockchainNetworks member `name`, None for "" and for a name this
+    release holds no member of."""
+    from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
+    return BlockchainNetworks.member_of(name or None)
+
+
+def _network_member(explicit, cfg, unsafe=False):
+    """The member of the name _network_looked_for gives, or None where it
+    names none of this release or no name is given."""
+    return _member_named(_network_looked_for(explicit, cfg, unsafe))
+
+
+def _network_refusal(looked_for, member):
+    """Why a run ends before a key is asked for on the network named
+    `looked_for` (_network_looked_for) whose member is `member`: a name of no
+    network of this release (pox_check.unknown_network), or a member whose
+    row holds no PoX (pox_check.no_contract). None otherwise, and where no
+    name is given."""
+    if looked_for and member is None:
+        from ethernity_cloud_sdk_py.commands import pox_check
+        return pox_check.unknown_network(looked_for)
+    if member is not None and not member.protocol_contract_address:
+        from ethernity_cloud_sdk_py.commands import pox_check
+        return pox_check.no_contract(member)
     return None
 
 
@@ -192,10 +218,6 @@ def _resolve_network(explicit, cfg, member=None):
         member = _network_member(explicit, cfg)
     if member is not None:
         return member.runner_network
-    raw = explicit or _cfg_or_env(cfg, "BLOCKCHAIN_NETWORK")
-    if raw and "_" in raw:
-        name, _, ntype = raw.partition("_")
-        return name.upper(), ntype.upper()
     name = os.environ.get("NETWORK_NAME")
     ntype = os.environ.get("NETWORK_TYPE")
     if name and ntype:
@@ -407,6 +429,20 @@ def quoted_bid(runner, resources, securelock, trustedzone, out):
     return bid
 
 
+# The sentence a refusal ends in where nothing of the run was sent.
+NOTHING_SENT = "Nothing was sent."
+
+
+def nothing_sent(text):
+    """`text` (an error or a string) where it ends in NOTHING_SENT, else
+    `text` without a period at its end, followed by ". " and NOTHING_SENT. The
+    template's task (templates/src/ethernity_task.py) prints through it too."""
+    text = str(text)
+    if text.endswith(NOTHING_SENT):
+        return text
+    return f"{text[:-1] if text.endswith('.') else text}. {NOTHING_SENT}"
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="ecld-run",
@@ -543,9 +579,14 @@ def main(argv=None):
     # ---- config / network / enclaves / key ----
     cfg = _load_config()
     try:
-        member = _network_member(args.network, cfg, unsafe=args.unsafe)
+        looked_for = _network_looked_for(args.network, cfg, unsafe=args.unsafe)
     except ValueError as e:
         parser.error(str(e))
+    member = _member_named(looked_for)
+    refused = _network_refusal(looked_for, member)
+    if refused is not None:
+        print(f"ecld-run: {refused}", file=sys.stderr, flush=True)
+        return 1
     network_name, network_type = _resolve_network(args.network, cfg, member)
     project = _cfg_or_env(cfg, "PROJECT_NAME")
     securelock = args.securelock or (
@@ -609,7 +650,7 @@ def main(argv=None):
             try:
                 resources["max_price_per_cu_hour_wei"] = quoted_bid(runner, resources, securelock, trustedzone, out)
             except RuntimeError as e:
-                print(f"ecld-run: {e}. Nothing was sent.", file=sys.stderr)
+                print(f"ecld-run: {nothing_sent(e)}", file=sys.stderr)
                 return 1
         print(f"resources : {resources}", file=out, flush=True)
         print("submitting the request... (it is added on chain and costs gas)", file=out, flush=True)

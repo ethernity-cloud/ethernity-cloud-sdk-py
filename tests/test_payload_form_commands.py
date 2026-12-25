@@ -2,7 +2,8 @@
 ESR.enabled): ecld-test and the local test API (`ecld-test serve`) hold a
 payload to the securelock's form where it is on, naming the local
 emulation's registry in ESR_CONTRACT_ADDRESS for their own process where the
-environment holds none, and run a script where it is off; ecld-build prints
+environment holds none, and run a script where it is off, and ecld-test
+says of a program that fails that its order is paid as run; ecld-build prints
 the names of the backend's text a payload may call, the SDK's calls and the
 form, a warning where the text gives none and one for an ECLD_TEST_CODE
 outside the form; the form's module is the one file src/payload_form.py the
@@ -77,6 +78,14 @@ def test_ecld_test_runs_a_script_where_saved_state_is_off_or_there_is_no_config(
         before = dict(os.environ)
         status, out = _ecld_test(capsys, "import os\n___etny_result___(hello('x'))", "--expect", "Hello x")
         assert status == 0 and dict(os.environ) == before
+
+
+def test_ecld_test_says_of_a_program_that_fails_that_its_order_is_paid_as_run(project, capsys, tmp_path):
+    assert not (tmp_path / ".config.json").exists()
+    status, out = _ecld_test(capsys, "raise RuntimeError('boom')")
+    assert status == 1 and "task code: 4 (BASE_EXCEPTION)" in out
+    assert "an order whose\nprogram fails is paid as run. Fix locally, then submit." in out
+    assert "paid in full" not in out
 
 
 def test_a_shell_s_empty_state_registry_stands_and_ends_32(project, capsys, monkeypatch):

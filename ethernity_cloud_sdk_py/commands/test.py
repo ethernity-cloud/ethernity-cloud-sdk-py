@@ -339,7 +339,7 @@ def main(argv=None):
     if code != 0:
         print(
             "\nThis is the code the network would record for the task: an order whose"
-            "\nprogram fails is paid in full. Fix locally, then submit."
+            "\nprogram fails is paid as run. Fix locally, then submit."
         )
         return 1
     if expected is not None:

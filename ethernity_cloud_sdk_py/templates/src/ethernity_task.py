@@ -10,7 +10,7 @@ warnings.filterwarnings("ignore")
 from ethernity_cloud_runner_py.runner import EthernityCloudRunner
 from ethernity_cloud_sdk_py.commands import execution
 from ethernity_cloud_sdk_py.commands.private_key import PrivateKeyManager
-from ethernity_cloud_sdk_py.commands.run import ipfs_api_url, quoted_bid
+from ethernity_cloud_sdk_py.commands.run import ipfs_api_url, nothing_sent, quoted_bid
 
 code = "hello('World!')"
 
@@ -91,7 +91,7 @@ def execute_task(code) -> None:
         resources["max_price_per_cu_hour_wei"] = quoted_bid(
             runner, resources, securelock_enclave, trustedzone_enclave, sys.stdout)
     except RuntimeError as e:
-        sys.exit(f"{e}. Nothing was sent.")
+        sys.exit(nothing_sent(e))
 
     runner.run(
         resources,
