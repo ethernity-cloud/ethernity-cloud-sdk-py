@@ -46,7 +46,7 @@ SESSION = "ethernity_cloud_runner_py/session.py"
 # EthernityCloudSession of the runner's session module, as TASK_CALLS.
 RUNNER_SESSION_CALLS = (
     ("run_session", 5, ("trustedzone_enclave",)),
-    ("attach_session", 1, ()),
+    ("attach_session", 1, ("approve",)),
     ("list_sessions", 0, ()),
 )
 HANDLE_CALLS = (

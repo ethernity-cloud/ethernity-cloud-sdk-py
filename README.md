@@ -605,31 +605,36 @@ release's.
   row to a session whose inputs are closed and prints the summary.
 
   `--attach <order id>` takes a session order of this wallet up in the place
-  of opening one, and asks for no payload and no securelock. With none of
-  the three flags it reads the session, its outputs and its state, and sends
-  it no input and no close row; with `--send` it gives it inputs and then
-  ends it by the rule above; with `--close` or `--terminate` it ends it. The
-  summary of a session whose inputs are closed, or that has ended, is printed
-  by `--attach <order id> --close`, which sends it no close row. It approves
-  an order that still waits for its approval, with a flag of the end or
-  without, which then runs and is paid by its hours, or, where that order's
-  end lies too near to run, rejects it and cancels its request; the runner's
+  of opening one, and asks for no payload and no securelock. It prints the
+  order, the session's outputs and its state, then sends the inputs `--send`
+  gives and ends by the rule above. `ecld-run --attach <order id>` reads the
+  session and sends it no input and no close row; without `--send` it
+  approves no order, and of an order that still waits for its approval
+  `--close` and `--terminate` send nothing: each ends over the runner's
+  error, with status 1 and no summary. With `--send` it approves the order
+  where it still waits for its approval, which then runs and is paid by its
+  hours, or rejects it where its end lies too near to run, and the runner
+  says what became of its request. The runner's
   `cancel_request(<request id>)` returns the escrow of an order that waits
-  for its approval without approving it. The runner terminates an order
-  whose program ended before its session opened at the read that gives its
-  notice, on a run that makes no end as well. Its state line shows
-  `get_status()`'s `session_status`, the number the PoX's `sessionOf` gives:
-  0 a session with no start, 1 running, 2 running with its inputs closed, 3
-  closed. `--sessions` lists, through the runner's `list_sessions()`, the
-  session requests of this wallet whose order is processing among the
-  requests the RPC answers for the hours it reads, each with its order, its
-  request, its escrow and whether the runner's key store holds its keys; it
-  needs no `--ipfs`, no payload and no securelock, and sends nothing. The
-  keys of a session's request are the runner's, kept where its key store
-  keeps them (`~/.ethernity-cloud/keys`, or the directory
-  `ETHERNITY_CLOUD_KEY_DIR` names): `--attach` reads a session where they
-  are, and the runner's `terminate_order(<order id>)` ends a running order
-  of this wallet without them.
+  for its approval without approving it. The summary of a session whose
+  inputs are closed, or that has ended, is printed by
+  `--attach <order id> --close`, which sends it no close row. The runner
+  terminates an order whose program ended before its session opened at the
+  read that gives its notice, on a run that makes no end as well. The
+  state's line shows `get_status()`'s `session_status`, the number the PoX's
+  `sessionOf` gives: 0 a session with no start, 1 running, 2 running with
+  its inputs closed, 3 closed.
+
+  `--sessions` lists, through the runner's `list_sessions()`, the session
+  requests of this wallet whose order is processing among the requests the
+  RPC answers for the hours it reads, each with its order, its request, its
+  escrow and whether the runner's key store holds its keys; it needs no
+  `--ipfs`, no payload and no securelock, and sends nothing. The keys of a
+  session's request are the runner's, kept where its key store keeps them
+  (`~/.ethernity-cloud/keys`, or the directory `ETHERNITY_CLOUD_KEY_DIR`
+  names): `--attach` reads a session where they are, and the runner's
+  `terminate_order(<order id>)` ends a running order of this wallet without
+  them.
 
   The waits: a task's run ends itself (the runner waits for a node's order
   and then for the result, each to its own bound); `--timeout <seconds>`

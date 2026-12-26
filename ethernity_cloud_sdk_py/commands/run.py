@@ -59,28 +59,33 @@ the inputs --send gives, one each, each after the answer to the one before,
 every output printed once in its row's order. --attach <order id> takes a
 session order of this wallet up through attach_session() in the place of
 opening one, and reads the session's inputs so far, its outputs and its
-state before its sends; it asks for no payload and no securelock.
---sessions prints the runner's list_sessions() and needs no --ipfs. The end
-of every run of a session (_SessionRun.end_of): --terminate a termination
-(terminate(wait=True)), --close the close row (close(wait=True)) whatever
-session.keepOpen says, a keepOpen of the execution no end; with none of
-them a run that opened the session makes the close row, and a run of
---attach makes it where a send of it answered a handle and no end where
-none did. A run that makes no end prints the line of a session left as it
-stands (SESSION_LEFT), and makes the close row after an error whose reason
-says the session takes no input (NO_INPUT_REASONS). Before a key is asked
-for a session's run is refused with two of --close, --terminate and
---keep-open, with --input or --input-text, without --send where it is to
-end its session, with more inputs than the schema gives
+state before its sends; it asks for no payload and no securelock. A run of
+--attach given --send asks attach_session() to approve the order where it
+still waits for its approval (approve=True), and every other run of
+--attach, one given --close or --terminate among them, to approve nothing
+(approve=False). --sessions prints the runner's list_sessions() and needs no
+--ipfs. The end of every run of a session (_SessionRun.end_of): --terminate
+a termination (terminate(wait=True)), --close the close row
+(close(wait=True)) whatever session.keepOpen says, a keepOpen of the
+execution no end; with none of them a run that opened the session makes the
+close row, and a run of --attach makes it where a send of it answered a
+handle and no end where none did. A run that makes no end prints the line of
+a session left as it stands (SESSION_LEFT), and makes the close row after an
+error whose reason says the session takes no input (NO_INPUT_REASONS).
+Before a key is asked for a session's run is refused with two of --close,
+--terminate and --keep-open, with --input or --input-text, without --send
+where it is to end its session, with more inputs than the schema gives
 session.expectedInputs at the most, with more input rows than the request
 buys (relays/h x durationHours, one kept for the close row), outside a
 session's form of payload_form on a dApp that keeps saved state, and where
 the runner this command loaded holds no call its road makes (_loaded_runner).
 The runner's lines of INFO and above are printed as the run goes
 (_RunnerLines); what an end bills is the runner's to say. Once the handle
-is made the order's line and its note name the order and what takes it up;
-a run that ends before the runner answered a handle names the request or
-the order the runner read (_left_before_the_handle).
+is made the order's line names the order, and the note of a run of mode
+session what takes it up; a run of mode session that ends before the
+runner answered a handle names the request or the order the runner read
+(_left_before_the_handle), and an error of attach_session() ends a run of
+--attach over the runner's message alone.
 
 The resources are the flat cpu, memory, storage and bandwidth, the execution
 and the runner's settings (ethernity-cloud-runner-py request_terms.SETTINGS)
@@ -166,9 +171,11 @@ NO_ANSWER = "input {i} (row {p}) has no answer after {t} s of chain time: no fur
 # What a run of --attach does (ATTACH_DOES) and the ways on of a session
 # (WAYS_ON): every text that names --attach holds the first, the order's
 # note and the line of a session left as it stands hold both.
-ATTACH_DOES = ("ecld-run --attach {o} reads the session and sends it no input and no close row. It approves an "
-               "order that waits for its approval, which then runs and is paid by its hours; one whose end lies too "
-               "near to run it rejects, and cancels its request.")
+ATTACH_DOES = ("ecld-run --attach {o} reads the session and sends it no input and no close row; without --send it "
+               "approves no order, and of an order that still waits for its approval --close and --terminate send "
+               "nothing. With --send it approves the order where it still waits for its approval, which then runs and "
+               "is paid by its hours, or rejects it where its end lies too near to run, and the runner says what "
+               "became of its request.")
 WAYS_ON = ("While the session takes inputs, --attach {o} --send <text> gives it inputs and the run then ends it by "
            "its close row, unless --keep-open or the execution's session.keepOpen has the run leave it open; "
            "--attach {o} --close ends it by its close row; --attach {o} --terminate by a termination. Of a session "
@@ -188,13 +195,11 @@ REQUEST_LEFT = ("where request {id} of this run still stands on the chain it hol
 ORDER_LEFT = ("the runner read order {o} as placed on request {id} of this run, and no handle of it was made; where "
               "the request still stands on the chain it holds its escrow, which the runner's cancel_request({id}) "
               "returns while the request has no running order. " + ATTACH_DOES)
-# The line before attach_session() is called, and the line after an error
-# it raised.
-ATTACHING = ("taking up order {o}: the runner's attach_session approves an order that waits for its approval, which "
-             "then runs and is paid by its hours, or rejects one whose end lies too near to run and cancels its "
-             "request.")
-NO_KEYS = ("the runner's terminate_order({o}) ends a running order of this wallet by a termination and needs no keys "
-           "of its request.")
+# The line before attach_session() is called: of a run given no --send, and
+# of a run given one.
+READING = "reading order {o}: the runner's attach_session is asked to approve nothing."
+TAKING_UP = ("taking up order {o}: the runner's attach_session approves the order where it still waits for its "
+             "approval, which then runs and is paid by its hours, or rejects it where its end lies too near to run.")
 # The interrupt of a session's run before the runner read a request's id;
 # the clause before the line of what an interrupt leaves.
 INTERRUPTED_SESSION = ("if this run had handed over its request, it may be on the chain with its escrow: the "
@@ -228,11 +233,10 @@ KEEP_OPEN_HELP = ("session.keepOpen: where neither --close nor --terminate is gi
                   "session as it stands at its end, and a run of mode session with no --send opens the session and "
                   "leaves it open; --no-keep-open turns a keepOpen of .config.json or of EXEC_SESSION_KEEP_OPEN off "
                   "for the run")
-ATTACH_HELP = ("take up session order ORDER_ID of this wallet in the place of opening one. With none of --send, "
-               "--close and --terminate the run reads the session, its outputs and its state, and sends it no input "
-               "and no close row. An order that waits for its approval is approved and then runs, paid by its hours; "
-               "one whose end lies too near to run is rejected and its request cancelled. The runner terminates an "
-               "order whose program ended before its session opened")
+ATTACH_HELP = ("take up session order ORDER_ID of this wallet in the place of opening one, with no payload and no "
+               "securelock; the run prints the order, the session's outputs and its state. "
+               + ATTACH_DOES.replace("{o}", "ORDER_ID") + " The runner terminates an order whose program ended before "
+               "its session opened, at the read that gives its notice")
 
 # The class of the runner's session module, and the calls each road of a
 # session asks of the runner's class and of that class before a key is
@@ -771,12 +775,12 @@ class _SessionRun:
         and the summary."""
         session = self.session
         if terminate:
-            self.say("ending    : terminate(); the runner sends the termination once this run's sends have ended, "
-                     "then waits for the order's end and reads the summary")
+            self.say("ending    : terminate(); once this run's sends have ended the runner terminates the order where "
+                     "it runs, then waits for the order's end and reads the summary")
         else:
-            self.say("ending    : close(); the runner sends the close row once this run's sends have ended, where "
-                     "the session has not started once it starts, waiting for that to the order's start deadline, "
-                     "then waits for the order's end and reads the summary")
+            self.say("ending    : close(); once this run's sends have ended the runner sends the close row to a "
+                     "session that takes inputs, waiting until the order's start deadline for a session that has not "
+                     "started yet, then waits for the order's end and reads the summary")
         try:
             self.summary = session.terminate(wait=True) if terminate else session.close(wait=True)
         except Exception as e:
@@ -926,9 +930,11 @@ def _open_session(args, out, runner_class, network, securelock, trustedzone, cod
 
 def _take_up(args, out, runner_class, network, keep_open, private_key, ipfs_token):
     """A run of --attach: the runner constructed with its lines shown, its
-    key, its storage, connect(), the attach's line, attach_session() and
-    the road of its handle (_SessionRun.taken_up); answers the exit
-    status."""
+    key, its storage, connect(), the attach's line, attach_session() of the
+    order --attach names, asked to approve it where the run was given --send
+    and to approve nothing otherwise, and the road of its handle
+    (_SessionRun.taken_up); an error of attach_session() is printed with no
+    line after it. Answers the exit status."""
     runner = handler = run = None
     try:
         runner = runner_class(*network)
@@ -936,12 +942,12 @@ def _take_up(args, out, runner_class, network, keep_open, private_key, ipfs_toke
         runner.set_private_key(private_key)
         runner.set_storage_ipfs(ipfs_api_url(args.ipfs), ipfs_token)
         runner.connect()
-        print(f"ecld-run: {ATTACHING.format(o=args.attach)}", file=sys.stderr, flush=True)
+        approve = bool(args.send)
+        print(f"ecld-run: {(TAKING_UP if approve else READING).format(o=args.attach)}", file=sys.stderr, flush=True)
         try:
-            session = runner.attach_session(args.attach)
+            session = runner.attach_session(args.attach, approve=approve)
         except Exception as e:
             print(f"ecld-run: {e}", file=sys.stderr, flush=True)
-            print(f"ecld-run: {NO_KEYS.format(o=args.attach)}", file=sys.stderr, flush=True)
             return 1
         run = _SessionRun(args, out, session)
         return run.taken_up(args.send or [], keep_open)

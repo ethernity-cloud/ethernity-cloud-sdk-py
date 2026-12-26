@@ -8,9 +8,11 @@ run that makes no end prints the line of a session left as it stands; after
 an error whose reason says the session takes no input it makes the close
 row. Two of --close, --terminate and --keep-open are a usage error before a
 file is opened. --attach takes a session order up, reads its inputs so far,
-its outputs and its state, and asks for no payload and no securelock;
---sessions lists the runner's entries. No chain and no network: the runner,
-its session module and the handle are the stand-ins of
+its outputs and its state, and asks for no payload and no securelock; a run
+given --send asks attach_session to approve the order, and every other run
+of --attach, one given --close or --terminate among them, asks it to approve
+nothing. --sessions lists the runner's entries. No chain and no network: the
+runner, its session module and the handle are the stand-ins of
 tests/test_run_task.py."""
 import json
 import logging
@@ -91,9 +93,10 @@ def _no_handler_left():
 # ------------------------------------------------------------------ the texts
 
 def test_the_texts_of_a_session_s_ends_stand_letter_for_letter():
-    a = ("ecld-run --attach {o} reads the session and sends it no input and no close row. It approves an order "
-         "that waits for its approval, which then runs and is paid by its hours; one whose end lies too near to run "
-         "it rejects, and cancels its request.")
+    a = ("ecld-run --attach {o} reads the session and sends it no input and no close row; without --send it approves "
+         "no order, and of an order that still waits for its approval --close and --terminate send nothing. With "
+         "--send it approves the order where it still waits for its approval, which then runs and is paid by its "
+         "hours, or rejects it where its end lies too near to run, and the runner says what became of its request.")
     b = ("While the session takes inputs, --attach {o} --send <text> gives it inputs and the run then ends it by "
          "its close row, unless --keep-open or the execution's session.keepOpen has the run leave it open; "
          "--attach {o} --close ends it by its close row; --attach {o} --terminate by a termination. Of a session "
@@ -115,11 +118,10 @@ def test_the_texts_of_a_session_s_ends_stand_letter_for_letter():
     assert run.SESSION_FLAGS == "--send, --close and --terminate belong to a session: a run of mode session, or --attach"
     assert run.TWO_ENDS == ("--close, --terminate and --keep-open each say how the run leaves the session: give one "
                             "of them at the most")
-    assert run.ATTACHING == (
-        "taking up order {o}: the runner's attach_session approves an order that waits for its approval, which then "
-        "runs and is paid by its hours, or rejects one whose end lies too near to run and cancels its request.")
-    assert run.NO_KEYS == ("the runner's terminate_order({o}) ends a running order of this wallet by a termination "
-                           "and needs no keys of its request.")
+    assert run.READING == "reading order {o}: the runner's attach_session is asked to approve nothing."
+    assert run.TAKING_UP == (
+        "taking up order {o}: the runner's attach_session approves the order where it still waits for its approval, "
+        "which then runs and is paid by its hours, or rejects it where its end lies too near to run.")
     assert run.CLOSE_HELP == (
         "end the session by its close row after the inputs --send gives, whatever session.keepOpen says: the "
         "session takes no further input, the inputs sent before it are served and the summary, which names the "
@@ -132,11 +134,10 @@ def test_the_texts_of_a_session_s_ends_stand_letter_for_letter():
         "it stands at its end, and a run of mode session with no --send opens the session and leaves it open; "
         "--no-keep-open turns a keepOpen of .config.json or of EXEC_SESSION_KEEP_OPEN off for the run")
     assert run.ATTACH_HELP == (
-        "take up session order ORDER_ID of this wallet in the place of opening one. With none of --send, --close "
-        "and --terminate the run reads the session, its outputs and its state, and sends it no input and no close "
-        "row. An order that waits for its approval is approved and then runs, paid by its hours; one whose end lies "
-        "too near to run is rejected and its request cancelled. The runner terminates an order whose program ended "
-        "before its session opened")
+        "take up session order ORDER_ID of this wallet in the place of opening one, with no payload and no "
+        "securelock; the run prints the order, the session's outputs and its state. " + a.replace("{o}", "ORDER_ID")
+        + " The runner terminates an order whose program ended before its session opened, at the read that gives its "
+        "notice")
 
 
 def _helps():
@@ -151,10 +152,11 @@ def test_every_line_that_names_attach_holds_what_it_does_and_two_hold_the_ways_o
             run.ATTACH_DOES.replace("{o}", "<order id>") in line
     for line in (run.ORDER_NOTE, run.SESSION_LEFT):
         assert run.WAYS_ON.format(o=7) in line.format(o=7)
+    assert run.ATTACH_DOES.format(o="ORDER_ID") in run.ATTACH_HELP
     named = [value for name, value in vars(run).items() if name.isupper() and isinstance(value, str)
              and "--attach" in value and value not in (run.ATTACH_DOES, run.WAYS_ON)]
     usage_errors = [run.SESSION_FLAGS, run.ATTACH_PAYLOAD, run.ATTACH_IPFS, run.SESSIONS_ALONE]
-    assert sorted(named) == sorted(lines + usage_errors), \
+    assert sorted(named) == sorted(lines + [run.ATTACH_HELP] + usage_errors), \
         "the usage errors alone name --attach without what a run of it does"
 
 
@@ -174,11 +176,12 @@ def test_the_prefix_c_names_more_than_one_flag(capsys):
 
 def _attach_reads_and_sends_nothing(runs, capsys, *argv):
     assert runs.attach("--json", *argv, plan={"polls": {0: HELD}}) == 0
-    assert _names() == FIRST_NINE and _named("attach_session") == [("attach_session", 7)]
+    assert _names() == FIRST_NINE and _named("attach_session") == [("attach_session", 7, False)]
     out, err = capsys.readouterr()
     document = json.loads(out)
     assert document["summary"] is None and document["status"]["session_status"] == 3
-    assert err.endswith(_left()) and f"ecld-run: {run.ATTACHING.format(o=7)}\n" in err
+    assert err.endswith(_left()) and f"ecld-run: {run.READING.format(o=7)}\n" in err
+    assert run.TAKING_UP.format(o=7) not in err
     for flag in ("--send", "--close", "--terminate"):
         assert f"--attach 7 {flag}" in err.splitlines()[-1]
     assert run.ORDER_NOTE.format(o=7) not in err and "result    :" not in err
@@ -207,12 +210,15 @@ def test_a_run_of_attach_with_none_of_the_flags_prints_the_session_s_lines_on_th
 
 # ------------------------------------------------------------------ --attach with --send
 
-def test_attach_send_ends_the_session_by_its_close_row_after_the_answer(runs, capsys):
-    assert runs.attach("--send", "x") == 0
+@pytest.mark.parametrize("text", ["x", ""], ids=["a text", "the empty text"])
+def test_attach_send_approves_the_order_and_ends_the_session_by_its_close_row_after_the_answer(runs, capsys, text):
+    assert runs.attach("--send", text) == 0
+    assert _named("attach_session") == [("attach_session", 7, True)] and _named("send_input") == [("send_input", text)]
     assert _names() == FIRST_NINE + ["send_input", "remaining_seconds", "wait_output", "poll_outputs", "close",
                                      "poll_outputs", "get_status"]
     assert _named("close") == [("close", True)] and _named("terminate") == []
-    assert "result    :\nsession done" in capsys.readouterr().out
+    out, err = capsys.readouterr()
+    assert err == f"ecld-run: {run.TAKING_UP.format(o=7)}\n" and "result    :\nsession done" in out
 
 
 @pytest.mark.parametrize("keep", ["--keep-open", "block", "variable"])
@@ -225,6 +231,7 @@ def test_attach_send_under_a_keep_open_leaves_the_session_as_it_stands(runs, cap
     else:
         monkeypatch.setenv("EXEC_SESSION_KEEP_OPEN", "true")
     assert runs.attach(*argv) == 0
+    assert _named("attach_session") == [("attach_session", 7, True)]
     assert _named("send_input") == [("send_input", "x")] and _named("close") == [] and _named("terminate") == []
     out, err = capsys.readouterr()
     document = json.loads(out)
@@ -240,14 +247,51 @@ def test_attach_send_with_no_keep_open_over_a_keep_open_block_closes(runs):
 
 # ------------------------------------------------------------------ --attach with an end and no --send
 
+# The line before the end's call, by the call.
+ENDINGS = {
+    "close": "ending    : close(); once this run's sends have ended the runner sends the close row to a session that "
+             "takes inputs, waiting until the order's start deadline for a session that has not started yet, then "
+             "waits for the order's end and reads the summary",
+    "terminate": "ending    : terminate(); once this run's sends have ended the runner terminates the order where it "
+                 "runs, then waits for the order's end and reads the summary"}
+
+
 @pytest.mark.parametrize("flag, end, other", [("--close", "close", "terminate"), ("--terminate", "terminate", "close")])
-def test_attach_with_an_end_and_no_send_makes_that_end(runs, capsys, flag, end, other):
+def test_attach_with_an_end_and_no_send_approves_nothing_and_makes_that_end(runs, capsys, flag, end, other):
     assert runs.attach(flag) == 0
+    assert _named("attach_session") == [("attach_session", 7, False)]
     assert _names() == FIRST_NINE + [end, "poll_outputs", "get_status"]
     assert _named(end) == [(end, True)] and _named(other) == [] and _named("send_input") == []
-    out = capsys.readouterr().out
-    assert "ending    : " in out and out.index("state     :") < out.index("ending    :")
+    out, err = capsys.readouterr()
+    assert err == f"ecld-run: {run.READING.format(o=7)}\n"
+    lines = out.splitlines()
+    state = next(number for number, line in enumerate(lines) if line.startswith("state     : "))
+    assert lines[state + 1] == ENDINGS[end]
     assert "result    :\nsession done" in out
+
+
+# What the end of an order that waits for its approval raises, of close() and
+# of terminate().
+UNAPPROVED = {"close": "Order 7 waits for its approval: nothing was sent. attach_session(7) approves it.",
+              "terminate": "Order 7 is not running (status 0): nothing was sent."}
+WAITS = {"order_id": 7, "running": False, "session_status": 0, "terminated": False, "remaining_seconds": 3000,
+         "admitted": 6, "inputs": 0, "outputs": 0, "unanswered": [], "outputs_given": 0}
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["lines", "--json"])
+@pytest.mark.parametrize("flag, end, other", [("--close", "close", "terminate"), ("--terminate", "terminate", "close")])
+def test_an_end_on_an_order_that_waits_for_its_approval_sends_nothing_and_leaves_it_as_it_stands(runs, capsys, flag,
+                                                                                                end, other, as_json):
+    plan = {"raise": {end: _Refused(UNAPPROVED[end])}, "status": WAITS}
+    assert runs.attach(flag, *(["--json"] if as_json else []), plan=plan) == 1
+    assert _named("attach_session") == [("attach_session", 7, False)]
+    assert _names() == FIRST_NINE + [end] and _named(other) == [] and _named("send_input") == []
+    out, err = capsys.readouterr()
+    assert err.endswith(f"ecld-run: {UNAPPROVED[end]}\n" + _left()) and "result    :" not in out + err
+    assert "session_status 0" in (err if as_json else out) and ENDINGS[end] in (err if as_json else out)
+    if as_json:
+        document = json.loads(out)
+        assert document["summary"] is None and document["status"] == WAITS
 
 
 # ------------------------------------------------------------------ an end over a keepOpen
@@ -392,19 +436,35 @@ def test_an_execution_outside_the_schema_is_attach_s_usage_error(runs, capsys, t
 
 # ------------------------------------------------------------------ an attach_session that raises
 
-@pytest.mark.parametrize("error", [
-    ValueError("Order 7 is not of this wallet (0x1111111111111111111111111111111111111111)."),
-    RuntimeError("The keys of request 9 are not in the key store: its result could not be opened. Attach where "
-                 "they are, or cancel_request(9)."),
-    RuntimeError("execution reverted: no such order"),
-    RuntimeError("Order 7 ends too near to run: it is rejected, and request 9 was cancelled; its escrow is in your "
-                 "balance inside the PoX."),
+@pytest.mark.parametrize("argv, line, error", [
+    ((), run.READING, ValueError("Order 7 is not of this wallet (0x1111111111111111111111111111111111111111).")),
+    ((), run.READING, RuntimeError("The keys of request 9 are not in the key store: its result could not be opened. "
+                                   "Attach where they are, or cancel_request(9).")),
+    ((), run.READING, RuntimeError("execution reverted: no such order")),
+    (("--send", "x"), run.TAKING_UP, RuntimeError(
+        "Order 7 ends too near to run: it is rejected, and request 9 was cancelled; its escrow is in your balance "
+        "inside the PoX.")),
 ], ids=["another wallet", "keys not held", "no such order", "rejected for its end"])
-def test_an_attach_session_that_raises_prints_its_error_and_the_keys_line(runs, capsys, error):
-    assert runs.attach(plan={"raise": {"attach_session": error}}) == 1
-    err = capsys.readouterr().err
-    assert err.endswith(f"ecld-run: {error}\necld-run: {run.NO_KEYS.format(o=7)}\n")
+def test_an_attach_session_that_raises_prints_its_error_and_no_line_after_it(runs, capsys, argv, line, error):
+    assert runs.attach(*argv, plan={"raise": {"attach_session": error}}) == 1
+    assert capsys.readouterr().err == f"ecld-run: {line.format(o=7)}\necld-run: {error}\n"
     assert _names()[-1] == "attach_session" and _no_handler_left()
+
+
+@pytest.mark.parametrize("argv, line", [((), run.READING), (("--send", "x"), run.TAKING_UP)],
+                         ids=["none of the flags", "--send"])
+def test_a_runner_whose_attach_session_takes_no_approve_ends_attach_over_the_type_error_with_no_call_of_a_handle(
+        runs, capsys, monkeypatch, argv, line):
+    def attach_session(self, order_id):
+        _Runner.calls.append(("attach_session", order_id))
+        return _Session(order_id=order_id)
+    monkeypatch.setattr("ethernity_cloud_runner_py.runner.EthernityCloudRunner",
+                        type("Runner", (_Runner,), {"attach_session": attach_session}))
+    assert runs.attach(*argv) == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[0] == f"ecld-run: {line.format(o=7)}" and len(lines) == 2
+    assert lines[1].startswith("ecld-run: ") and lines[1].endswith("got an unexpected keyword argument 'approve'")
+    assert _names() == ["init", "log", "key", "ipfs", "connect"] and _no_handler_left()
 
 
 @pytest.mark.parametrize("missing", ["attach_session", "handles"])
@@ -430,14 +490,20 @@ def test_an_interrupt_inside_attach_session_names_the_order_the_run_named(runs, 
 
 # ------------------------------------------------------------------ the runner's lines of attach_session
 
-def test_the_attach_s_line_stands_before_the_call_and_the_runner_s_line_once(runs, capsys):
-    plan = {"log": {"attach_session": [(logging.INFO, "Order 7 is approved.")]}}
-    assert runs.attach("--json", plan=plan) == 0
+@pytest.mark.parametrize("argv, line, level, told", [
+    (("--send", "x"), run.TAKING_UP, logging.INFO, "Order 7 is approved."),
+    ((), run.READING, logging.WARNING, "Order 7 waits for its approval and was not approved: its handle sends nothing "
+                                       "until the order is approved, which attach_session(7) does."),
+], ids=["--send", "none of the flags"])
+def test_the_attach_s_line_stands_before_the_call_and_the_runner_s_line_once(runs, capsys, argv, line, level, told):
+    plan = {"log": {"attach_session": [(level, told)]}}
+    assert runs.attach("--json", *argv, plan=plan) == 0
     out, err = capsys.readouterr()
-    assert err.count("Order 7 is approved.\n") == 1 and "Order 7 is approved." not in out
-    assert err.index(run.ATTACHING.format(o=7)) < err.index("Order 7 is approved.")
-    assert runs.attach(plan=plan) == 0
-    assert capsys.readouterr().out.count("Order 7 is approved.\n") == 1
+    assert err.count(f"{told}\n") == 1 and told not in out
+    assert err.index(line.format(o=7)) < err.index(told)
+    assert runs.attach(*argv, plan=plan) == 0
+    out, err = capsys.readouterr()
+    assert out.count(f"{told}\n") == 1 and told not in err and err.startswith(f"ecld-run: {line.format(o=7)}\n")
     assert _no_handler_left()
 
 
@@ -478,9 +544,11 @@ def test_attach_whose_second_send_raises_closes_after_the_first(runs):
 
 
 @pytest.mark.parametrize("flag, end", [("--close", "close"), ("--terminate", "terminate")])
-def test_attach_with_an_end_makes_it_whatever_the_sends_did(runs, flag, end):
+def test_attach_with_an_end_makes_it_whatever_the_sends_did(runs, capsys, flag, end):
     assert runs.attach("--send", "x", flag, plan={"raise": {"send_input": RuntimeError("refused")}}) == 1
-    assert _named(end) == [(end, True)]
+    assert _named("attach_session") == [("attach_session", 7, True)] and _named(end) == [(end, True)]
+    err = capsys.readouterr().err
+    assert err.startswith(f"ecld-run: {run.TAKING_UP.format(o=7)}\n") and run.READING.format(o=7) not in err
 
 
 # ------------------------------------------------------------------ keepOpen and a session that takes no input

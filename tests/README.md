@@ -601,10 +601,13 @@ row of a run that opened the session or whose `--attach` sent an input, the
 close row after an error whose reason says the session takes no input), two
 of `--close`, `--terminate` and `--keep-open` refused before a file is
 opened, a run of mode session with `--keep-open` and no `--send`, `--attach`
-(its calls in their order with none of the flags, its usage errors, an
-`attach_session` that raises, an interrupt inside it, the runner's lines of
-it, an error on a run that makes no end, `--json`'s inputs), `--sessions`,
-and the fixed texts letter for letter;
+(its calls in their order with none of the flags, `attach_session` asked to
+approve the order on a run given `--send` and to approve nothing on every
+other, `--close` and `--terminate` on an order that waits for its approval
+ending over the runner's error with nothing sent, its usage errors, an
+`attach_session` that raises and one that takes no `approve`, an interrupt
+inside it, the runner's lines of it, an error on a run that makes no end,
+`--json`'s inputs), `--sessions`, and the fixed texts letter for letter;
 `test_runner_names.py` holds each call, attribute and key of the runner
 `ecld-run` reads, and the stand-ins, to the runner's source at
 `RUNNER_COMMIT` of `tests/runner_checkout.py` (`git show` in the checkout

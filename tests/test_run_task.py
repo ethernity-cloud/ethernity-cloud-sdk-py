@@ -140,11 +140,11 @@ class _Runner:
     state, the result, the quote, and the passes of is_running() that answer
     true; run_session answers a _Session, after setting the ids "ids" of
     _Session.plan gives and raising its "raise" of run_session;
-    attach_session answers a _Session of the order, and list_sessions the
-    plan's "sessions", each unless the plan's "raise" names it. Its logger
-    passes every record; set_log_level records the word and, by `levels`,
-    sets no level, the ECLog figure of the word ("ecl") or the logging
-    module's level of that name ("logging")."""
+    attach_session, whose `approve` a call gives by name, answers a _Session
+    of the order, and list_sessions the plan's "sessions", each unless the
+    plan's "raise" names it. Its logger passes every record; set_log_level
+    records the word and, by `levels`, sets no level, the ECLog figure of the
+    word ("ecl") or the logging module's level of that name ("logging")."""
     calls = []
     run_args = None
     run_kwargs = None
@@ -205,8 +205,8 @@ class _Runner:
             raise fault
         return _Session()
 
-    def attach_session(self, order_id):
-        _Runner.calls.append(("attach_session", order_id))
+    def attach_session(self, order_id, *, approve):
+        _Runner.calls.append(("attach_session", order_id, approve))
         for level, message in _Session.plan.get("log", {}).get("attach_session", []):
             self.logger.log(level, message)
         fault = _Session.plan.get("raise", {}).get("attach_session")
