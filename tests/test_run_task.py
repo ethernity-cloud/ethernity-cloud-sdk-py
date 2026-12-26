@@ -7,13 +7,15 @@ over both) and the runner's settings each flag gives, under the runner's
 names. Without --bid-wei the bid is the runner's quote_task's, printed with
 the price and the escrow before the request, and a quote that fails says
 once that nothing was sent; a name of no network of this release and a
-network whose row holds no PoX end ecld-run before a key is asked for; with
---json the standard output holds the result's JSON alone; --timeout has no
-default. On a project that keeps saved state the payload of the project's
-own securelock is held to the form of the securelock's payload_form before a
-key is asked for and ends ecld-run with status 2 outside it. No chain and no
-network: the runner is replaced, and the runner's session module with it
-(_Session, the stand-in handle tests/test_run_session.py drives)."""
+network whose row holds no PoX end ecld-run before a key is asked for, and so
+do a loaded runner whose class lacks a call a task's run makes, with status
+2, and one that does not import, with status 1; with --json the standard
+output holds the result's JSON alone; --timeout has no default. On a project
+that keeps saved state the payload of the project's own securelock is held
+to the form of the securelock's payload_form before a key is asked for and
+ends ecld-run with status 2 outside it. No chain and no network: the runner
+is replaced, and the runner's session module with it (_Session, the stand-in
+handle tests/test_run_session.py drives)."""
 import json
 import logging
 import sys
@@ -490,6 +492,58 @@ def test_without_a_network_s_name_and_without_a_config_the_run_takes_the_bloxber
     assert _Runner.calls[0] == ("init", "BLOXBERG", "TESTNET") and _named("run") == [("run",)]
 
 
+# ------------------------------------------------------------- the runner the command loaded
+
+@pytest.fixture
+def keys(monkeypatch):
+    """The keys ecld-run asks for, recorded where each is asked."""
+    asked = []
+    monkeypatch.setattr(run, "_resolve_private_key", lambda cfg: asked.append(cfg) or KEY)
+    return asked
+
+
+def _runner_without(monkeypatch, call):
+    """Has the command load the stand-in runner's class without `call`."""
+    monkeypatch.setattr("ethernity_cloud_runner_py.runner.EthernityCloudRunner",
+                        type("Runner", (_Runner,), {call: None}))
+
+
+@pytest.mark.parametrize("call", list(run.RUNNER_TASK_CALLS))
+def test_a_runner_s_class_without_a_call_of_a_task_s_run_ends_it_with_status_2_before_a_key_naming_it(
+        ecld_run, capsys, monkeypatch, keys, call):
+    _runner_without(monkeypatch, call)
+    assert ecld_run() == 2
+    out, err = capsys.readouterr()
+    assert err == f"ecld-run: {run.RUNNER_LACKS.format(call=call)}\n" and out == ""
+    assert _Runner.calls == [] and keys == []
+
+
+def test_a_runner_s_module_that_does_not_import_ends_a_task_s_run_with_status_1_before_a_key(ecld_run, capsys,
+                                                                                           monkeypatch, keys):
+    monkeypatch.setitem(sys.modules, "ethernity_cloud_runner_py.runner", None)
+    assert ecld_run() == 1
+    out, err = capsys.readouterr()
+    assert err.startswith(f"ecld-run: {run.NO_RUNNER}: ") and err.count("\n") == 1 and out == ""
+    assert _Runner.calls == [] and keys == []
+
+
+def test_a_runner_s_class_without_quote_task_serves_a_run_given_a_bid(ecld_run, monkeypatch, keys):
+    _runner_without(monkeypatch, "quote_task")
+    assert ecld_run("--bid-wei", "7") == 0
+    assert _named("run") == [("run",)] and _resources()["max_price_per_cu_hour_wei"] == 7 and len(keys) == 1
+
+
+def test_a_runner_s_class_without_set_log_level_serves_a_run(ecld_run, monkeypatch, keys):
+    _runner_without(monkeypatch, "set_log_level")
+    assert ecld_run() == 0
+    assert [call[0] for call in _Runner.calls] == ["init", "key", "ipfs", "connect", "quote", "run"] and len(keys) == 1
+
+
+def test_a_session_module_that_does_not_import_leaves_a_task_s_run_as_it_is(ecld_run, monkeypatch, keys):
+    monkeypatch.setitem(sys.modules, "ethernity_cloud_runner_py.session", None)
+    assert ecld_run() == 0 and _named("run") == [("run",)] and len(keys) == 1
+
+
 # ------------------------------------------------------------- the storage, --json, --timeout
 
 def test_without_an_ipfs_api_nothing_is_sent(ecld_run, capsys):
@@ -721,7 +775,8 @@ def saved_state_project(ecld_run, tmp_path, monkeypatch):
 @pytest.mark.parametrize("payload", ["import os", "hello(open('x').read())", "f()", "hello('a'); hello('b')"])
 @pytest.mark.parametrize("securelock", [[], ["--securelock", "demo"]], ids=["the project's own", "named as its own"])
 def test_a_payload_outside_the_form_of_a_dapp_with_saved_state_ends_2_before_a_key_or_the_runner(
-        saved_state_project, capsys, payload, securelock):
+        saved_state_project, capsys, monkeypatch, payload, securelock):
+    monkeypatch.setitem(sys.modules, "ethernity_cloud_runner_py.runner", None)
     assert saved_state_project(*securelock, payload) == 2
     out, err = capsys.readouterr()
     assert err == NOT_ONE_CALL and out == ""

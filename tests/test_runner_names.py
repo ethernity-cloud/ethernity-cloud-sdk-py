@@ -248,7 +248,9 @@ def test_the_handle_s_class_defines_each_call_of_a_session_and_takes_its_argumen
     assert binds(methods[name], positional, names)
 
 
-def test_the_command_s_names_of_the_calls_a_session_asks_are_the_held_ones():
+def test_the_command_s_names_of_the_calls_a_task_and_a_session_ask_are_the_held_ones():
+    unasked = ("__init__", "set_log_level")
+    assert run.RUNNER_TASK_CALLS == tuple(name for name, _, _ in TASK_CALLS if name not in unasked)
     held = {name for name, _, _ in TASK_CALLS + RUNNER_SESSION_CALLS}
     for asked in (run.RUNNER_SESSION_CALLS, run.RUNNER_ATTACH_CALLS, run.RUNNER_SESSIONS_CALLS):
         assert set(asked) <= held

@@ -99,6 +99,9 @@ class Runner:
     def get_state(self):
         return {"progress": "WAITING_FOR_NODE", "status": "RUNNING"}
 
+    def get_result(self):
+        return None
+
 
 runner_module.EthernityCloudRunner = Runner
 package = types.ModuleType("ethernity_cloud_runner_py")

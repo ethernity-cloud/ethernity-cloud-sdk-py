@@ -557,7 +557,10 @@ release's.
   commits and new keys. A request of mode `task` is sent through the runner's
   `run()`. A name of no network of this release, and a network whose row
   holds no PoX, end `ecld-run` with status 1 before a key is asked for, over
-  the sentence `ecld-build` and `ecld-publish` print of it.
+  the sentence `ecld-build` and `ecld-publish` print of it. A loaded runner
+  that lacks a call a task's run makes (`quote_task` only without
+  `--bid-wei`) ends the run with status 2 before a key is asked for, over a
+  line that names the call.
 
   A session: the mode `session` (`--mode session`, `EXEC_MODE`, or the
   `mode` of the `EXECUTION` block) sends the request through the runner's

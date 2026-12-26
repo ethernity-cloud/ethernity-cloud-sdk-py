@@ -76,10 +76,9 @@ Before a key is asked for a session's run is refused with two of --close,
 --terminate and --keep-open, with --input or --input-text, without --send
 where it is to end its session, with more inputs than the schema gives
 session.expectedInputs at the most, with more input rows than the request
-buys (relays/h x durationHours, one kept for the close row), outside a
-session's form of payload_form on a dApp that keeps saved state, and where
-the runner this command loaded holds no call its road makes (_loaded_runner).
-The runner's lines of INFO and above are printed as the run goes
+buys (relays/h x durationHours, one kept for the close row), and outside a
+session's form of payload_form on a dApp that keeps saved state. The
+runner's lines of INFO and above are printed as a session's run goes
 (_RunnerLines); what an end bills is the runner's to say. Once the handle
 is made the order's line names the order, and the note of a run of mode
 session what takes it up; a run of mode session that ends before the
@@ -88,6 +87,15 @@ runner answered a handle names the request or the order the runner read
 --attach over the runner's message alone, and a handle of another order
 than the one --attach names ends it with no call of that handle
 (OTHER_ORDER).
+
+Before a key is asked for, the runner this command loaded is held to the
+calls of the run (_held_runner): on a task's run to those it makes
+(RUNNER_TASK_CALLS; quote_task only without --bid-wei), on each road of a
+session to those its constants name (RUNNER_SESSION_CALLS,
+RUNNER_ATTACH_CALLS or RUNNER_SESSIONS_CALLS, and HANDLE_CALLS or
+ATTACH_HANDLE_CALLS of the session's class). A runner that lacks one of them
+ends the run with status 2 (RUNNER_LACKS), one that does not import with
+status 1 (NO_RUNNER).
 
 The resources are the flat cpu, memory, storage and bandwidth, the execution
 and the runner's settings (ethernity-cloud-runner-py request_terms.SETTINGS)
@@ -130,8 +138,8 @@ Exit code 0 on a SUCCESS task result, and on a session's run whose inputs
 were each answered by an output of status ok with its object opened and,
 where the run made an end, whose summary was read (with success true after
 a close row), 1 otherwise, 2 for a usage error and for a payload outside its
-form, inputs the request does not take and a runner that holds no call a
-session's road makes, 130 at an interrupt.
+form, inputs the request does not take and a loaded runner that lacks a call
+the run asks of it, 130 at an interrupt.
 """
 
 import argparse
@@ -158,16 +166,17 @@ SECURELOCK_PROTOCOL_VERSION = "v3"
 # The lines of a session's run, each written as `ecld-run: <text>` on the
 # error output. A session's payload outside the form on a dApp that keeps
 # saved state; inputs the rows the request buys do not take, the close row's
-# place kept among them; more inputs than a session takes; a call or the
-# class the loaded runner lacks.
+# place kept among them; more inputs than a session takes.
 SESSION_FORM = ("this dApp keeps saved state: a session's payload names its input handler, a function of "
                 "src/serverless/backend.py: ecld.on_input = handler. Nothing was sent.")
 ROWS_BOUGHT = ("the inputs given and the place kept for the close row need more input rows than this request buys: "
                "{k} + 1 against {r} x {h} = {n} in each direction. Raise --relays-per-hour or, where it is not "
                "given, --expected-inputs. Nothing was sent.")
 MESSAGES_MOST = "a session takes {m} inputs at the most, and {k} were given. Nothing was sent."
-RUNNER_LACKS = ("the runner this command loaded holds no {call}(): a session through ecld-run needs a newer "
-                "ethernity-cloud-runner-py. Nothing was sent.")
+# The line of a call, or of the session's class, the loaded runner lacks: of
+# a task's run and of each road of a session.
+RUNNER_LACKS = ("the runner this command loaded holds no {call}(): ecld-run needs a newer ethernity-cloud-runner-py. "
+                "Nothing was sent.")
 # A wait for an answer that ended without one.
 NO_ANSWER = "input {i} (row {p}) has no answer after {t} s of chain time: no further input is sent."
 # What a run of --attach does (ATTACH_DOES) and the ways on of a session
@@ -243,6 +252,12 @@ ATTACH_HELP = ("take up session order ORDER_ID of this wallet in the place of op
                + ATTACH_DOES.replace("{o}", "ORDER_ID") + " The runner terminates an order whose program ended before "
                "its session opened, at the read that gives its notice")
 
+# The calls of the runner's class a task's run makes, in their order, asked
+# of that class before a key is asked for, quote_task only of a run given no
+# --bid-wei. set_log_level, whose failure the run passes over, is not among
+# them.
+RUNNER_TASK_CALLS = ("set_private_key", "set_storage_ipfs", "connect", "quote_task", "run", "is_running", "get_state",
+                     "get_result")
 # The class of the runner's session module, and the calls each road of a
 # session asks of the runner's class and of that class before a key is
 # asked for.
@@ -619,18 +634,21 @@ def _rows_refusal(count, relays_per_hour, hours):
     return None
 
 
-def _loaded_runner(runner_calls, handle_calls):
+def _loaded_runner(runner_calls, handle_calls=None):
     """(EthernityCloudRunner of the runner this command loaded, None) where
-    that class holds each call of `runner_calls` and the class SESSION_CLASS
-    of the runner's session module each call of `handle_calls`; else (None,
-    the RUNNER_LACKS line of the first call, or of the class, it lacks).
-    Raises the error of the runner's module or its session module that does
-    not import."""
+    that class holds each call of `runner_calls` and, on a road of a session,
+    the class SESSION_CLASS of the runner's session module each call of
+    `handle_calls`; else (None, the RUNNER_LACKS line of the first call, or
+    of the class, it lacks). With no `handle_calls`, a task's run, the
+    session module is not imported. Raises the error of a module of the
+    runner that does not import."""
     from ethernity_cloud_runner_py.runner import EthernityCloudRunner
-    handle_module = importlib.import_module("ethernity_cloud_runner_py.session")
+    handle_module = None if handle_calls is None else importlib.import_module("ethernity_cloud_runner_py.session")
     for call in runner_calls:
         if not callable(getattr(EthernityCloudRunner, call, None)):
             return None, RUNNER_LACKS.format(call=call)
+    if handle_calls is None:
+        return EthernityCloudRunner, None
     handle_class = getattr(handle_module, SESSION_CLASS, None)
     if not inspect.isclass(handle_class):
         return None, RUNNER_LACKS.format(call=SESSION_CLASS)
@@ -1146,11 +1164,12 @@ def _run_network(args, parser, cfg):
     return member, _resolve_network(args.network, cfg, member)
 
 
-def _session_runner(runner_calls, handle_calls):
+def _held_runner(runner_calls, handle_calls=None):
     """(EthernityCloudRunner of the loaded runner, None) where it holds the
-    calls (_loaded_runner), else (None, the exit status) once the line of
-    the runner's module that does not import (status 1) or of the call it
-    lacks (status 2) is printed."""
+    calls of the run (_loaded_runner), a task's with no `handle_calls` or a
+    road of a session's, else (None, the exit status) once the line of the
+    runner's module that does not import (status 1) or of the call it lacks
+    (status 2) is printed."""
     try:
         runner_class, lacks = _loaded_runner(runner_calls, handle_calls)
     except Exception as e:
@@ -1175,7 +1194,7 @@ def _attach_main(args, parser, out, ipfs_token):
         run_execution = _build_execution(args, cfg, os.environ)
     except execution.ExecutionError as e:
         parser.error(str(e))
-    runner_class, status = _session_runner(RUNNER_ATTACH_CALLS, ATTACH_HANDLE_CALLS)
+    runner_class, status = _held_runner(RUNNER_ATTACH_CALLS, ATTACH_HANDLE_CALLS)
     if runner_class is None:
         return status
     try:
@@ -1197,7 +1216,7 @@ def _sessions_main(args, parser, out):
     if found is None:
         return 1
     _, network = found
-    runner_class, status = _session_runner(RUNNER_SESSIONS_CALLS, HANDLE_CALLS)
+    runner_class, status = _held_runner(RUNNER_SESSIONS_CALLS, HANDLE_CALLS)
     if runner_class is None:
         return status
     try:
@@ -1308,12 +1327,16 @@ def main(argv=None):
         if refused is not None:
             print(f"ecld-run: {refused}", file=sys.stderr, flush=True)
             return 2
-        runner_class, status = _session_runner(RUNNER_SESSION_CALLS, HANDLE_CALLS)
-        if runner_class is None:
-            return status
-    elif own_form and _outside_the_form(code):
-        print(f"ecld-run: {NOT_ONE_CALL}", file=sys.stderr, flush=True)
-        return 2
+        runner_class, status = _held_runner(RUNNER_SESSION_CALLS, HANDLE_CALLS)
+    else:
+        if own_form and _outside_the_form(code):
+            print(f"ecld-run: {NOT_ONE_CALL}", file=sys.stderr, flush=True)
+            return 2
+        # A run given --bid-wei asks no quote.
+        calls = [call for call in RUNNER_TASK_CALLS if call != "quote_task" or args.bid_wei is None]
+        runner_class, status = _held_runner(calls)
+    if runner_class is None:
+        return status
 
     try:
         private_key = _resolve_private_key(cfg)
@@ -1338,13 +1361,7 @@ def main(argv=None):
 
     # ---- drive the runner ----
     try:
-        from ethernity_cloud_runner_py.runner import EthernityCloudRunner
-    except Exception as e:
-        print(f"ecld-run: {NO_RUNNER}: {e}", file=sys.stderr)
-        return 1
-
-    try:
-        runner = EthernityCloudRunner(network_name, network_type)
+        runner = runner_class(network_name, network_type)
         try:
             runner.set_log_level(args.log_level)
         except Exception:

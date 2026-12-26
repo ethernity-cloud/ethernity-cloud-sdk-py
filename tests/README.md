@@ -575,10 +575,14 @@ runner's `quote_task` without `--bid-wei`, `--json` and `--timeout`, the
 execution flags over the `EXEC_*` variables over the `.config.json` block,
 the usage error of an unknown option or `EXEC_*` variable, a quote that
 fails saying once that nothing was sent, a network of no row of this release
-or whose row holds no PoX ending with status 1 before a key is read, on a
+or whose row holds no PoX ending with status 1 before a key is read, a
+loaded runner without a call a task's run makes ending with status 2 before
+a key is read and one that does not import with status 1 (a class without
+`quote_task` serving a run given `--bid-wei`; one without `set_log_level`
+and a session module that does not import leaving a run as it is), on a
 project that keeps saved state a payload of the project's own securelock
 outside the form ending with status 2 before a key is read or the runner
-made (one inside it sent, a script sent without saved state, with another
+loaded (one inside it sent, a script sent without saved state, with another
 dApp's securelock or without a `.config.json`), and the signal handlers
 installed; its stand-ins, the runner, the runner's session module and the
 handle (`_Session`), are those `test_run_session.py` drives a session over:

@@ -73,8 +73,8 @@ def test_the_lines_of_a_session_s_run_stand_letter_for_letter():
         "--expected-inputs. Nothing was sent.")
     assert run.MESSAGES_MOST == "a session takes {m} inputs at the most, and {k} were given. Nothing was sent."
     assert run.RUNNER_LACKS == (
-        "the runner this command loaded holds no {call}(): a session through ecld-run needs a newer "
-        "ethernity-cloud-runner-py. Nothing was sent.")
+        "the runner this command loaded holds no {call}(): ecld-run needs a newer ethernity-cloud-runner-py. "
+        "Nothing was sent.")
     assert run.NO_ANSWER == "input {i} (row {p}) has no answer after {t} s of chain time: no further input is sent."
     assert run.INTERRUPTED_SESSION == (
         "if this run had handed over its request, it may be on the chain with its escrow: the runner's "
