@@ -616,14 +616,15 @@ release's.
   hours, or rejects it where its end lies too near to run, and the runner
   says what became of its request. The runner's
   `cancel_request(<request id>)` returns the escrow of an order that waits
-  for its approval without approving it. The summary of a session whose
-  inputs are closed, or that has ended, is printed by
-  `--attach <order id> --close`, which sends it no close row. The runner
-  terminates an order whose program ended before its session opened at the
-  read that gives its notice, on a run that makes no end as well. The
-  state's line shows `get_status()`'s `session_status`, the number the PoX's
-  `sessionOf` gives: 0 a session with no start, 1 running, 2 running with
-  its inputs closed, 3 closed.
+  for its approval without approving it. A handle of another order than the
+  one named ends the run with status 1: the run sends that order nothing and
+  makes no end of it. The summary of a session whose inputs are closed, or
+  that has ended, is printed by `--attach <order id> --close`, which sends
+  it no close row. The runner terminates an order whose program ended before
+  its session opened at the read that gives its notice, on a run that makes
+  no end as well. The state's line shows `get_status()`'s `session_status`,
+  the number the PoX's `sessionOf` gives: 0 a session with no start, 1
+  running, 2 running with its inputs closed, 3 closed.
 
   `--sessions` lists, through the runner's `list_sessions()`, the session
   requests of this wallet whose order is processing among the requests the

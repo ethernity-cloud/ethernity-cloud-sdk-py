@@ -84,8 +84,10 @@ The runner's lines of INFO and above are printed as the run goes
 is made the order's line names the order, and the note of a run of mode
 session what takes it up; a run of mode session that ends before the
 runner answered a handle names the request or the order the runner read
-(_left_before_the_handle), and an error of attach_session() ends a run of
---attach over the runner's message alone.
+(_left_before_the_handle), an error of attach_session() ends a run of
+--attach over the runner's message alone, and a handle of another order
+than the one --attach names ends it with no call of that handle
+(OTHER_ORDER).
 
 The resources are the flat cpu, memory, storage and bandwidth, the execution
 and the runner's settings (ethernity-cloud-runner-py request_terms.SETTINGS)
@@ -196,10 +198,13 @@ ORDER_LEFT = ("the runner read order {o} as placed on request {id} of this run, 
               "the request still stands on the chain it holds its escrow, which the runner's cancel_request({id}) "
               "returns while the request has no running order. " + ATTACH_DOES)
 # The line before attach_session() is called: of a run given no --send, and
-# of a run given one.
+# of a run given one; the line where the handle it answered is of order `h`
+# and the run named order `o`.
 READING = "reading order {o}: the runner's attach_session is asked to approve nothing."
 TAKING_UP = ("taking up order {o}: the runner's attach_session approves the order where it still waits for its "
              "approval, which then runs and is paid by its hours, or rejects it where its end lies too near to run.")
+OTHER_ORDER = ("the runner gave a handle of order {h} where this run named order {o}: this run sends that order "
+               "nothing and makes no end of it.")
 # The interrupt of a session's run before the runner read a request's id;
 # the clause before the line of what an interrupt leaves.
 INTERRUPTED_SESSION = ("if this run had handed over its request, it may be on the chain with its escrow: the "
@@ -932,9 +937,10 @@ def _take_up(args, out, runner_class, network, keep_open, private_key, ipfs_toke
     """A run of --attach: the runner constructed with its lines shown, its
     key, its storage, connect(), the attach's line, attach_session() of the
     order --attach names, asked to approve it where the run was given --send
-    and to approve nothing otherwise, and the road of its handle
-    (_SessionRun.taken_up); an error of attach_session() is printed with no
-    line after it. Answers the exit status."""
+    and to approve nothing otherwise, the handle held to that order, and the
+    road of the handle (_SessionRun.taken_up). An error of attach_session()
+    and the line of a handle of another order (OTHER_ORDER) are printed with
+    no line after them. Answers the exit status."""
     runner = handler = run = None
     try:
         runner = runner_class(*network)
@@ -948,6 +954,9 @@ def _take_up(args, out, runner_class, network, keep_open, private_key, ipfs_toke
             session = runner.attach_session(args.attach, approve=approve)
         except Exception as e:
             print(f"ecld-run: {e}", file=sys.stderr, flush=True)
+            return 1
+        if session.order_id != args.attach:
+            print(f"ecld-run: {OTHER_ORDER.format(h=session.order_id, o=args.attach)}", file=sys.stderr, flush=True)
             return 1
         run = _SessionRun(args, out, session)
         return run.taken_up(args.send or [], keep_open)

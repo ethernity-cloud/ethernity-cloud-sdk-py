@@ -605,7 +605,8 @@ opened, a run of mode session with `--keep-open` and no `--send`, `--attach`
 approve the order on a run given `--send` and to approve nothing on every
 other, `--close` and `--terminate` on an order that waits for its approval
 ending over the runner's error with nothing sent, its usage errors, an
-`attach_session` that raises and one that takes no `approve`, an interrupt
+`attach_session` that raises, one that takes no `approve` and one that
+answers a handle of another order, of which no call is made, an interrupt
 inside it, the runner's lines of it, an error on a run that makes no end,
 `--json`'s inputs), `--sessions`, and the fixed texts letter for letter;
 `test_runner_names.py` holds each call, attribute and key of the runner

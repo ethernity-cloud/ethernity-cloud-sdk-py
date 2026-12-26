@@ -64,7 +64,8 @@ class _Session:
     a poll_outputs adds; "remaining", "status", "summary"; "raise", {call:
     an error, or a list of errors and None, one a call}; "log", {call:
     [(level, message)]} the runner's logger takes inside the call;
-    "handles", what handles() answers."""
+    "handles", what handles() answers; "order", the order of the handle
+    attach_session answers, in the place of the one named."""
     plan = {}
 
     def __init__(self, order_id=7, request_id=9):
@@ -141,10 +142,11 @@ class _Runner:
     true; run_session answers a _Session, after setting the ids "ids" of
     _Session.plan gives and raising its "raise" of run_session;
     attach_session, whose `approve` a call gives by name, answers a _Session
-    of the order, and list_sessions the plan's "sessions", each unless the
-    plan's "raise" names it. Its logger passes every record; set_log_level
-    records the word and, by `levels`, sets no level, the ECLog figure of the
-    word ("ecl") or the logging module's level of that name ("logging")."""
+    of the plan's "order", else of the order named, and list_sessions the
+    plan's "sessions", each unless the plan's "raise" names it. Its logger
+    passes every record; set_log_level records the word and, by `levels`,
+    sets no level, the ECLog figure of the word ("ecl") or the logging
+    module's level of that name ("logging")."""
     calls = []
     run_args = None
     run_kwargs = None
@@ -212,7 +214,7 @@ class _Runner:
         fault = _Session.plan.get("raise", {}).get("attach_session")
         if fault is not None:
             raise fault
-        return _Session(order_id=order_id)
+        return _Session(order_id=_Session.plan.get("order", order_id))
 
     def list_sessions(self, hours=None):
         _Runner.calls.append(("list_sessions",))

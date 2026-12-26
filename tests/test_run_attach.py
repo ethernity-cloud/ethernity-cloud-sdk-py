@@ -122,6 +122,8 @@ def test_the_texts_of_a_session_s_ends_stand_letter_for_letter():
     assert run.TAKING_UP == (
         "taking up order {o}: the runner's attach_session approves the order where it still waits for its approval, "
         "which then runs and is paid by its hours, or rejects it where its end lies too near to run.")
+    assert run.OTHER_ORDER == ("the runner gave a handle of order {h} where this run named order {o}: this run sends "
+                               "that order nothing and makes no end of it.")
     assert run.CLOSE_HELP == (
         "end the session by its close row after the inputs --send gives, whatever session.keepOpen says: the "
         "session takes no further input, the inputs sent before it are served and the summary, which names the "
@@ -465,6 +467,19 @@ def test_a_runner_whose_attach_session_takes_no_approve_ends_attach_over_the_typ
     assert lines[0] == f"ecld-run: {line.format(o=7)}" and len(lines) == 2
     assert lines[1].startswith("ecld-run: ") and lines[1].endswith("got an unexpected keyword argument 'approve'")
     assert _names() == ["init", "log", "key", "ipfs", "connect"] and _no_handler_left()
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["lines", "--json"])
+@pytest.mark.parametrize("argv", [(), ("--send", "x"), ("--close",), ("--terminate",)],
+                         ids=["none of the flags", "--send", "--close", "--terminate"])
+def test_a_handle_of_another_order_ends_attach_with_no_call_of_the_handle_and_no_end(runs, capsys, argv, as_json):
+    assert runs.attach(*argv, *(["--json"] if as_json else []), plan={"order": 9}) == 1
+    assert _names()[-1] == "attach_session" and _no_handler_left()
+    out, err = capsys.readouterr()
+    assert err.endswith("\necld-run: the runner gave a handle of order 9 where this run named order 7: this run sends "
+                        "that order nothing and makes no end of it.\n")
+    assert "this run leaves order" not in err and "ending    :" not in out + err
+    assert out == ("" if as_json else "network   : BLOXBERG_TESTNET\n")
 
 
 @pytest.mark.parametrize("missing", ["attach_session", "handles"])
