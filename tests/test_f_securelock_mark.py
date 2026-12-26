@@ -28,13 +28,15 @@ import pytest
 
 from tests.f_session_support import CLOCK, CLOCK_END, CLOCK_TEXT, MARK, load_modules, session_env
 from tests.litvm_checkout import suite2_spec
-from tests.securelock_main import CLOCK as MAIN_CLOCK, CLOCK_BLOCK, CLOCK_HASH, ORDER_ID, run_main
+from tests.securelock_main import CLOCK as MAIN_CLOCK, CLOCK_BLOCK, CLOCK_HASH, ORDER_ID, checksum, run_main
 
 RECORDING = "record_program_start()\necld.result('done')\n"
 HANDLER = "record_program_start()\necld.on_input = lambda data: 'answer:' + data\n"
 INPUT = "the input"
 SESSION = {"order_id": ORDER_ID, "close_after_seconds": 5, "max_messages": 8}
 CONTROL = "session.control.securelock"
+# A request digest key task.securelock does not carry.
+OTHER_KEY = bytes(range(32))
 # The objects the securelock writes that are none of the hand-over's ECH2
 # objects.
 NOT_BACK = {"cert.pem", "securelock.ready", "securelock.heartbeat"}
@@ -104,10 +106,23 @@ def test_a_clock_the_securelock_refuses_ends_the_task_under_code_20_with_no_mark
 ENDS = {
     "the payload does not open": (dict(flip=("payload.securelock",)), "20", "INVALID PAYLOAD SIGNATURE"),
     "the input does not open": (dict(flip=("input.securelock",)), "20", "INVALID INPUT SIGNATURE"),
-    "the payload's checksum": (dict(checksums=(sha("another payload"), sha(INPUT))), "6",
-                               "PAYLOAD CHECKSUM DOESN'T MATCH"),
-    "the input's checksum": (dict(checksums=(sha(RECORDING), sha("another input"))), "7",
-                             "INPUT CHECKSUM DOESN'T MATCH"),
+    "the payload's checksum": (dict(checksums=(checksum("payload", "another payload"), checksum("input", INPUT))),
+                               "6", "PAYLOAD CHECKSUM DOESN'T MATCH"),
+    "the input's checksum": (dict(checksums=(checksum("payload", RECORDING), checksum("input", "another input"))),
+                             "7", "INPUT CHECKSUM DOESN'T MATCH"),
+    "the payload's SHA-256": (dict(checksums=(sha(RECORDING), checksum("input", INPUT))), "6",
+                              "PAYLOAD CHECKSUM DOESN'T MATCH"),
+    "the input's SHA-256": (dict(checksums=(checksum("payload", RECORDING), sha(INPUT))), "7",
+                            "INPUT CHECKSUM DOESN'T MATCH"),
+    "digests made under another key": (dict(checksums=(checksum("payload", RECORDING, OTHER_KEY),
+                                                       checksum("input", INPUT, OTHER_KEY))), "6",
+                                       "PAYLOAD CHECKSUM DOESN'T MATCH"),
+    "the input's digest made under another key": (dict(checksums=(checksum("payload", RECORDING),
+                                                                  checksum("input", INPUT, OTHER_KEY))), "7",
+                                                  "INPUT CHECKSUM DOESN'T MATCH"),
+    "the payload's digest under the input's label": (dict(checksums=(checksum("input", RECORDING),
+                                                                     checksum("input", INPUT))), "6",
+                                                     "PAYLOAD CHECKSUM DOESN'T MATCH"),
     "a payload that is no UTF-8": (dict(payload=b"\xff"), "6", "PAYLOAD DOES NOT DECRYPT TO UTF-8 TEXT"),
     "an input that is no UTF-8": (dict(input_data=b"\xc3\x28"), "7", "INPUT DOES NOT DECRYPT TO UTF-8 TEXT"),
     "session.config does not open": (dict(payload=HANDLER, session=SESSION, flip=("session.config.securelock",)),

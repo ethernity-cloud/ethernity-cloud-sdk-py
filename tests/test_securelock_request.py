@@ -5,12 +5,14 @@ suite 2 taken, `v4:` for a payload and an input and `v4s:` for an input that
 opens a session, which the input string alone tells; every string of
 another suite refused; requestStrings: the checksum 64 hex digits of either
 case, 0x before them or not, else none, nothing trimmed, the file's vectors
-read and each of its cases ended at the securelock's checksum_end as the
-trustedzone ends it), and the stored PoX ABI (securelock src
-abi/etnyImplementationV2.abi): the release's getDORequestStamp and
-DORequestData fragments of abi/EthernityImplementationV2_2_0.json at
-SOURCE_COMMIT, its _getOrder, and no _getDORequestMetadata. The read itself
-(request_strings, load_order_metadata) is test_f_securelock_boot.py's."""
+read and each of its fourteen cases ended at the securelock's checksum_end
+and validate_client_payload as the trustedzone ends it, under the request
+digest key of spec/proof-tags.json's vectors), and the stored PoX ABI
+(securelock src abi/etnyImplementationV2.abi): the release's
+getDORequestStamp and DORequestData fragments of
+abi/EthernityImplementationV2_2_0.json at SOURCE_COMMIT, its _getOrder, and
+no _getDORequestMetadata. The read itself (request_strings,
+load_order_metadata) is test_f_securelock_boot.py's."""
 import importlib
 import json
 import sys
@@ -108,32 +110,49 @@ def test_the_checksum_s_form_is_the_file_s(models):
         assert metadata.session is vector["string"].startswith("v4s:"), vector["name"]
 
 
-def _checker(models, payload, input_string):
-    """EtnySecureLock's checksum_end over the request's two strings."""
+def _checker(models, payload, input_string, handed, key):
+    """EtnySecureLock's checksum_end and validate_client_payload over the
+    request's two strings and the plaintexts `handed` by their objects'
+    names, the request digest key a bytearray of its own of `key`."""
     from tests.test_f_securelock_boot import _compile
-    cls = _compile(["checksum_end", "compute_sha256_checksum"],
-                   namespace={"hashlib": __import__("hashlib"),
+    names = SimpleNamespace(payload="payload.securelock", input="input.securelock")
+    cls = _compile(["checksum_end", "validate_client_payload", "drop_request_digest_key", "wipe", "handed_text"],
+                   stub_methods=["def __handed_object(self, name, refusal):\n    return self.handed[name]\n"],
+                   namespace={"task_digest": importlib.import_module("task_digest"), "NAMES": names,
                               "TaskStatus": SimpleNamespace(PAYLOAD_CHECKSUM_ERROR=6, INPUT_CHECKSUM_ERROR=7)})
     app = cls.__new__(cls)
     app._metadata = SimpleNamespace(payload_metadata_obj=models.Suite2Metadata(payload),
                                     input_metadata_obj=models.Suite2Metadata(input_string))
+    app.handed, app.request_digest_key = handed, bytearray(key)
+    app.is_valid_client_data, app.task_code, app.task_result = False, None, None
     return app
 
 
 def test_the_securelock_ends_each_case_of_the_file_as_the_trustedzone_does(models):
     strings = suite2_spec("reserved-prefixes.json")["requestStrings"]
+    key = bytes.fromhex(suite2_spec("proof-tags.json")["vectors"]["requestDigestKey"]["key"].removeprefix("0x"))
     plaintexts = {vector["kind"]: vector["plaintext"] for vector in strings["vectors"]
                   if vector["name"] in ("payload", "input")}
     cases = strings["cases"]["cases"]
-    assert len(cases) == 12
+    assert len(cases) == 14
+    ends = {}
     for case in cases:
-        app = _checker(models, case["payload"], case["input"])
         payload = plaintexts["payload"].encode("utf-8")
         # The trustedzone hands over the input's plaintext where the string
         # names a file, and an empty one where it names none.
         given = models.Suite2Metadata(case["input"])
         input_data = plaintexts["input"].encode("utf-8") if given.ipfs_hash else b""
-        end = app.checksum_end(payload, input_data)
+        handed = {"payload.securelock": payload, "input.securelock": input_data}
+        end = _checker(models, case["payload"], case["input"], handed, key).checksum_end(payload, input_data)
+        app = _checker(models, case["payload"], case["input"], handed, key)
+        held = app.request_digest_key
+        app.validate_client_payload()
+        assert app.request_digest_key is None and len(held) == 32 and not any(held), case["name"]
+        assert (app.task_code, app.task_result) == (end or (None, None)), case["name"]
+        assert app.is_valid_client_data is (end is None), case["name"]
+        if end is None:
+            assert (app.payload_data, app.input_data) == (plaintexts["payload"], input_data.decode("utf-8"))
+        ends[case["name"]] = end
         if all(case["facts"].values()):
             assert end == (None if case["ends"] is None else (case["ends"]["code"], case["ends"]["text"])), case["name"]
         else:
@@ -142,6 +161,9 @@ def test_the_securelock_ends_each_case_of_the_file_as_the_trustedzone_does(model
             # CID): the securelock is handed nothing, and its own reading of
             # the same strings runs nothing either.
             assert case["ends"]["code"] in (32, 45) and end is not None, case["name"]
+    assert {name for name, end in ends.items() if end is None} == {"input-v4-colon", "checksum-0x-upper-case"}
+    assert ends["payload-sha256-of-its-plaintext"] == (6, "PAYLOAD CHECKSUM DOESN'T MATCH")
+    assert ends["input-sha256-of-the-empty-string"] == (7, "INPUT CHECKSUM DOESN'T MATCH")
 
 
 def test_the_stored_pox_abi_holds_the_release_s_reads_of_a_request_and_not_get_do_request_metadata():

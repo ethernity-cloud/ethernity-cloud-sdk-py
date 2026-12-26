@@ -23,8 +23,9 @@ while the template's securelock runs as its __main__ block:
 
 The template runs over one order through tests/securelock_main.py's
 run_main, whose store plays the trustedzone of the hand-over of suite 2. No
-key of the hand-over (the seed, the PSK, Kf, Kb) is written either, and of
-the mark of the program's start nothing but its block's number. The last
+key of the hand-over (the seed, the PSK, Kf, Kb, the request digest key) is
+written either, nor a digest of the payload or of the input, and of the mark
+of the program's start nothing but its block's number. The last
 tests read the template and its modules: they write to stdout and stderr
 only through the logging module and print() at the places KNOWN_PRINTS
 names, and no comment holds a print or logging call."""
@@ -40,7 +41,8 @@ import warnings
 import pytest
 
 from tests.f_session_support import SRC
-from tests.securelock_main import CHALLENGE, CLOCK_BLOCK, CLOCK_HASH, KEY_TEXT, ORDER_ID, SL_SEED, captured, run_main
+from tests.securelock_main import (CHALLENGE, CLOCK_BLOCK, CLOCK_HASH, KEY_TEXT, ORDER_ID, REQUEST_KEY, SL_SEED, captured,
+                                   run_main)
 
 PAYLOAD_MARK = "zq9PAYLOADsecret"
 INPUT = "zq9INPUTsecret"
@@ -75,9 +77,11 @@ def _result_line(code, text):
 
 
 def _secrets_of(run):
-    """SECRETS, the keys of the run's hand-over and the hash of its clock."""
-    keys = [run.keys.psk.hex(), SL_SEED.hex()] + [key.hex() for key in (run.keys.kf, run.keys.kb) if key]
-    return SECRETS + tuple(keys) + (CLOCK_HASH,)
+    """SECRETS, the keys of the run's hand-over, the request digest key among
+    them, the digests of its payload and input and the hash of its clock."""
+    keys = [run.keys.psk.hex(), SL_SEED.hex(), REQUEST_KEY.hex()]
+    keys += [key.hex() for key in (run.keys.kf, run.keys.kb) if key]
+    return SECRETS + tuple(keys) + run.checksums + (CLOCK_HASH,)
 
 
 def test_a_plain_task_that_succeeds_writes_its_code_length_and_sha256_alone(monkeypatch, capsys, tmp_path):

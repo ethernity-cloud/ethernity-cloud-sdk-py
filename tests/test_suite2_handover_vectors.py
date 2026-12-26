@@ -2,11 +2,13 @@
 suite2_hpke.py, suite2_handover.py) against pox-smart-contract-litvm
 spec/handover.json and spec/key-set.json at SOURCE_COMMIT (read by
 tests/litvm_checkout.suite2_spec): the key pairs of the vectors' seeds,
-task.securelock opened with its PSK and psk_id, the ready object sealed to
-the trustedzone's key with Kf and Kb, the ECH2 objects of one run read and
+task.securelock opened with its PSK and psk_id and read as its seven
+members, the last the request digest key of spec/proof-tags.json's vectors,
+the plaintexts of other forms refused, the ready object sealed to the
+trustedzone's key with Kf and Kb, the ECH2 objects of one run read and
 written at their counters (forward the clock 0, the payload 1 and the input
 2; back the mark 0, the result 1 and its code 2), the clock's form against
-the file's marks, the forgery, the second start and the envelopes'
+the file's marks, the forgery, the second start and the file's five
 refusals.
 
 The library the securelock runs (suite2_kem.KEM, pyca/cryptography) draws
@@ -16,8 +18,10 @@ seal_ready) over a KEM of the test side that takes the vector's 80 bytes
 (the ML-KEM part's 32 with tests/mlkem_reference.py, a copy of etny-pynithy
 v3/build/trustedzone/test/mlkem_reference.py, then the P-384 scalar's 48);
 every decapsulation and every key pair is the library's."""
+import ast
 import hashlib
 import importlib
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -99,6 +103,12 @@ def psk_of(s):
     return unhex(s.v["task"]["psk"]), unhex(s.v["task"]["pskId"])
 
 
+def request_key():
+    """The request digest key of proof-tags.json's vectors, the one
+    task.securelock of handover.json's carries."""
+    return unhex(suite2_spec("proof-tags.json")["vectors"]["requestDigestKey"]["key"])
+
+
 @pytest.mark.parametrize("image", ["securelock", "trustedzone", "anotherTrustedzone", "unsafeTrustedzone",
                                    "unsafeSecurelock"])
 def test_the_key_pair_of_each_image_s_seed_is_the_file_s_public_key(s, image):
@@ -113,8 +123,12 @@ def test_task_securelock_opens_at_the_securelock_with_its_psk_and_psk_id(s):
     envelope = unhex(s.v["task"]["envelope"])
     binding, psk, psk_id = h.open_task(envelope, ORDER, private_key, CHAIN_ID, POX)
     declared = json.loads(s.v["task"]["plaintext"])
-    assert binding == h.TaskBinding(ORDER, s.v["enclaveChallenge"], s.v["caller"], 3, 1)
+    assert binding[:-1] == (ORDER, s.v["enclaveChallenge"], s.v["caller"], 3, 1)
     assert (binding.commits, binding.new_keys) == (declared["commits"], declared["new_keys"])
+    key = binding.request_digest_key
+    assert h.TaskBinding._fields[-1] == "request_digest_key" and type(key) is bytearray and len(key) == 32
+    same = key == request_key()
+    assert same, "the seventh member is the request digest key of proof-tags.json vectors.requestDigestKey"
     assert (psk, psk_id) == psk_of(s) and len(psk) == 48
     plaintext, _ = h.open_envelope(envelope, h.KIND_TASK, ORDER, private_key, CHAIN_ID, POX)
     assert plaintext.decode("utf-8") == s.v["task"]["plaintext"]
@@ -169,17 +183,28 @@ def test_the_envelopes_refusals_at_each_enclave(s):
     tz_private, _ = keys(s, "trustedzone")
     task, ready = unhex(s.v["task"]["envelope"]), unhex(s.v["ready"]["envelope"])
     _, *forged_psk = h.open_task(unhex(s.v["forgery"]["forgedTask"]), ORDER, sl_private, CHAIN_ID, POX)
+    given = {case["name"]: case for case in s.v["refusals"]}
+    opened = lambda name: h.open_task(unhex(given[name]["envelope"]), ORDER, sl_private, CHAIN_ID, POX)
     cases = {
         "task-for-order-8": lambda: h.open_task(task, ORDER + 1, sl_private, CHAIN_ID, POX),
         "ready-of-another-run": lambda: h.open_envelope(ready, h.KIND_READY, ORDER, tz_private, CHAIN_ID, POX,
                                                         *forged_psk),
         "task-as-ready": lambda: h.open_envelope(task, h.KIND_READY, ORDER, tz_private, CHAIN_ID, POX, *psk_of(s)),
+        "task-of-six-members": lambda: opened("task-of-six-members"),
+        "task-key-upper-case": lambda: opened("task-key-upper-case"),
     }
-    assert sorted(cases) == sorted(case["name"] for case in s.v["refusals"])
-    for case in s.v["refusals"]:
+    assert sorted(cases) == sorted(given)
+    for name, case in given.items():
+        if case["expected"] == "plaintext":
+            plaintext, _ = h.open_envelope(unhex(case["envelope"]), h.KIND_TASK, ORDER, sl_private, CHAIN_ID, POX)
+            same = plaintext == case["plaintext"].encode("utf-8")
+            assert same, f"{name}: the envelope opens"
+            with pytest.raises(h.TaskRefused):
+                cases[name]()
+            continue
         with pytest.raises(h.EnvelopeRefused) as refused:
-            cases[case["name"]]()
-        assert refused.value.why == case["expected"], case["name"]
+            cases[name]()
+        assert refused.value.why == case["expected"], name
 
 
 def object_plaintext(case):
@@ -403,37 +428,78 @@ def test_task_securelock_is_refused_at_the_first_test_it_fails(s, mutation):
     assert refused.value.why == why
 
 
-def _task(text="", **members):
+# The digits of a request digest key of these tests' own, and the last member
+# of a plaintext that carries them.
+DIGITS = "0123456789abcdef" * 4
+KEY_MEMBER = f',"request_digest_key":"{DIGITS}"'
+
+
+def _task(text="", key=KEY_MEMBER, **members):
     """A task plaintext of the vectors' members, `members` in the place of
-    theirs, with `text` after it where given."""
+    theirs, with `text` after new_keys where given and `key` as the last
+    member."""
     task = dict(order_id=7, challenge="c", caller="0x37df13749926d9d069beeb2c58bee59f3683c10f", handover=3,
                 commits=3, new_keys=1)
     task.update(members)
-    return json.dumps(task, separators=(",", ":"))[:-1] + text + "}"
+    return json.dumps(task, separators=(",", ":"))[:-1] + text + key + "}"
 
 
+NOT_JSON = "task.securelock is not JSON of UTF-8 text"
+NOT_THE_SEVEN = ("task.securelock does not hold order_id, challenge, caller, handover, commits, new_keys and "
+                 "request_digest_key in this order")
+NOT_COMPACT = "task.securelock is not compact JSON"
+NOT_A_KEY = ("task.securelock does not end with its last member, request_digest_key of 64 lower-case hex digits, "
+             "with no white space")
+NO_MEMBER_BEFORE = "task.securelock is of 89 bytes or fewer: no member stands before request_digest_key"
+
+# The plaintexts read_task refuses, each with the refusal's text.
 TASKS = {
-    "handover-2": _task(handover=2),
-    "other-order": _task(order_id=8),
+    "handover-2": (_task(handover=2), "task.securelock is not of hand-over 3"),
+    "other-order": (_task(order_id=8), "task.securelock is not of order 7"),
     "order-of-members": ('{"challenge":"c","order_id":7,"caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f",'
-                         '"handover":3,"commits":3,"new_keys":1}'),
-    "no-challenge": _task(challenge=""),
-    "caller-upper-case": _task(caller="0x37DF13749926d9d069beeb2c58bee59f3683c10f"),
-    "white-space": _task().replace('"challenge":', ' "challenge":'),
-    "order-id-text": _task(order_id="7"),
-    "seventh-member": _task(',"x":1'),
-    "the-four-members-of-hand-over-2":
-        '{"order_id":7,"challenge":"c","caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":3}',
-    "no-new-keys": '{"order_id":7,"challenge":"c","caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":3,'
-                   '"commits":3}',
-    "commits-257": _task(commits=257),
-    "new-keys-257": _task(new_keys=257),
-    "commits-below-0": _task(commits=-1),
-    "commits-text": _task(commits="3"),
-    "new-keys-true": _task(new_keys=True),
-    "commits-3.0": _task().replace('"commits":3', '"commits":3.0'),
-    "commits-in-exponent-form": _task().replace('"commits":3', '"commits":3e0'),
-    "not-utf8": b'{"order_id":7,"challenge":"\xff"}',
+                         '"handover":3,"commits":3,"new_keys":1' + KEY_MEMBER + "}", NOT_THE_SEVEN),
+    "no-challenge": (_task(challenge=""), "task.securelock holds no enclave challenge"),
+    "caller-upper-case": (_task(caller="0x37DF13749926d9d069beeb2c58bee59f3683c10f"),
+                          "task.securelock's caller is not 0x and 40 lower-case hex digits"),
+    "white-space": (_task().replace('"challenge":', ' "challenge":'), NOT_COMPACT),
+    "order-id-text": (_task(order_id="7"), "task.securelock is not of order 7"),
+    "a-member-before-the-key": (_task(',"x":1'), NOT_THE_SEVEN),
+    "the-four-members-of-hand-over-2": (
+        '{"order_id":7,"challenge":"c","caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f","handover":3'
+        + KEY_MEMBER + "}", NOT_THE_SEVEN),
+    "no-new-keys": ('{"order_id":7,"challenge":"c","caller":"0x37df13749926d9d069beeb2c58bee59f3683c10f",'
+                    '"handover":3,"commits":3' + KEY_MEMBER + "}", NOT_THE_SEVEN),
+    "commits-257": (_task(commits=257), "task.securelock's commits is not a whole number of 0 to 256"),
+    "new-keys-257": (_task(new_keys=257), "task.securelock's new_keys is not a whole number of 0 to 256"),
+    "commits-below-0": (_task(commits=-1), "task.securelock's commits is not a whole number of 0 to 256"),
+    "commits-text": (_task(commits="3"), "task.securelock's commits is not a whole number of 0 to 256"),
+    "new-keys-true": (_task(new_keys=True), "task.securelock's new_keys is not a whole number of 0 to 256"),
+    "commits-3.0": (_task().replace('"commits":3', '"commits":3.0'),
+                    "task.securelock's commits is not a whole number of 0 to 256"),
+    "commits-in-exponent-form": (_task().replace('"commits":3', '"commits":3e0'), NOT_COMPACT),
+    "not-utf8": (b'{"order_id":7,"challenge":"\xff"' + KEY_MEMBER.encode("ascii") + b"}", NOT_JSON),
+    "no-json-before-the-key": ("order 7" + KEY_MEMBER + "}", NOT_JSON),
+    "the-key-in-an-array": ("[7" + KEY_MEMBER + "}", NOT_JSON),
+    "the-six-members": (_task(key=""), NOT_A_KEY),
+    "a-key-of-upper-case-digits": (_task().replace(DIGITS, DIGITS.upper()), NOT_A_KEY),
+    "a-key-of-63-digits": (_task().replace(DIGITS, DIGITS[1:]), NOT_A_KEY),
+    "a-key-of-65-digits": (_task().replace(DIGITS, DIGITS + "0"), NOT_A_KEY),
+    "a-first-digit-outside-hex": (_task().replace(DIGITS, "g" + DIGITS[1:]), NOT_A_KEY),
+    "a-last-digit-outside-hex": (_task().replace(DIGITS, DIGITS[:-1] + "g"), NOT_A_KEY),
+    "0x-before-the-key": (_task().replace(DIGITS, "0x" + DIGITS), NOT_A_KEY),
+    "0x-in-the-place-of-two-digits": (_task().replace(DIGITS, "0x" + DIGITS[2:]), NOT_A_KEY),
+    "a-key-that-is-no-text": (_task().replace(f'"{DIGITS}"', DIGITS), NOT_A_KEY),
+    "a-member-after-the-key": (_task(key=KEY_MEMBER + ',"x":1'), NOT_A_KEY),
+    "the-key-before-new-keys": (_task(text=KEY_MEMBER + ',"new_keys":1', key="").replace(',"new_keys":1', "", 1),
+                                NOT_A_KEY),
+    "white-space-before-the-key-s-name": (_task().replace(',"request_digest_key"', ', "request_digest_key"'),
+                                          NOT_A_KEY),
+    "white-space-before-the-key-s-digits": (_task().replace('"request_digest_key":', '"request_digest_key": '),
+                                            NOT_A_KEY),
+    "a-line-end-after-it": (_task() + "\n", NOT_A_KEY),
+    "nothing": (b"", NO_MEMBER_BEFORE),
+    "the-key-s-member-alone": (KEY_MEMBER + "}", NO_MEMBER_BEFORE),
+    "88-bytes": ((KEY_MEMBER + "}")[1:], NO_MEMBER_BEFORE),
 }
 
 
@@ -441,19 +507,63 @@ def test_the_declared_counts_at_their_bounds_are_taken(s):
     for commits, new_keys in ((0, 0), (256, 256), (0, 256)):
         binding = s.h.read_task(_task(commits=commits, new_keys=new_keys).encode("utf-8"), 7)
         assert (binding.commits, binding.new_keys) == (commits, new_keys)
+        assert binding.request_digest_key == bytes.fromhex(DIGITS)
 
 
 @pytest.mark.parametrize("name", sorted(TASKS))
 def test_a_task_plaintext_outside_its_form_is_refused(s, name):
-    text = TASKS[name]
+    text, refusal = TASKS[name]
+    with pytest.raises(s.h.TaskRefused) as refused:
+        s.h.read_task(text if isinstance(text, bytes) else text.encode("utf-8"), 7)
+    assert str(refused.value) == refusal
+    assert s.h.read_task(s.v["task"]["plaintext"].encode("utf-8"), 7).caller == s.v["caller"]
+
+
+@pytest.mark.parametrize("name", ["other-order", "not-utf8", "a-member-before-the-key", "a-last-digit-outside-hex"])
+def test_the_key_a_refused_plaintext_gave_holds_zeros(s, monkeypatch, name):
+    text, _ = TASKS[name]
+    made = []
+
+    def recorded(size):
+        made.append(bytearray(size))
+        return made[-1]
+    monkeypatch.setattr(s.h, "bytearray", recorded, raising=False)
     with pytest.raises(s.h.TaskRefused):
         s.h.read_task(text if isinstance(text, bytes) else text.encode("utf-8"), 7)
-    assert s.h.read_task(s.v["task"]["plaintext"].encode("utf-8"), 7).caller == s.v["caller"]
+    assert [len(key) for key in made] == [32] and not any(made[0])
+    s.h.read_task(_task().encode("utf-8"), 7)
+    assert len(made) == 2 and made[1] == bytes.fromhex(DIGITS)
+
+
+def test_the_plaintext_is_released_before_the_answer_whether_it_is_read_or_refused(s):
+    for text in (_task(), TASKS["other-order"][0], TASKS["a-key-of-upper-case-digits"][0]):
+        plaintext = bytearray(text.encode("utf-8"))
+        try:
+            s.h.read_task(plaintext, 7)
+        except s.h.TaskRefused:
+            pass
+        # A bytearray that a view still exports takes no change of length.
+        plaintext.clear()
+        assert len(plaintext) == 0
+
+
+def test_the_key_s_digits_are_read_as_bytes_with_no_text_and_no_number_of_them(s):
+    def body(function):
+        """The function's statements after its docstring."""
+        return "\n".join(ast.unparse(node) for node in ast.parse(inspect.getsource(function)).body[0].body[1:])
+    assert (s.h.KEY_MEMBER_BYTES, len(s.h.KEY_MEMBER_HEAD), len(s.h.KEY_MEMBER_TAIL)) == (89, 23, 2)
+    reader = body(s.h._request_digest_key_of)
+    for made in ("decode", "fromhex", "int(", "json.loads", "re.", "hex(", "bytes(", "str(", "tobytes", "join"):
+        assert made not in reader, made
+    assert "_request_digest_key_of(member)" in body(s.h.read_task)
+    assert "with memoryview(plaintext) as view, view[before:] as member:" in body(s.h.read_task)
 
 
 def test_the_trustedzones_task_plaintext_is_the_file_s_form(s):
     assert list(json.loads(s.v["task"]["plaintext"])) == s.h.TASK_KEYS
+    assert s.h.TASK_KEYS[-1] == "request_digest_key" and len(s.h.TASK_KEYS) == 7
     assert s.h.DECLARED_MAX == 256 and "0 to 256" in s.handover["task"]["rule"]
+    assert '"request_digest_key":"<64 lower-case hex>"}' in s.handover["task"]["rule"]
 
 
 CONFIG = b'{"order_id":7,"close_after_seconds":3300,"max_messages":256}'

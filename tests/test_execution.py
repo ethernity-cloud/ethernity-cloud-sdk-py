@@ -1,6 +1,6 @@
 """commands/execution.py against pox-smart-contract-litvm
 spec/execution-spec.json at SOURCE_COMMIT (tests/litvm_checkout.py): the
-defaults and the schema rows, the three normalization cases, the eleven
+defaults and the schema rows, the three normalization cases, the thirteen
 validation cases with their exact messages, the seven relays cases, the
 EXEC_* parsing and export, the refusal of an EXEC_* or ECLD_EXEC_* variable
 outside ENV_KEYS and of a stored maxCu key. The tests that read the file
@@ -307,7 +307,7 @@ def test_relays_per_hour_is_the_files_rule(case):
 
 @needs_spec
 def test_the_file_s_cases_are_replayed_whole_and_a_save_row_carries_sixteen_records():
-    assert (len(SPEC["validationCases"]), len(SPEC["normalization"]["cases"]), len(SPEC["relays"]["cases"])) == (11, 3, 7)
+    assert (len(SPEC["validationCases"]), len(SPEC["normalization"]["cases"]), len(SPEC["relays"]["cases"])) == (13, 3, 7)
     assert "floor(esr.expectedCommits / %d)" % execution.RECORDS_PER_ROW in SPEC["relays"]["rule"]
 
 

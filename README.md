@@ -661,7 +661,8 @@ release's.
   file keeps the lines printed before it ends.
   `--input <file>` / `--input-text <string>` send the task's input dataset, read
   as `___etny_data_set___` (`ecld.input`); it travels encrypted, and the
-  trustedzone checks it against the sha256 the request carries.
+  trustedzone checks it against the input's digest the request carries, made
+  under the request digest key of the request's client challenge.
   Exit code 0 on a `SUCCESS` task result, and on a session's run whose inputs
   were each answered by an output of status `ok` with its object opened and,
   where the run made an end, whose summary was read (`success` true after a

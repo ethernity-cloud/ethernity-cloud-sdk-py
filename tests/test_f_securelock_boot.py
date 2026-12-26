@@ -6,9 +6,12 @@ payload wait, the probe started before it), the transfer exit after the
 idle tail without a result, the tail after _report_failure, the ready
 object sealed to the trustedzone's key under the PSK with Kf and Kb kept,
 the back objects written under Kb and a refused put raising, the forward
-objects read under Kf and one that does not open refused, no result
+objects read under Kf and one that does not open refused, the payload and
+the input held to their digests under the request digest key
+task.securelock carries, that key zeroed at the end of the check, no result
 written before the ready object, and no object of the pre-quantum
-hand-over read or written. The mark of the program's start (spec
+hand-over read or written; task.securelock of the file answered by the
+whole securelock, whose payload and input run. The mark of the program's start (spec
 handover.json clock, started): mark_start seals the clock's bytes once under
 Kb at counter 0 (the file's objects and its first beforeMark pair through
 that path), puts them until the store takes them, again every second with
@@ -35,6 +38,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from tests.securelock_main import REQUEST_KEY, checksum, handover_vector, run_main
 
 SRC = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py" / "commands" / "pynithy" / "build" / "securelock" / "src"
 TEMPLATE = SRC / "securelock.py.tmpl"
@@ -175,7 +180,8 @@ def s2(monkeypatch):
     """The securelock's suite-2 modules and answered loaded anew, answered's
     sleeps kept in `clock` (a _Time)."""
     monkeypatch.syspath_prepend(str(SRC))
-    names = ("suite2_key_set", "suite2_kem", "suite2_hpke", "suite2_handover", "log_text", "answered", "etny_exec")
+    names = ("suite2_key_set", "suite2_kem", "suite2_hpke", "suite2_handover", "task_digest", "log_text", "answered",
+             "etny_exec")
     for name in names:
         monkeypatch.delitem(sys.modules, name, raising=False)
     modules = SimpleNamespace(**{name: importlib.import_module(name) for name in names})
@@ -342,11 +348,12 @@ def test_the_trustedzone_s_key_set_is_checked_k1_to_k7_or_k1_to_k5_without_a_val
         _key_reader(s2, _Chain(b"", "", (0, b"")), "")._EtnySecureLock__read_trustedzone_key()
 
 
-def test_task_securelock_gives_the_binding_and_the_task_caller(s2):
+def test_task_securelock_gives_the_binding_the_task_caller_and_the_request_digest_key(s2):
     h = s2.suite2_handover
     sl_private, sl_public = s2.suite2_kem.KEM.key_pair(bytes(range(1, 33)))
     pox = "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707"
-    text = '{"order_id":4101,"challenge":"c1","caller":"0x' + "11" * 20 + '","handover":3,"commits":2,"new_keys":1}'
+    text = ('{"order_id":4101,"challenge":"c1","caller":"0x' + "11" * 20 + '","handover":3,"commits":2,"new_keys":1,'
+            '"request_digest_key":"' + REQUEST_KEY.hex() + '"}')
     task, context = h.seal_envelope(sl_public, h.KIND_TASK, 1, 4101, text.encode("utf-8"), 31337, pox)
     cls = _compile(["clear_frames_of", "__open_task", "__get_file_bytes", "__held_bytes"],
                    namespace={"suite2_handover": h, "NAMES": h.NAMES, "answered": s2.answered,
@@ -356,6 +363,8 @@ def test_task_securelock_gives_the_binding_and_the_task_caller(s2):
     app.suite2_key, app.order_id, app.chain_id, app.smart_contract_address = sl_private, 4101, 31337, pox
     app._EtnySecureLock__open_task()
     assert app.task_binding == {"order_id": 4101, "challenge": "c1"} and app.task_caller == "0x" + "11" * 20
+    assert app.task_declared == (2, 1)
+    assert type(app.request_digest_key) is bytearray and app.request_digest_key == REQUEST_KEY
     assert app.psk == s2.suite2_hpke.export(context, h.PSK_LABEL, 48)
     assert app.psk_id == h.HANDOVER_LABEL + hashlib.sha256(task).digest()
     assert app.suite2_key is None, "the key serves one opening"
@@ -370,13 +379,15 @@ def test_task_securelock_gives_the_binding_and_the_task_caller(s2):
 def _validator(s2, store, payload_sum, input_sum):
     h = s2.suite2_handover
     cls = _compile(["__handed_object", "validate_client_payload", "checksum_end", "read_trustedzone_bytes",
-                    "__get_file_bytes", "__held_bytes", "compute_sha256_checksum", "handed_text"],
-                   namespace={"suite2_handover": h, "NAMES": h.NAMES, "hashlib": hashlib, "answered": s2.answered,
+                    "__get_file_bytes", "__held_bytes", "drop_request_digest_key", "wipe", "handed_text"],
+                   namespace={"suite2_handover": h, "NAMES": h.NAMES, "task_digest": s2.task_digest,
+                              "answered": s2.answered,
                               "TaskStatus": SimpleNamespace(SIGNATURE_ERROR=20, PAYLOAD_CHECKSUM_ERROR=6,
                                                             INPUT_CHECKSUM_ERROR=7)})
     app = cls.__new__(cls)
     app.etny_bucket, app.swift_stream_service = "b", _Swift(ok=True, store=store)
     app.directions = h.Directions(KF, bytes(32))
+    app.request_digest_key = bytearray(REQUEST_KEY)
     app.is_valid_client_data = False
     app.PAYLOAD_NOT_TEXT = "PAYLOAD DOES NOT DECRYPT TO UTF-8 TEXT"
     app.INPUT_NOT_TEXT = "INPUT DOES NOT DECRYPT TO UTF-8 TEXT"
@@ -406,23 +417,55 @@ def _forward(s2, payload, input_data, flip=None):
 
 
 def test_the_payload_and_the_input_open_under_kf_or_end_the_task_under_code_20(s2):
-    sha = lambda data: hashlib.sha256(data).hexdigest()
+    def checked(payload, input_data, flip=None, sums=None):
+        """An app that validated the forward objects of `payload` and
+        `input_data`, whose checksums are the digests of the two plaintexts
+        `sums`, theirs unless given; its request digest key is zeroed by
+        then."""
+        of_payload, of_input = sums or (payload, input_data)
+        app = _validator(s2, _forward(s2, payload, input_data, flip), checksum("payload", of_payload),
+                         checksum("input", of_input))
+        held = app.request_digest_key
+        app.validate_client_payload()
+        assert app.request_digest_key is None and held == bytes(32)
+        return app
     payload, input_data = "print('hello')".encode("utf-8"), b'{"x":1}'
-    app = _validator(s2, _forward(s2, payload, input_data), sha(payload), sha(input_data))
-    app.validate_client_payload()
+    app = checked(payload, input_data)
     assert app.is_valid_client_data and (app.payload_data, app.input_data) == ("print('hello')", '{"x":1}')
     for flip, text in (("payload.securelock", "INVALID PAYLOAD SIGNATURE"), ("input.securelock", "INVALID INPUT SIGNATURE")):
-        app = _validator(s2, _forward(s2, payload, input_data, flip), sha(payload), sha(input_data))
-        app.validate_client_payload()
+        app = checked(payload, input_data, flip)
         assert not app.is_valid_client_data and (app.task_code, app.task_result) == (20, text)
-    app = _validator(s2, _forward(s2, payload, input_data), sha(b"other"), sha(input_data))
-    app.validate_client_payload()
+    app = checked(payload, input_data, sums=(b"other", input_data))
     assert (app.task_code, app.task_result) == (6, "PAYLOAD CHECKSUM DOESN'T MATCH")
+    app = checked(payload, input_data, sums=(payload, b"other"))
+    assert (app.task_code, app.task_result) == (7, "INPUT CHECKSUM DOESN'T MATCH")
     for payload_, input_, code, text in ((b"\xff", input_data, 6, "PAYLOAD DOES NOT DECRYPT TO UTF-8 TEXT"),
                                          (payload, b"\xc3\x28", 7, "INPUT DOES NOT DECRYPT TO UTF-8 TEXT")):
-        app = _validator(s2, _forward(s2, payload_, input_), sha(payload_), sha(input_))
-        app.validate_client_payload()
+        app = checked(payload_, input_)
         assert not app.is_valid_client_data and (app.task_code, app.task_result) == (code, text)
+
+
+def test_task_securelock_of_the_file_is_answered_and_a_payload_and_an_input_under_their_digests_run(
+        monkeypatch, capsys, tmp_path):
+    vector = handover_vector()
+    payload, input_data = "record_program_start()\necld.result('ran ' + ecld.input)\n", "the input"
+    run = lambda name, **options: run_main(monkeypatch, capsys, tmp_path / name, payload, input_data, vector=vector,
+                                           clock=vector.clock, **options)
+    for name in ("runs", "a payload", "an input"):
+        (tmp_path / name).mkdir()
+    done = run("runs")
+    assert done.code == "0" and json.loads(done.result)["data"] == "ran the input" and len(done.program_starts) == 1
+    assert "securelock.ready" in [name for name, _, taken in done.store.puts if taken]
+    assert done.back("run.started") == (vector.clock, 0)
+    # The SHA-256 of a plaintext is no digest of it.
+    sha = lambda text: hashlib.sha256(text.encode("utf-8")).hexdigest()
+    digest = lambda role, text: checksum(role, text, vector.request_key)
+    for name, checksums, code, text in (
+            ("a payload", (sha(payload), digest("input", input_data)), "6", "PAYLOAD CHECKSUM DOESN'T MATCH"),
+            ("an input", (digest("payload", payload), sha(input_data)), "7", "INPUT CHECKSUM DOESN'T MATCH")):
+        ended = run(name, checksums=checksums)
+        assert (ended.code, ended.result, ended.program_starts) == (code, text, []), name
+        assert "run.started" not in [put for put, _, _ in ended.store.puts], name
 
 
 def test_the_session_declares_the_suite2_seed_and_injects_it_where_the_securelock_reads_it():

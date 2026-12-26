@@ -14,14 +14,19 @@ PoX with the order, its request's stamp and the request's DORequestData log
 of suite 2's strings, and the Image Registry with the trustedzone's key
 set), swift_stream_service (esr_local's MemSwift, which plays the
 trustedzone of the hand-over of suite 2: it holds task.securelock sealed to
-the securelock's key, opens the ready object the securelock writes and then
+the securelock's key, its seven members with the request digest key
+REQUEST_KEY, opens the ready object the securelock writes and then
 seals the forward objects under Kf in the order of one run, numbered from
 0: on a session session.config, then the clock, the payload, the input and
-each session input after a clock of its own), exit() and time.sleep (capped
-at 0.02 s). A payload, or a function of a backend staged for the run,
-calls record_program_start() (a builtin the harness installs) to record its
+each session input after a clock of its own; or the securelock's image,
+order and task.securelock of spec handover.json's vectors, handover_vector),
+exit() and time.sleep (capped at 0.02 s). The request's checksums are the
+digests of its payload and input under that key (tests/request_digest.py).
+A payload, or a function of a backend staged for the run, calls
+record_program_start() (a builtin the harness installs) to record its
 start. The securelock modules are loaded anew from src/."""
 import builtins
+import collections
 import ctypes
 import gc
 import hashlib
@@ -35,6 +40,7 @@ import time
 import types
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 from cryptography import x509
@@ -43,6 +49,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from tests.f_session_support import SRC, load_modules, stage_backend
+from tests.litvm_checkout import suite2_spec
+from tests.request_digest import request_digest, request_digest_key
 
 TEMPLATE = SRC / "securelock.py.tmpl"
 BUCKET = "etny-suite-v3"
@@ -74,6 +82,9 @@ SEED_FILE = f"/private/{SESSION_NAME}/SUITE2_KEY"
 KEY_MODULE = "/etny-securelock/get_sgx_report.so"
 SL_SEED = hashlib.sha256(b"log confidentiality securelock seed").digest()
 TZ_SEED = hashlib.sha256(b"log confidentiality trustedzone seed").digest()
+# The request digest key of the order's client challenge, which
+# task.securelock carries.
+REQUEST_KEY = request_digest_key(b"securelock main client challenge")[1]
 # The clock the trustedzone seals before the payload, in the form of spec
 # handover.json clock.plaintext.
 CLOCK_BLOCK = 30001185
@@ -107,6 +118,101 @@ KEY_TEXT = tuple(line for line in SL_KEY.decode("ascii").splitlines() if not lin
 
 def bytes_of(value):
     return value.encode("utf-8") if isinstance(value, str) else value
+
+
+def checksum(role, plaintext, key=REQUEST_KEY):
+    """The checksum a request's string of `role` ("payload" or "input")
+    carries for `plaintext`: its digest under `key`."""
+    return request_digest(key, role, plaintext)
+
+
+def task_plaintext(order_id=ORDER_ID, declared=(0, 0), key=REQUEST_KEY):
+    """The plaintext of task.securelock as the trustedzone writes it for
+    `order_id`, the declared commits and new keys `declared` and the request
+    digest key `key`."""
+    return json.dumps({"order_id": order_id, "challenge": CHALLENGE, "caller": OWNER, "handover": 3,
+                       "commits": declared[0], "new_keys": declared[1], "request_digest_key": key.hex()},
+                      separators=(",", ":"))
+
+
+def handover_vector():
+    """The order of spec handover.json's vectors as run_main's `vector`: the
+    order id, the chain id, the PoX, the securelock image's seed (spec
+    key-set.json), task.securelock's envelope and plaintext, the PSK, its id,
+    the clock's plaintext and the request digest key of spec
+    proof-tags.json."""
+    unhex = lambda text: bytes.fromhex(text.removeprefix("0x"))
+    v = suite2_spec("handover.json")["vectors"]
+    return SimpleNamespace(
+        order_id=v["orderId"], chain_id=v["chainId"], pox=v["pox"],
+        seed=unhex(suite2_spec("key-set.json")["vectors"]["images"]["securelock"]["seed"]),
+        task=unhex(v["task"]["envelope"]), plaintext=v["task"]["plaintext"], psk=unhex(v["task"]["psk"]),
+        psk_id=unhex(v["task"]["pskId"]), clock=v["clock"]["plaintext"],
+        request_key=unhex(suite2_spec("proof-tags.json")["vectors"]["requestDigestKey"]["key"]))
+
+
+def _of_src(path):
+    return Path(path or ".").resolve().parent == SRC.resolve()
+
+
+def places_of(namespace, secrets):
+    """The places of the securelock that hold a value of `secrets` ({name:
+    bytes}): `namespace`, the template's module as it runs, and every module
+    of src/ loaded beside it. A place holds a value where bytes, a bytearray
+    or a memoryview hold its bytes or its hex digits of either case, where a
+    text does, or where an int is its number. Followed are dicts, lists,
+    tuples, sets, deques, an object's attributes, the classes and the
+    functions of src/ (a function's defaults and closure), a bound method's
+    object, and an exception's arguments, its chained exceptions and the
+    locals of its traceback's frames; the store of the harness is not."""
+    modules = {name: vars(module) for name, module in list(sys.modules.items())
+               if isinstance(module, types.ModuleType) and _of_src(getattr(module, "__file__", None))}
+    store = namespace.get("swiftStreamClient")
+    pending = [("securelock", namespace)] + list(modules.items())
+    seen, found = {id(store): store}, []
+
+    def held(value):
+        if isinstance(value, (bytes, bytearray, memoryview, str)):
+            data = value.encode("utf-8", "surrogatepass") if isinstance(value, str) else bytes(value)
+            return [name for name, secret in secrets.items()
+                    if secret in data or secret.hex().encode("ascii") in data.lower()]
+        if type(value) is int:
+            return [name for name, secret in secrets.items() if value == int.from_bytes(secret, "big")]
+        return []
+
+    def parts(value):
+        if isinstance(value, dict):
+            yield from ((f"[{key!r}]"[:40], item) for key, item in list(value.items()))
+            yield from (("<key>", key) for key in list(value))
+        elif isinstance(value, (list, tuple, set, frozenset, collections.deque)):
+            yield from ((f"[{index}]", item) for index, item in enumerate(list(value)))
+        elif isinstance(value, types.FunctionType):
+            if _of_src(value.__code__.co_filename):
+                yield "<defaults>", (value.__defaults__, value.__kwdefaults__)
+                yield from (("<closure>", cell.cell_contents) for cell in value.__closure__ or ()
+                            if cell != types.CellType())
+        elif isinstance(value, types.MethodType):
+            yield "<self>", value.__self__
+        elif isinstance(value, type):
+            if value.__module__ == "__main__" or value.__module__ in modules:
+                yield from ((f".{name}", item) for name, item in list(vars(value).items()))
+        elif not isinstance(value, types.ModuleType):
+            if isinstance(value, BaseException):
+                yield "<args>", (value.args, value.__cause__, value.__context__)
+                tb = value.__traceback__
+                while tb is not None:
+                    yield f"<frame {tb.tb_frame.f_code.co_name}>", dict(tb.tb_frame.f_locals)
+                    tb = tb.tb_next
+            yield from ((f".{name}", item) for name, item in list(getattr(value, "__dict__", {}).items()))
+
+    while pending:
+        at, value = pending.pop()
+        found += [f"{at}: {name}" for name in held(value)]
+        if id(value) in seen or isinstance(value, (bytes, bytearray, memoryview, str, int)):
+            continue
+        seen[id(value)] = value
+        pending += [(at + step, item) for step, item in parts(value)]
+    return found
 
 
 # The measurement and the identity scalar KeyModule answers.
@@ -290,6 +396,8 @@ def captured(capsys):
 # The template's line that decides whether the build's key is the CAS
 # session's: a build that bakes a ValidatorRegistry.
 CAS_PROVISIONED = "    cas_provisioned = bool(validator_registry) and not validator_registry.startswith('__')\n"
+# The template's line its main block begins on.
+MAIN_GUARD = "if __name__ == '__main__':\n"
 
 
 def provisioned_without_registry(source):
@@ -305,11 +413,13 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
              request_session=None, clock=CLOCK, flip=(), checksums=None, later=None, refuse=None,
              failing_checks=None, chain=None, validator_registry="", environment=None, declared=(0, 0),
              hold_beats=False, busy_wait=None, task_order=ORDER_ID, self_signing=False, before_start=None,
-             watch_key=False, backend=None, unemptied=(), uncaught=False):
+             watch_key=False, backend=None, unemptied=(), uncaught=False, vector=None, task=None, with_class=None,
+             seek=None):
     """The template's securelock run as __main__ over one order: `payload`
     and `input_data` sealed under Kf as the trustedzone hands them over once
     the securelock's ready object opened, the order's metadata their
-    checksums (or `checksums`, the payload's and the input's); with
+    checksums under the request digest key task.securelock carries (or
+    `checksums`, the payload's and the input's); with
     `session` (a session.config, compact JSON of it sealed, or `config_text`
     as its plain text) a session whose inputs are `inputs` (text, or bytes
     sealed as they are). The request's input string opens a session
@@ -342,7 +452,13 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     `unemptied` the session paths (KEY_FILE, SEED_FILE) whose truncate
     raises OSError; where `uncaught`, an exception that leaves the template,
     which ends a process with status 1, is answered as `uncaught` in the
-    place of being raised.
+    place of being raised; `vector` a handover_vector(), whose order, chain,
+    PoX, seed, task.securelock and request digest key take the place of the
+    harness's; `task` the plaintext of task.securelock in the place of
+    task_plaintext's; `with_class` a function called with the template's
+    class once it is defined, before the main block; `seek` a function called
+    with the template's namespace at each record_program_start() and at
+    exit().
 
     Returns what was written (text, and messages: the logging module's), the
     exit code, the keys of the hand-over, the store (its puts in order as
@@ -354,14 +470,42 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     keys of KEM.key_pair's calls in the run, the seed file's opens (their
     arguments and the buffers read into), the key file's and the seed file's
     opens as secret_opens (path, arguments, reads, truncates), held,
-    derived and derived_held, and the KeyModule."""
+    derived and derived_held, the KeyModule, the request digest keys the
+    readings of task.securelock's plaintext answered (request_keys, the
+    bytearrays the securelock holds), and request_key_held: at each call of
+    the store but the heartbeat's its (kind, name, whether the app or one of
+    those bytearrays holds a key then), and ("exit", None, the same) at
+    exit(); sought, the answers of `seek` as (when, answer); and the
+    checksums of the request's strings, the payload's and the input's."""
     if backend is not None:
         stage_backend(monkeypatch, tmp_path / "staged", backend)
     mods = load_modules(monkeypatch)
     kem, handover, key_set = mods["suite2_kem"].KEM, mods["suite2_handover"], mods["suite2_key_set"]
-    _, sl_public = kem.key_pair(SL_SEED)
+    order_id, chain_id, pox, sl_seed, request_key = ORDER_ID, CHAIN_ID, POX, SL_SEED, REQUEST_KEY
+    if vector is not None:
+        order_id, chain_id, pox, sl_seed = vector.order_id, vector.chain_id, vector.pox, vector.seed
+        request_key = vector.request_key
+    _, sl_public = kem.key_pair(sl_seed)
     tz_private, tz_public = kem.key_pair(TZ_SEED)
     seeds, key_pairs, watched, derived, derived_held = [], [], [], [], []
+    request_keys, request_key_held, sought = [], [], []
+    real_read_task = handover.read_task
+
+    def recorded_read_task(plaintext, order):
+        binding = real_read_task(plaintext, order)
+        request_keys.append(binding.request_digest_key)
+        return binding
+    monkeypatch.setattr(handover, "read_task", recorded_read_task)
+
+    def note_request_key(kind, name=None):
+        """Whether the request digest key is held at this point of the run,
+        noted in request_key_held."""
+        held = getattr(namespace.get("app"), "request_digest_key", None) is not None
+        request_key_held.append((kind, name, held or any(any(key) for key in request_keys)))
+
+    def seek_at(when):
+        if seek is not None:
+            sought.append((when, seek(namespace)))
     real_key_pair = kem.key_pair
 
     def recorded_key_pair(seed):
@@ -393,17 +537,18 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     monkeypatch.setattr(threading, "excepthook", threading.excepthook)
     for name in ("ESR_CONTRACT_ADDRESS", "ECAS_CAS_QUOTE", "ECAS_ATTEST_SESSION", "ECAS_ENCLAVE_NONCE"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("ETNY_ORDER_ID", str(ORDER_ID))
+    monkeypatch.setenv("ETNY_ORDER_ID", str(order_id))
     for name, value in (environment or {}).items():
         monkeypatch.setenv(name, value)
 
-    sha = lambda text: hashlib.sha256(bytes_of(text)).hexdigest()
-    task_text = json.dumps({"order_id": task_order, "challenge": CHALLENGE, "caller": OWNER, "handover": 3,
-                            "commits": declared[0], "new_keys": declared[1]}, separators=(",", ":"))
-    task, task_context = handover.seal_envelope(sl_public, handover.KIND_TASK, 1, task_order,
-                                                task_text.encode("utf-8"), CHAIN_ID, POX)
-    psk = mods["suite2_hpke"].export(task_context, handover.PSK_LABEL, handover.PSK_BYTES)
-    psk_id = handover.HANDOVER_LABEL + hashlib.sha256(task).digest()
+    if vector is not None:
+        task_envelope, psk, psk_id = vector.task, vector.psk, vector.psk_id
+    else:
+        task_envelope, task_context = handover.seal_envelope(
+            sl_public, handover.KIND_TASK, 1, task_order,
+            bytes_of(task_plaintext(task_order, declared) if task is None else task), chain_id, pox)
+        psk = mods["suite2_hpke"].export(task_context, handover.PSK_LABEL, handover.PSK_BYTES)
+        psk_id = handover.HANDOVER_LABEL + hashlib.sha256(task_envelope).digest()
     keys = SimpleNamespace(kb=None, kf=None, psk=psk)
     forward = []
     configured = session is not None or config_text is not None
@@ -446,6 +591,8 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
                 started.wait(30)
             if object_name == "result.trustedzone":
                 watch("result")
+            if object_name != "securelock.heartbeat":
+                note_request_key("put", object_name)
             if refused.get(object_name, 0) > 0:
                 refused[object_name] -= 1
                 self.puts.append((object_name, io_obj.getvalue(), False))
@@ -453,8 +600,8 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
             answer = super().put_file_content(bucket, object_name, prefix, io_obj)
             self.puts.append((object_name, io_obj.getvalue(), True))
             if object_name == "securelock.ready":
-                _, context = handover.open_envelope(io_obj.getvalue(), handover.KIND_READY, ORDER_ID, tz_private,
-                                                    CHAIN_ID, POX, psk, psk_id)
+                _, context = handover.open_envelope(io_obj.getvalue(), handover.KIND_READY, order_id, tz_private,
+                                                    chain_id, pox, psk, psk_id)
                 keys.kf = mods["suite2_hpke"].export(context, handover.FORWARD_LABEL, 32)
                 keys.kb = mods["suite2_hpke"].export(context, handover.BACK_LABEL, 32)
                 for name, plaintext in forward:
@@ -472,10 +619,12 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
         def get_file_content_bytes(self, bucket, object_name):
             self.touch(object_name)
             self.gets.append(object_name)
+            note_request_key("get", object_name)
             return super().get_file_content_bytes(bucket, object_name)
 
         def is_object_in_bucket(self, bucket, object_name):
             self.touch(object_name)
+            note_request_key("check", object_name)
             if unanswered.get(object_name, 0) > 0:
                 unanswered[object_name] -= 1
                 raise ConnectionError(f"the store did not answer for {object_name}")
@@ -483,17 +632,19 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
 
     started = threading.Event()
     store = _Trustedzone()
-    store._store[f"{BUCKET}/.env"] = b"ETNY_ORDER_ID=%d\n" % ORDER_ID
-    store._store[f"{BUCKET}/task.securelock"] = task
+    store._store[f"{BUCKET}/.env"] = b"ETNY_ORDER_ID=%d\n" % order_id
+    store._store[f"{BUCKET}/task.securelock"] = task_envelope
     program_starts = []
 
     def record_program_start():
         program_starts.append([name for name, _, taken in store.puts if taken])
         watch("program")
+        seek_at("program")
         started.set()
     monkeypatch.setattr(builtins, "record_program_start", record_program_start, raising=False)
 
-    payload_sum, input_sum = checksums if checksums is not None else (sha(payload), sha(input_data))
+    payload_sum, input_sum = checksums if checksums is not None else (
+        checksum("payload", payload, request_key), checksum("input", input_data, request_key))
     input_suite = "v4s" if (configured if request_session is None else request_session) else "v4"
     strings = {"metadata1": "v3:QmSecurelock:etny-suite-trustedzone:0:0:0x42",
                "metadata2": f"v4:QmPayload:{payload_sum}", "metadata3": f"{input_suite}:QmInput:{input_sum}",
@@ -502,8 +653,8 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     # eighth value) and the one DORequestData log of the request in that
     # block.
     answers = {
-        POX: {
-            "_getOrder": lambda order_id: [OWNER, NODE, DO_REQUEST, 9, 1],
+        pox: {
+            "_getOrder": lambda order: [OWNER, NODE, DO_REQUEST, 9, 1],
             "getDORequestStamp": lambda do_req: (1, 1, 1, 1, 3600, 1, 1700000000, REQUEST_BLOCK, bytes(22), 1),
         },
         REGISTRY: {
@@ -519,7 +670,7 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
         held = (from_block, to_block, argument_filters) == (REQUEST_BLOCK, REQUEST_BLOCK, {"doRequestId": DO_REQUEST})
         return [{"args": dict(strings, doRequestId=DO_REQUEST)}] if held else []
 
-    events = {POX: SimpleNamespace(DORequestData=SimpleNamespace(get_logs=request_logs))}
+    events = {pox: SimpleNamespace(DORequestData=SimpleNamespace(get_logs=request_logs))}
     swift = types.ModuleType("swift_stream_service")
     swift.SwiftStreamService = lambda *args, **kwargs: store
     for name, module in dict(web3_modules(answers, events), swift_stream_service=swift).items():
@@ -528,7 +679,7 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     files = {KEY_FILE: tmp_path / "key.pem", CERT_FILE: tmp_path / "cert.pem", SEED_FILE: tmp_path / "SUITE2_KEY"}
     files[KEY_FILE].write_bytes(SL_KEY)
     files[CERT_FILE].write_bytes(SL_CERT)
-    files[SEED_FILE].write_bytes(SL_SEED.hex().encode("ascii"))
+    files[SEED_FILE].write_bytes(sl_seed.hex().encode("ascii"))
     real_exists = os.path.exists
     key_module = KeyModule() if self_signing else None
     present = set(files) | ({KEY_MODULE} if self_signing else set())
@@ -552,16 +703,22 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
 
     def exit_with(code=None):
         watch("exit")
+        note_request_key("exit")
+        seek_at("exit")
         raise SystemExit(code)
 
     source = TEMPLATE.read_text(encoding="utf-8")
-    for token, value in dict(RENDERED, __VALIDATOR_REGISTRY_ADDRESS__=validator_registry).items():
+    for token, value in dict(RENDERED, __VALIDATOR_REGISTRY_ADDRESS__=validator_registry,
+                             __SMART_CONTRACT_ADDRESS__=pox, __CHAIN_ID__=str(chain_id)).items():
         source = source.replace(token, value)
     if not self_signing:
         source = provisioned_without_registry(source)
+    if with_class is not None:
+        assert source.count(MAIN_GUARD) == 1, "the template's main block begins on one line"
+        source = source.replace(MAIN_GUARD, "with_class(EtnySecureLock)\n" + MAIN_GUARD)
     assert not re.search(r"__[A-Z][A-Z0-9_]*__", source), "every token of the template is rendered"
     namespace = {"__name__": "__main__", "__file__": str(SRC / "securelock.py"),
-                 "__builtins__": builtins, "open": open_mapped, "exit": exit_with}
+                 "__builtins__": builtins, "open": open_mapped, "exit": exit_with, "with_class": with_class}
     if before_start is not None:
         before_start(mods)
 
@@ -593,6 +750,8 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     run.seeds, run.key_pairs, run.seed_opens, run.held = seeds, key_pairs, seed_opens, watched
     run.secret_opens, run.derived, run.derived_held = secret_opens, derived, derived_held
     run.key_module = key_module
+    run.request_keys, run.request_key_held, run.sought = request_keys, request_key_held, sought
+    run.checksums = (payload_sum, input_sum)
     run.harvest_line = key_set.harvest_line(sl_public)
     stored = lambda name: store._store.get(f"{BUCKET}/{name}")
 

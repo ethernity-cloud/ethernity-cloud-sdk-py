@@ -10,7 +10,12 @@ that opens, one refused, one whose opening raises) no name of the module or
 the app and no frame holds it; a second opening answers that the securelock
 holds no suite-2 key; on a start that names a state registry the identity
 key held by the app until the state registry is configured, and on one that
-names none held by nothing; the order of the module's steps from its start to
+names none held by nothing; the request digest key task.securelock carries,
+held by one member of the app from the opening to the end of the check of
+the payload and the input, zeroed and let go once the two digests are tested,
+whatever the check answered, and on every way out before it, and held by
+nothing at the program's first line, nor its digits, nor the plaintext of
+task.securelock; the order of the module's steps from its start to
 the program's first line. The template's methods are compiled from its
 source; the whole securelock runs as its __main__ block over one order
 (tests/securelock_main.py); the hand-over's vectors are
@@ -23,7 +28,9 @@ import pytest
 
 from tests.f_session_support import SRC, load_modules
 from tests.litvm_checkout import suite2_spec
-from tests.securelock_main import ORDER_ID, SL_KEY, SL_SEED, KeyModule, run_main
+from tests.securelock_main import (CLOCK_OBJECT, CONFIG, INPUT, ORDER_ID, PAYLOAD, REGISTRY, REQUEST_KEY, SL_KEY,
+                                   SL_SEED, KeyModule, checksum, handover_vector, places_of, run_main,
+                                   task_plaintext)
 
 TEMPLATE = SRC / "securelock.py.tmpl"
 SEED_NAMES = ("SEED_DIGITS", "wipe", "suite2_seed_of", "suite2_seed_read", "unsafe_suite2_seed", "suite2_key_pair")
@@ -314,6 +321,260 @@ def test_the_identity_key_reaches_the_state_registry_and_neither_the_module_nor_
     assert commit["signature"].startswith("0x") and len(commit["signature"]) == 132
 
 
+# ------------------------------------------------------------------ the request digest key
+
+TASK = "task.securelock"
+# The first call of the store of a failure's report.
+REPORT = ("put", "result.trustedzone")
+SESSION = {"order_id": ORDER_ID, "close_after_seconds": 0, "max_messages": 8}
+
+
+def _secrets(key=REQUEST_KEY, plaintext=None):
+    """The values places_of looks for: the request digest key (its digits
+    with it) and the plaintext of task.securelock."""
+    return {"the key": key, "the plaintext": (task_plaintext() if plaintext is None else plaintext).encode("utf-8")}
+
+
+def _raising(what="the call did not answer"):
+    def call(*args, **kwargs):
+        raise RuntimeError(what)
+    return call
+
+
+def _in_place_of(name, stand_in):
+    """A with_class that puts stand_in(the template's method) in the place
+    of the method `name`."""
+    def with_class(cls):
+        setattr(cls, name, stand_in(getattr(cls, name)))
+    return with_class
+
+
+def _of_object(name, stand_in):
+    """_in_place_of's stand-in of a method of an object of the store:
+    `stand_in` for the object `name`, the method itself for every other."""
+    return lambda method: lambda self, object_name, *args: (
+        stand_in if object_name == name else method)(self, object_name, *args)
+
+
+def _held_until(run, end):
+    """Asserts that of the run's calls of the store none up to the read of
+    task.securelock finds the request digest key held, each one after it
+    does before the call `end` (its kind and name), and neither that one nor
+    a later one, exit() among them, does."""
+    calls = run.request_key_held
+    names = [(kind, name) for kind, name, _ in calls]
+    opened, let_go = names.index(("get", TASK)) + 1, names.index(end)
+    assert [held for _, _, held in calls] == (
+        [False] * opened + [True] * (let_go - opened) + [False] * (len(calls) - let_go)), names
+
+
+def _let_go(run):
+    """Asserts that the app holds no request digest key and that the one
+    bytearray the reading answered holds 32 zero bytes."""
+    (key,) = run.request_keys
+    assert run.namespace["app"].request_digest_key is None
+    assert _zero(key) and len(key) == 32
+
+
+def _patched(monkeypatch, module, name, value):
+    return dict(before_start=lambda mods: monkeypatch.setattr(mods[module], name, value))
+
+
+# What the check answers: (the run's options, code, text).
+CHECKED = {
+    "an order that runs": (lambda patch: {}, "0", None),
+    "a payload under another digest": (
+        lambda patch: dict(checksums=(checksum("payload", "another"), checksum("input", ""))), "6",
+        "PAYLOAD CHECKSUM DOESN'T MATCH"),
+    "an input under another digest": (
+        lambda patch: dict(checksums=(checksum("payload", RECORDING), checksum("input", "another"))), "7",
+        "INPUT CHECKSUM DOESN'T MATCH"),
+    "a payload string without a checksum": (
+        lambda patch: dict(checksums=("", checksum("input", ""))), "6", "PAYLOAD CHECKSUM DOESN'T EXIST"),
+    "a payload that is no UTF-8": (lambda patch: dict(payload=b"\xff"), "6", "PAYLOAD DOES NOT DECRYPT TO UTF-8 TEXT"),
+    "an input that is no UTF-8": (lambda patch: dict(input_data=b"\xc3\x28"), "7",
+                                  "INPUT DOES NOT DECRYPT TO UTF-8 TEXT"),
+    "a check that raises": (lambda patch: _patched(patch, "task_digest", "checksum_holds", _raising()), "1",
+                            "ENCLAVE ERROR: the call did not answer"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(CHECKED))
+def test_after_the_check_whatever_it_answered_the_securelock_holds_no_request_digest_key(
+        monkeypatch, capsys, tmp_path, case):
+    given, code, text = CHECKED[case]
+    options = dict({"payload": RECORDING, "input_data": ""}, **given(monkeypatch))
+    run = run_main(monkeypatch, capsys, tmp_path, seek=lambda namespace: places_of(namespace, _secrets()), **options)
+    assert run.code == code and (text is None or run.result == text)
+    assert ("get", INPUT, True) in run.request_key_held
+    _held_until(run, ("get", CLOCK_OBJECT) if text is None else REPORT)
+    _let_go(run)
+    assert run.sought == [("program" if text is None else "exit", [])]
+    if text is not None:
+        assert run.program_starts == [] and "run.started" not in [name for name, _, _ in run.store.puts]
+
+
+def _start_that_fails(probe):
+    """SecurelockProbe.start that raises once the ready object is written."""
+    probe._app.write_ready("{}")
+    raise RuntimeError("the call did not answer")
+
+
+# The ways out between the opening of task.securelock and the check: (the
+# run's options, the code and the text of the result, None where no ready
+# object was written and so no result).
+READ, HELD = "read_trustedzone_bytes", "_EtnySecureLock__held_bytes"
+AN_ERROR = ("1", "ENCLAVE ERROR: the call did not answer")
+WAYS_OUT = {
+    "a key set that fails its checks": (
+        lambda patch: dict(chain={REGISTRY: {"trustedZoneImageKeySet": lambda image_hash, suite: b""}}), None),
+    "a key set's read that raises": (
+        lambda patch: dict(with_class=_in_place_of("_EtnySecureLock__view", lambda method: _raising())), None),
+    "a ready object whose sealing raises": (
+        lambda patch: _patched(patch, "suite2_handover", "seal_ready", _raising()), None),
+    "a ready object whose put raises": (
+        lambda patch: dict(with_class=_in_place_of("_EtnySecureLock__put", _of_object("securelock.ready", _raising()))),
+        None),
+    "a probe whose start raises": (
+        lambda patch: dict(before_start=lambda mods: patch.setattr(
+            mods["securelock_probe"].SecurelockProbe, "start", _start_that_fails)), AN_ERROR),
+    "a wait that raises": (
+        lambda patch: dict(with_class=_in_place_of("wait_for_payload_and_input", lambda method: _raising())), AN_ERROR),
+    "a payload's object that is absent": (
+        lambda patch: dict(with_class=_in_place_of(HELD, _of_object(PAYLOAD, lambda self, name: None))),
+        ("1", "ENCLAVE ERROR: the store holds no payload.securelock")),
+    "a payload's read that raises": (
+        lambda patch: dict(with_class=_in_place_of(READ, _of_object(PAYLOAD, _raising()))), AN_ERROR),
+    "a payload's object that does not open": (
+        lambda patch: dict(flip=(PAYLOAD,)), ("20", "INVALID PAYLOAD SIGNATURE")),
+    "an input's object that is absent": (
+        lambda patch: dict(with_class=_in_place_of(HELD, _of_object(INPUT, lambda self, name: None))),
+        ("1", "ENCLAVE ERROR: the store holds no input.securelock")),
+    "an input's read that raises": (
+        lambda patch: dict(with_class=_in_place_of(READ, _of_object(INPUT, _raising()))), AN_ERROR),
+    "an input's object that does not open": (
+        lambda patch: dict(flip=(INPUT,)), ("20", "INVALID INPUT SIGNATURE")),
+}
+
+
+@pytest.mark.parametrize("case", sorted(WAYS_OUT))
+def test_on_every_way_out_before_the_check_the_securelock_holds_no_request_digest_key(monkeypatch, capsys, tmp_path,
+                                                                                    case):
+    given, end = WAYS_OUT[case]
+    run = run_main(monkeypatch, capsys, tmp_path, RECORDING, "",
+                   seek=lambda namespace: places_of(namespace, _secrets()), **given(monkeypatch))
+    assert run.exit_code == 0 and (None if run.code is None else (run.code, run.result)) == end
+    assert run.program_starts == [] and "run.started" not in [name for name, _, _ in run.store.puts]
+    # The failure's report, where there is one, begins with no key held.
+    _held_until(run, ("exit", None) if end is None else REPORT)
+    _let_go(run)
+    assert run.sought == [("exit", [])]
+
+
+# Plaintexts of task.securelock that are refused, in the place of
+# task_plaintext().
+REFUSED = {
+    "the six members": task_plaintext().replace(f',"request_digest_key":"{REQUEST_KEY.hex()}"', ""),
+    "a key of upper-case digits": task_plaintext().replace(REQUEST_KEY.hex(), REQUEST_KEY.hex().upper()),
+    "another order's": task_plaintext(ORDER_ID + 1),
+    "a member before the key": task_plaintext().replace(',"request_digest_key"', ',"x":1,"request_digest_key"'),
+}
+
+
+@pytest.mark.parametrize("case", sorted(REFUSED))
+def test_once_a_plaintext_is_refused_nothing_holds_the_key_its_digits_or_the_plaintext(monkeypatch, capsys, tmp_path,
+                                                                                      case):
+    run = run_main(monkeypatch, capsys, tmp_path, RECORDING, "", task=REFUSED[case],
+                   seek=lambda namespace: places_of(namespace, _secrets(plaintext=REFUSED[case])))
+    assert run.exit_code == 0 and "Error: TaskRefused" in run.messages
+    assert "securelock.ready" not in [name for name, _, _ in run.store.puts] and run.store.payload_asked is False
+    assert run.namespace["app"].request_digest_key is None and run.request_keys == []
+    assert run.sought == [("exit", [])]
+
+
+def test_while_the_securelock_waits_one_member_of_the_app_holds_the_key_and_nothing_its_digits_or_the_plaintext(
+        monkeypatch, capsys, tmp_path):
+    vector = handover_vector()
+    seen = []
+
+    def seeking(method):
+        def wait(self):
+            seen.append(places_of({"app": self}, _secrets(vector.request_key, vector.plaintext)))
+            return method(self)
+        return wait
+    run = run_main(monkeypatch, capsys, tmp_path, RECORDING, "", vector=vector, clock=vector.clock,
+                   with_class=_in_place_of("wait_for_payload_and_input", seeking))
+    assert run.code == "0" and seen == [["securelock['app'].request_digest_key: the key"]]
+
+
+@pytest.mark.parametrize("road", ["the file's order", "a session", "a start that names a state registry"])
+def test_at_the_program_s_first_line_nothing_holds_the_request_digest_key_its_digits_or_task_securelock_s_plaintext(
+        monkeypatch, capsys, tmp_path, road):
+    payload, options, secrets = RECORDING, {}, _secrets()
+    if road == "the file's order":
+        vector = handover_vector()
+        options, secrets = dict(vector=vector, clock=vector.clock), _secrets(vector.request_key, vector.plaintext)
+    elif road == "a session":
+        payload, options = "record_program_start()\necld.on_input = lambda data: data\n", dict(session=SESSION)
+    else:
+        payload = "ecld.result(first())"
+        options = dict(environment={"ESR_CONTRACT_ADDRESS": "0x" + "e5" * 20},
+                       backend="def first():\n    record_program_start()\n    return 'done'\n")
+    run = run_main(monkeypatch, capsys, tmp_path, payload, "", seek=lambda namespace: places_of(namespace, secrets),
+                   **options)
+    assert run.code == "0" and run.sought == [("program", [])]
+    _held_until(run, ("get", CONFIG if road == "a session" else CLOCK_OBJECT))
+    _let_go(run)
+
+
+def test_places_of_finds_a_value_in_each_form_and_place_it_follows():
+    key = bytes(range(200, 232))
+
+    class Holder:
+        pass
+
+    holder = Holder()
+    holder.items = [{"a": (bytearray(key),)}]
+
+    def refused(digits):
+        try:
+            raise ValueError("refused")
+        except ValueError as error:
+            return error
+    found = places_of({"holder": holder, "text": f"<{key.hex()}>", "number": int.from_bytes(key, "big"),
+                       "error": refused(key.hex().upper()), "other": key[:31]}, {"it": key})
+    assert sorted(found) == [
+        "securelock['error']<frame refused>['digits']: it", "securelock['holder'].items[0]['a'][0]: it",
+        "securelock['number']: it", "securelock['text']: it"]
+
+
+def test_the_request_digest_key_is_set_after_the_opening_used_by_the_check_alone_and_let_go_by_one_rule():
+    source = TEMPLATE.read_text(encoding="utf-8")
+    assert [line.strip() for line in source.splitlines() if "self.request_digest_key" in line] == [
+        "self.request_digest_key = None",
+        "self.request_digest_key = binding.request_digest_key",
+        "if self.request_digest_key is not None:",
+        "EtnySecureLock.wipe(self.request_digest_key)",
+        "self.request_digest_key = None",
+        "digest = task_digest.request_digest(self.request_digest_key, role)"]
+    # Set in the statement after the opening's.
+    opening = _method("__open_task").body
+    attempt = next(index for index, node in enumerate(opening) if isinstance(node, ast.Try))
+    assert ast.unparse(opening[attempt + 1]) == "self.request_digest_key = binding.request_digest_key"
+    # The check: the two reads and the check in one try, the drop its finally.
+    check = next(node for node in _method("validate_client_payload").body if isinstance(node, ast.Try))
+    assert [ast.unparse(node) for node in check.finalbody] == ["self.drop_request_digest_key()"]
+    assert ast.unparse(check.body[-1]) == "end = self.checksum_end(payload_data, input_data)" and check.handlers == []
+    # The main block: every step from the opening to the check in one try.
+    guard = next(node for node in ast.parse(source).body
+                 if isinstance(node, ast.If) and getattr(node.test.left, "id", "") == "__name__")
+    (steps,) = [node for node in ast.walk(guard) if isinstance(node, ast.Try)
+                and [ast.unparse(last) for last in node.finalbody] == ["app.drop_request_digest_key()"]]
+    called = [ast.unparse(node) for node in steps.body if not ast.unparse(node).startswith("logging.")]
+    assert called == ["app.prepare_task()", "app.start_probe()", "app.wait_for_payload_and_input()",
+                      "app.validate_client_payload()"] and steps.handlers == []
+
+
 def test_the_module_s_steps_from_its_start_to_the_program_s_first_line():
     main = _main()
     steps = ["EtnySecureLock.suite2_seed_read(f)", "EtnySecureLock.unsafe_suite2_seed()",
@@ -322,7 +583,8 @@ def test_the_module_s_steps_from_its_start_to_the_program_s_first_line():
              "answered.until_answered(read_bucket_env", "EtnySecureLock.load_node_env(env_content)",
              "app = EtnySecureLock(cert_pem, private_key_pem, suite2_key, swiftStreamClient)",
              "suite2_key = private_key_pem = None", "app.prepare_task()", "app.start_probe()",
-             "app.wait_for_payload_and_input()", "app.validate_client_payload()", "app.execute()"]
+             "app.wait_for_payload_and_input()", "app.validate_client_payload()", "app.drop_request_digest_key()",
+             "app.execute()"]
     at = 0
     for step in steps:
         assert step in main[at:], step

@@ -47,6 +47,7 @@ import securelock_probe
 import suite2_handover
 import suite2_kem
 import suite2_key_set
+import task_digest
 from log_text import error_class, result_digest
 from suite2_handover import NAMES
 # Suppress pkg_resources warning if using web3
@@ -153,6 +154,12 @@ class EtnySecureLock:
         self.task_binding = None
         self.task_caller = None
         self.task_declared = None
+        # The request digest key task.securelock carries, a bytearray of its
+        # 32 bytes, from the opening of task.securelock (__open_task) until
+        # the payload's and the input's digests are tested
+        # (validate_client_payload), then zeroed and None
+        # (drop_request_digest_key); None where none is held.
+        self.request_digest_key = None
         # The block of the newest clock object taken (mark_start), the floor
         # of the state registry's reads.
         self.clock_block = None
@@ -577,12 +584,15 @@ class EtnySecureLock:
     def __open_task(self):
         """task.securelock as the bytes the store holds, opened as an
         envelope of kind 0x05 for this order under the securelock's suite-2
-        key: the task binding, the task caller, the declared counts, and the
-        PSK and psk_id of the ready object. The key serves this one opening:
-        it is taken from the object before the store is read, and on every
-        way out of the opening (an envelope that opens, one refused, an
-        exception) no name holds it, the frames of a raised exception's
-        traceback and of the exceptions it chains cleared of their locals."""
+        key: the task binding, the task caller, the declared counts, the
+        request digest key, held for the check of the payload and the input
+        alone (validate_client_payload), and the PSK and psk_id of the ready
+        object. The suite-2 key serves this one opening: it is taken from
+        the object before the store is read, and on every way out of the
+        opening (an envelope that opens, one refused, an exception) no name
+        holds it, nor the opened plaintext, nor the envelope's context, the
+        frames of a raised exception's traceback and of the exceptions it
+        chains cleared of their locals."""
         key, self.suite2_key = self.suite2_key, None
         if key is None:
             raise ValueError('this securelock holds no suite-2 key: task.securelock is not opened')
@@ -595,10 +605,18 @@ class EtnySecureLock:
             raise
         finally:
             key = None
+        self.request_digest_key = binding.request_digest_key
         self.task_binding = {"order_id": binding.order_id, "challenge": binding.challenge}
         self.task_caller = binding.caller
         self.task_declared = (binding.commits, binding.new_keys)
         logging.info(f"task.securelock opened: order {binding.order_id}, task caller {binding.caller}")
+
+    def drop_request_digest_key(self):
+        """The request digest key zeroed (wipe) and let go: from here on the
+        securelock holds none."""
+        if self.request_digest_key is not None:
+            EtnySecureLock.wipe(self.request_digest_key)
+        self.request_digest_key = None
 
     def unsafe_road(self):
         """Whether the securelock reads key sets on the -unsafe road (spec
@@ -795,17 +813,24 @@ class EtnySecureLock:
         over (spec reserved-prefixes.json requestStrings.ends), the
         payload's tests before the input's, as (code, text), None where
         both hold: a payload string without a checksum, an input string
-        that names a file without one, and a plaintext whose SHA-256 is not
+        that names a file without one, and a plaintext whose digest is not
         its string's checksum (an input string that names no file is held
-        to the empty plaintext the trustedzone hands over)."""
+        to the empty plaintext the trustedzone hands over). A digest is the
+        one of the file's role under the request digest key this object
+        holds (task_digest.request_digest), held to the checksum in constant
+        time (task_digest.checksum_holds)."""
+        def holds(role, data, checksum):
+            digest = task_digest.request_digest(self.request_digest_key, role)
+            digest.update(data)
+            return task_digest.checksum_holds(checksum, digest.digest())
         payload, given = self._metadata.payload_metadata_obj, self._metadata.input_metadata_obj
         if not payload.has_checksum:
             return TaskStatus.PAYLOAD_CHECKSUM_ERROR, "PAYLOAD CHECKSUM DOESN'T EXIST"
-        if self.compute_sha256_checksum(payload_data) != payload.checksum:
+        if not holds("payload", payload_data, payload.checksum):
             return TaskStatus.PAYLOAD_CHECKSUM_ERROR, "PAYLOAD CHECKSUM DOESN'T MATCH"
         if not given.has_checksum:
             return (TaskStatus.INPUT_CHECKSUM_ERROR, "INPUT CHECKSUM DOESN'T EXIST") if given.ipfs_hash else None
-        if self.compute_sha256_checksum(input_data) != given.checksum:
+        if not holds("input", input_data, given.checksum):
             return TaskStatus.INPUT_CHECKSUM_ERROR, "INPUT CHECKSUM DOESN'T MATCH"
         return None
 
@@ -813,16 +838,21 @@ class EtnySecureLock:
         """The payload and the input, forward objects of the hand-over that
         open under Kf: an object that does not open ends the task under code
         20 (SIGNATURE_ERROR), with the text of a signature that does not
-        verify, and nothing runs. Their SHA-256 is held to the request's
-        checksums (checksum_end), and their bytes are taken as the text the
-        payload runs with (handed_text)."""
-        payload_data = self.__handed_object(NAMES.payload, 'INVALID PAYLOAD SIGNATURE')
-        if payload_data is None:
-            return
-        input_data = self.__handed_object(NAMES.input, 'INVALID INPUT SIGNATURE')
-        if input_data is None:
-            return
-        end = self.checksum_end(payload_data, input_data)
+        verify, and nothing runs. Their digests are held to the request's
+        checksums (checksum_end). On every way out of the two reads and that
+        check the request digest key is zeroed and let go
+        (drop_request_digest_key). Then their bytes are taken as the text
+        the payload runs with (handed_text)."""
+        try:
+            payload_data = self.__handed_object(NAMES.payload, 'INVALID PAYLOAD SIGNATURE')
+            if payload_data is None:
+                return
+            input_data = self.__handed_object(NAMES.input, 'INVALID INPUT SIGNATURE')
+            if input_data is None:
+                return
+            end = self.checksum_end(payload_data, input_data)
+        finally:
+            self.drop_request_digest_key()
         if end is not None:
             self.task_code, self.task_result = end
             return
@@ -925,10 +955,6 @@ class EtnySecureLock:
             raise ValueError(f'block {created} holds {len(logs)} DORequestData logs of DO request {do_req}')
         args = logs[0]["args"]
         return tuple(str(args[key]) for key in ("metadata1", "metadata2", "metadata3", "metadata4"))
-    def compute_sha256_checksum(self, file_data: str) -> str:
-        if isinstance(file_data, str):
-            file_data = file_data.encode('utf-8')
-        return hashlib.sha256(file_data).hexdigest()
 
     def print_env(self):
         logging.info(f'chain id: {self.chain_id}')
@@ -1637,15 +1663,21 @@ if __name__ == '__main__':
         # The order metadata, task.securelock and the trustedzone's key set
         # come before the payload wait, so the ready object and the
         # heartbeat are up while the payload is still on its way; the ready
-        # object gives the keys of every later object of the hand-over.
-        app.prepare_task()
-        app.start_probe()
+        # object gives the keys of every later object of the hand-over. The
+        # request digest key task.securelock carries is zeroed and let go on
+        # every way out of these steps, whose last is the check of the
+        # payload and the input, before anything else is done.
+        try:
+            app.prepare_task()
+            app.start_probe()
 
-        logging.info('Waiting for payload and input')
-        app.wait_for_payload_and_input()
+            logging.info('Waiting for payload and input')
+            app.wait_for_payload_and_input()
 
-        logging.info('Validate client payload and input')
-        app.validate_client_payload()
+            logging.info('Validate client payload and input')
+            app.validate_client_payload()
+        finally:
+            app.drop_request_digest_key()
         if app.is_valid_client_data:
             logging.info('Client payload and input are valid')
         else:

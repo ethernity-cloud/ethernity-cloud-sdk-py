@@ -6,12 +6,14 @@ handover.json): both enclaves proved, no signature carried between them.
   the securelock's suite-2 key, one message. The securelock opens it with the
   opener's tests in their order and reads its plaintext, the members
   {"order_id":<n>,"challenge":"<the enclave challenge>","caller":"0x<40
-  lower-case hex>","handover":3,"commits":<c>,"new_keys":<k>} in this order
-  with no white space, c and k the commits and new keys the purchase
-  declares, plain decimals of 0 to 256. From its
-  context psk = Export("ecld-s2-handover-psk" 0x00, 48), and
-  psk_id = "ecld-s2-handover" 0x00 || SHA-256 of the bytes of task.securelock
-  as the securelock read them.
+  lower-case hex>","handover":3,"commits":<c>,"new_keys":<k>,
+  "request_digest_key":"<64 lower-case hex>"} in this order with no white
+  space, c and k the commits and new keys the purchase declares, plain
+  decimals of 0 to 256, and the last the request digest key of the order's
+  client challenge (spec proof-tags.json requestDigestKey), whose digits are
+  read byte by byte. From its context psk = Export("ecld-s2-handover-psk"
+  0x00, 48), and psk_id = "ecld-s2-handover" 0x00 || SHA-256 of the bytes of
+  task.securelock as the securelock read them.
 - The ready object, to the trustedzone: an envelope ECE2 of kind 0x06, mode
   PSK, orderId the order, sealed to the trustedzone's suite-2 key (its key
   set in the Image Registry, keyVersion that set's) by SetupPSKS with psk and
@@ -89,7 +91,19 @@ CHUNK_BYTES = 1048576
 # The ECH2 reading's tests in their order (spec handover.json objects.reading).
 OBJECT_TESTS = ("form", "direction", "name", "counter", "lengths", "aead")
 
-TASK_KEYS = ["order_id", "challenge", "caller", "handover", "commits", "new_keys"]
+# The members of task.securelock's plaintext in their order (spec
+# handover.json task.rule).
+TASK_KEYS = ["order_id", "challenge", "caller", "handover", "commits", "new_keys", "request_digest_key"]
+# The last member with the plaintext's end: ,"request_digest_key":" (23
+# bytes), the key's 32 bytes as 64 lower-case hex digits, and "} (2 bytes),
+# 89 bytes in all.
+KEY_MEMBER_HEAD = b',"request_digest_key":"'
+KEY_MEMBER_TAIL = b'"}'
+REQUEST_DIGEST_KEY_BYTES = 32
+KEY_MEMBER_BYTES = len(KEY_MEMBER_HEAD) + 2 * REQUEST_DIGEST_KEY_BYTES + len(KEY_MEMBER_TAIL)
+# The refusal of a plaintext that does not end with that member.
+KEY_MEMBER_REFUSED = ("task.securelock does not end with its last member, request_digest_key of 64 lower-case hex "
+                      "digits, with no white space")
 TASK_HANDOVER = 3
 CALLER_FORM = re.compile(r"0x[0-9a-f]{40}")
 # The most commits and new keys task.securelock declares (spec handover.json
@@ -143,13 +157,15 @@ class ConfigRefused(ValueError):
 
 class TaskBinding(NamedTuple):
     """What task.securelock binds the order to: the order, the enclave
-    challenge the trustedzone drew, the task caller, and the commits and
-    new keys the purchase declares."""
+    challenge the trustedzone drew, the task caller, the commits and new
+    keys the purchase declares, and the request digest key, a bytearray of
+    its 32 bytes, which the caller zeroes."""
     order_id: int
     challenge: str
     caller: str
     commits: int
     new_keys: int
+    request_digest_key: bytearray
 
 
 class SessionConfig(NamedTuple):
@@ -275,20 +291,72 @@ def seal_envelope(public_key: bytes, kind: int, key_version: int, order_id: int,
     return header + enc + AESGCM(context.key).encrypt(context.base_nonce, plaintext, header), context
 
 
+def _wipe(buffer: bytearray):
+    """`buffer` overwritten with zeros in place."""
+    buffer[:] = bytes(len(buffer))
+
+
+def _request_digest_key_of(member: memoryview) -> bytearray:
+    """The request digest key `member` carries, the last KEY_MEMBER_BYTES
+    bytes of task.securelock's plaintext: KEY_MEMBER_HEAD, 64 lower-case hex
+    digits and KEY_MEMBER_TAIL, each byte held as it stands. Each digit is
+    read as a byte into a bytearray of the key's 32 bytes; no text and no
+    bytes object of the digits or of the key is made. Raises TaskRefused for
+    any other, the bytearray zeroed; its text quotes no byte of `member`."""
+    tail = KEY_MEMBER_BYTES - len(KEY_MEMBER_TAIL)
+    for at, byte in (*enumerate(KEY_MEMBER_HEAD), *enumerate(KEY_MEMBER_TAIL, tail)):
+        if member[at] != byte:
+            raise TaskRefused(KEY_MEMBER_REFUSED)
+    key = bytearray(REQUEST_DIGEST_KEY_BYTES)
+    for index in range(2 * REQUEST_DIGEST_KEY_BYTES):
+        digit = member[len(KEY_MEMBER_HEAD) + index]
+        if 48 <= digit <= 57:
+            value = digit - 48
+        elif 97 <= digit <= 102:
+            value = digit - 87
+        else:
+            _wipe(key)
+            raise TaskRefused(KEY_MEMBER_REFUSED)
+        key[index // 2] = key[index // 2] << 4 | value
+    return key
+
+
 def read_task(plaintext: bytes, order_id: int) -> TaskBinding:
     """The task binding of task.securelock's plaintext: UTF-8, the members
     of TASK_KEYS in their order with no white space, order_id the order
     `order_id`, challenge a string of at least one character, caller 0x and
     40 lower-case hex digits, handover 3, commits and new_keys whole numbers
-    of 0 to DECLARED_MAX. Raises TaskRefused for any other."""
+    of 0 to DECLARED_MAX, request_digest_key 64 lower-case hex digits. The
+    last KEY_MEMBER_BYTES bytes are read through a memoryview, released
+    before the answer (_request_digest_key_of); the bytes before them,
+    closed with }, as the six members before the key (_members_before_key).
+    Raises TaskRefused for any other, the request digest key zeroed."""
+    if len(plaintext) <= KEY_MEMBER_BYTES:
+        raise TaskRefused(f"task.securelock is of {KEY_MEMBER_BYTES} bytes or fewer: no member stands before "
+                          "request_digest_key")
+    before = len(plaintext) - KEY_MEMBER_BYTES
+    with memoryview(plaintext) as view, view[before:] as member:
+        key = _request_digest_key_of(member)
     try:
-        text = plaintext.decode("utf-8")
+        return TaskBinding(*_members_before_key(plaintext[:before] + b"}", order_id), key)
+    except BaseException:
+        _wipe(key)
+        raise
+
+
+def _members_before_key(data: bytes, order_id: int) -> tuple:
+    """(order_id, challenge, caller, commits, new_keys) of `data`, the
+    members of TASK_KEYS before request_digest_key as a JSON object of their
+    own, each held to its form (read_task). Raises TaskRefused for any
+    other."""
+    try:
+        text = data.decode("utf-8")
         task = json.loads(text)
     except ValueError:
         raise TaskRefused("task.securelock is not JSON of UTF-8 text") from None
-    if not isinstance(task, dict) or list(task) != TASK_KEYS:
-        raise TaskRefused("task.securelock does not hold order_id, challenge, caller, handover, commits and "
-                          "new_keys in this order")
+    if not isinstance(task, dict) or list(task) != TASK_KEYS[:-1]:
+        raise TaskRefused("task.securelock does not hold order_id, challenge, caller, handover, commits, new_keys "
+                          "and request_digest_key in this order")
     if json.dumps(task, separators=(",", ":"), ensure_ascii=False) != text:
         raise TaskRefused("task.securelock is not compact JSON")
     if type(task["order_id"]) is not int or task["order_id"] != order_id:
@@ -302,7 +370,7 @@ def read_task(plaintext: bytes, order_id: int) -> TaskBinding:
     for name in ("commits", "new_keys"):
         if type(task[name]) is not int or not 0 <= task[name] <= DECLARED_MAX:
             raise TaskRefused(f"task.securelock's {name} is not a whole number of 0 to {DECLARED_MAX}")
-    return TaskBinding(task["order_id"], task["challenge"], task["caller"], task["commits"], task["new_keys"])
+    return task["order_id"], task["challenge"], task["caller"], task["commits"], task["new_keys"]
 
 
 def session_config(plaintext: bytes, order_id: int) -> SessionConfig:
@@ -339,12 +407,13 @@ def clock_block(plaintext: bytes, order_id: int) -> int:
 
 def open_task(envelope: bytes, order_id: int, private_key, chain_id: int, pox: str, kem=suite2_kem.KEM):
     """(binding, psk, psk_id) of task.securelock, `envelope` its bytes as the
-    securelock read them, for the order `order_id`. Raises EnvelopeRefused
-    or TaskRefused."""
+    securelock read them, for the order `order_id`: the PSK and its id made
+    first, the plaintext read last (read_task). Raises EnvelopeRefused or
+    TaskRefused."""
     plaintext, context = open_envelope(envelope, KIND_TASK, order_id, private_key, chain_id, pox, kem=kem)
-    binding = read_task(plaintext, order_id)
-    return (binding, suite2_hpke.export(context, PSK_LABEL, PSK_BYTES),
-            HANDOVER_LABEL + hashlib.sha256(bytes(envelope)).digest())
+    psk = suite2_hpke.export(context, PSK_LABEL, PSK_BYTES)
+    psk_id = HANDOVER_LABEL + hashlib.sha256(bytes(envelope)).digest()
+    return read_task(plaintext, order_id), psk, psk_id
 
 
 def seal_ready(public_key: bytes, key_version: int, order_id: int, plaintext: bytes, psk: bytes, psk_id: bytes,

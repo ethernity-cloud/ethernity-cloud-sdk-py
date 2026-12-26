@@ -21,8 +21,9 @@ SRC = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py/commands/pyn
 # The local emulation beside the securelock's sources, outside its image:
 # esr_local and local_api.
 LOCAL = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py/commands/local"
-MODULES = ("suite2_key_set", "suite2_kem", "suite2_hpke", "suite2_handover", "answered", "payload_form", "etny_exec",
-           "esr_wallet", "ecld_state", "esr_local", "securelock_probe", "etny_session_exec", "local_api")
+MODULES = ("suite2_key_set", "suite2_kem", "suite2_hpke", "suite2_handover", "task_digest", "answered",
+           "payload_form", "etny_exec", "esr_wallet", "ecld_state", "esr_local", "securelock_probe",
+           "etny_session_exec", "local_api")
 # The backend's modules the executor imports at its load.
 BACKEND_MODULES = ("serverless", "serverless.backend")
 # The registry, chain id and order of the state module's runs in the tests

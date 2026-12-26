@@ -4,12 +4,12 @@
 
 The tests read `pox-smart-contract-litvm`'s `spec/` files with
 `git show <commit>:spec/<name>` at the commit `tests/litvm_checkout.py`
-names (`SOURCE_COMMIT`, 33153c03), from the checkout `POX_SMART_CONTRACT_LITVM`
+names (`SOURCE_COMMIT`, 8c985f84), from the checkout `POX_SMART_CONTRACT_LITVM`
 names, else a `pox-smart-contract-litvm` beside this repository or beside a
 directory above it; each file is held to its line of that commit's
 `spec/MANIFEST.sha256`. Where no checkout holds the commit, the tests that
 read a spec file skip, naming the commit and `POX_SMART_CONTRACT_LITVM`.
-`test_spec_manifest.py` holds the spec files the SDK is held to, the sixteen
+`test_spec_manifest.py` holds the spec files the SDK is held to, the nineteen
 files `spec/README.md`'s table of consumers gives the SDKs, to that
 manifest. `commands/pynithy/run/image_registry.abi` is
 that commit's `abi/ECImageRegistryV4.json` (`test_image_registry_abi.py`).
@@ -171,21 +171,32 @@ a refused ready put leaves `self.probe` None.
 
 `test_suite2_handover_vectors.py` and `test_suite2_key_set_vectors.py`
 reproduce pox-smart-contract-litvm's `spec/handover.json` and
-`spec/key-set.json` at 33153c03 with the securelock's own modules
+`spec/key-set.json` at 8c985f84 with the securelock's own modules
 (`suite2_kem.py`, `suite2_hpke.py`, `suite2_handover.py`,
-`suite2_key_set.py`), task.securelock's six members and the config's form
-and the Python stack's names among them, reading them with `git show`
-(`tests/litvm_checkout.py` `suite2_spec`, each file held to its line of
-`spec/MANIFEST.sha256` at that commit). The envelopes
+`suite2_key_set.py`), task.securelock's seven members, the file's five
+refusals, the config's form and the Python stack's names among them, reading
+them with `git show` (`tests/litvm_checkout.py` `suite2_spec`, each file
+held to its line of `spec/MANIFEST.sha256` at that commit). They hold each
+refusal of a plaintext outside the seven members to its text, the bytearray
+of a refused plaintext's key to zeros, and the function that reads the key's
+digits to make no text and no number of them. The envelopes
 whose randomness the vectors fix are sealed again over a KEM of the test
 side that takes it (`tests/mlkem_reference.py`, a copy of etny-pynithy's
 `v3/build/trustedzone/test/mlkem_reference.py`).
+`test_task_digest.py` holds `src/task_digest.py`, the digests of a request's
+payload and input, to `spec/proof-tags.json`: its two labels, `vectors.digests`
+and a checksum in its one form. The checksums of the tests' orders are made by
+`request_digest.py`, which makes the request digest key and the digests from
+the file's letters over `hmac` and `hashlib` alone and is held to the same
+vectors.
 `test_f_securelock_boot.py` compiles the template's hand-over methods:
 task.securelock opened for its order, the trustedzone's key set checked K1
 to K7 (K1 to K5 without a ValidatorRegistry), the ready object sealed to the
 trustedzone's key under the PSK, the payload and the input read under Kf
-(code 20 where one does not open), the result and its code written under
-Kb, no result written before the ready object, and the mark of the
+(code 20 where one does not open) and held to their digests under the request
+digest key task.securelock carries (codes 6 and 7), the file's
+task.securelock answered by the whole securelock with a payload and an input
+that run, the result and its code written under Kb, no result written before the ready object, and the mark of the
 program's start (`mark_start`, the waits, `execute`'s order), the file's
 clock, mark, result and code and its first `beforeMark` pair through the
 mark's own path.
@@ -213,8 +224,11 @@ stays best effort.
 `securelock_main.py` runs the template as its `__main__` block over one
 order with a store that plays the trustedzone's end of the hand-over, a
 staged backend where a test gives one, and records the key file's and the
-seed file's opens, the state module's identity key at each watch point and
-the holders of the key a build that signs its own certificate derives;
+seed file's opens, the state module's identity key at each watch point, the
+holders of the key a build that signs its own certificate derives, and at
+each call of the store whether the request digest key is held (`places_of`
+gives the places of the securelock and of `src/`'s modules that hold a
+value);
 `test_f_log_confidentiality.py` and `test_f_securelock_mark.py` run through
 it, the latter the mark end to end (no program code before the store took
 it, the clock's ends, every end before the program at counter 0 and every
@@ -230,8 +244,14 @@ opens, it is refused, it raises) no name of the module or the app and no
 frame holds it, `handover.json`'s vectors opened through that road; on a
 start that names a state registry the identity key held by the app until
 the state registry is configured and then by the state module's run, and on
-one that names none held by nothing; the order of the module's steps from
-its start to the program's first line.
+one that names none held by nothing; the request digest key held by one
+member of the app from the opening of task.securelock to the end of the check
+of the payload and the input, zeroed and let go whatever the check answers
+and on every way out before it (the key set's read, the ready object, the
+probe's start, the wait, a payload's or an input's object that is absent,
+does not open or whose read raises), and at the program's first line held by
+nothing, nor its digits, nor the plaintext of task.securelock; the order of
+the module's steps from its start to the program's first line.
 `test_securelock_saved_state_answer.py` holds `etny_exec.named_state_registry`,
 the one answer of a start that keeps saved state: `ESR_CONTRACT_ADDRESS`
 stripped, read at the first ask and held, the state module's configuration
@@ -275,7 +295,8 @@ written before the payload), the payload, the input and, on a session,
 control; the securelock's are the mark (`run.started`),
 `session.ready`, `session.output.<n>`, `result.trustedzone` and
 `result_code.trustedzone`. The request's input string tells a session
-(`v4s:`). Once the payload and the input opened, their checksums held and,
+(`v4s:`). Once the payload and the input opened, their digests under the
+request digest key `task.securelock` carries are their strings' checksums and,
 on a session, `session.config` opened and holds its three members
 (`{"order_id":<n>,"close_after_seconds":<s>,"max_messages":<n>}`, compact;
 else code 20 over `INVALID CONFIG SIGNATURE`, no mark), the securelock
@@ -300,8 +321,9 @@ nothing else). `test_f_securelock_boot.py` reads the request over a
 stand-in PoX that holds no `_getDORequestMetadata`;
 `test_securelock_request.py` holds `models.py`'s factories to
 `spec/reserved-prefixes.json`'s `suitePrefix` and `requestStrings` (its
-vectors, and each of its cases ended at `checksum_end` as the trustedzone
-ends it) and the stored PoX ABI to `abi/EthernityImplementationV2_2_0.json`
+vectors, and each of its fourteen cases ended at `checksum_end` and
+`validate_client_payload` as the trustedzone ends it, under the request
+digest key of `spec/proof-tags.json`'s vectors) and the stored PoX ABI to `abi/EthernityImplementationV2_2_0.json`
 at `SOURCE_COMMIT`.
 
 ## The securelock's bucket .env
@@ -526,7 +548,7 @@ row and ending at a mainnet's word.
 
 `test_execution.py` runs `commands/execution.py` against the
 `execution-spec.json` copy: the defaults and the schema rows, the three
-normalization cases, the eleven validation cases with their exact messages,
+normalization cases, the thirteen validation cases with their exact messages,
 the seven relays cases (`relays_per_hour`), the `EXEC_*` parsing
 (`from_env`) and export (`to_env`), and the refusal of an `EXEC_*` or
 `ECLD_EXEC_*` variable outside `ENV_KEYS` (`check_env`).
