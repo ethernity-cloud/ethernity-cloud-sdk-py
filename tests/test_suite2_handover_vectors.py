@@ -516,6 +516,7 @@ def test_a_task_plaintext_outside_its_form_is_refused(s, name):
     with pytest.raises(s.h.TaskRefused) as refused:
         s.h.read_task(text if isinstance(text, bytes) else text.encode("utf-8"), 7)
     assert str(refused.value) == refusal
+    assert refused.value.__cause__ is None and refused.value.__context__ is None, "it chains no other error"
     assert s.h.read_task(s.v["task"]["plaintext"].encode("utf-8"), 7).caller == s.v["caller"]
 
 

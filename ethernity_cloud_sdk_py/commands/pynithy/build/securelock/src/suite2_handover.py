@@ -348,12 +348,16 @@ def _members_before_key(data: bytes, order_id: int) -> tuple:
     """(order_id, challenge, caller, commits, new_keys) of `data`, the
     members of TASK_KEYS before request_digest_key as a JSON object of their
     own, each held to its form (read_task). Raises TaskRefused for any
-    other."""
+    other, with no other error chained to it."""
+    text = task = None
     try:
         text = data.decode("utf-8")
         task = json.loads(text)
     except ValueError:
-        raise TaskRefused("task.securelock is not JSON of UTF-8 text") from None
+        # Refused below, outside this handler.
+        pass
+    if task is None:
+        raise TaskRefused("task.securelock is not JSON of UTF-8 text")
     if not isinstance(task, dict) or list(task) != TASK_KEYS[:-1]:
         raise TaskRefused("task.securelock does not hold order_id, challenge, caller, handover, commits, new_keys "
                           "and request_digest_key in this order")

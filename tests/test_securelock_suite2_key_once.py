@@ -29,7 +29,7 @@ import pytest
 from tests.f_session_support import SRC, load_modules
 from tests.litvm_checkout import suite2_spec
 from tests.securelock_main import (CLOCK_OBJECT, CONFIG, INPUT, ORDER_ID, PAYLOAD, REGISTRY, REQUEST_KEY, SL_KEY,
-                                   SL_SEED, KeyModule, checksum, handover_vector, places_of, run_main,
+                                   SL_SEED, KeyModule, bytes_of, checksum, handover_vector, places_of, run_main,
                                    task_plaintext)
 
 TEMPLATE = SRC / "securelock.py.tmpl"
@@ -331,8 +331,10 @@ SESSION = {"order_id": ORDER_ID, "close_after_seconds": 0, "max_messages": 8}
 
 def _secrets(key=REQUEST_KEY, plaintext=None):
     """The values places_of looks for: the request digest key (its digits
-    with it) and the plaintext of task.securelock."""
-    return {"the key": key, "the plaintext": (task_plaintext() if plaintext is None else plaintext).encode("utf-8")}
+    with it), the plaintext of task.securelock and its bytes before the last
+    89, the members before the key."""
+    data = bytes_of(task_plaintext() if plaintext is None else plaintext)
+    return {"the key": key, "the plaintext": data, "the members before the key": data[:-89]}
 
 
 def _raising(what="the call did not answer"):
@@ -478,6 +480,8 @@ REFUSED = {
     "a key of upper-case digits": task_plaintext().replace(REQUEST_KEY.hex(), REQUEST_KEY.hex().upper()),
     "another order's": task_plaintext(ORDER_ID + 1),
     "a member before the key": task_plaintext().replace(',"request_digest_key"', ',"x":1,"request_digest_key"'),
+    "members that are no JSON": task_plaintext().replace('"handover":3', '"handover":'),
+    "members that are no UTF-8": task_plaintext().encode("ascii").replace(b'"handover":3', b'"handover":\xff'),
 }
 
 
