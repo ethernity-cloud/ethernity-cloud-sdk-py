@@ -613,21 +613,36 @@ release's.
   gives and ends by the rule above. `ecld-run --attach <order id>` reads the
   session and sends it no input and no close row; without `--send` it
   approves no order, and of an order that still waits for its approval
-  `--close` and `--terminate` send nothing: each ends over the runner's
-  error, with status 1 and no summary. With `--send` it approves the order
-  where it still waits for its approval, which then runs and is paid by its
-  hours, or rejects it where its end lies too near to run, and the runner
-  says what became of its request. The runner's
+  `--close` and `--terminate` send nothing. With `--send` it approves the
+  order where it still waits for its approval, which then runs and is paid
+  by its hours, or rejects it where its end lies too near to run, and the
+  runner says what became of its request. The runner's
   `cancel_request(<request id>)` returns the escrow of an order that waits
   for its approval without approving it. A handle of another order than the
   one named ends the run with status 1: the run sends that order nothing and
-  makes no end of it. The summary of a session whose inputs are closed, or
-  that has ended, is printed by `--attach <order id> --close`, which sends
-  it no close row. The runner terminates an order whose program ended before
-  its session opened at the read that gives its notice, on a run that makes
-  no end as well. The state's line shows `get_status()`'s `session_status`,
-  the number the PoX's `sessionOf` gives: 0 a session with no start, 1
-  running, 2 running with its inputs closed, 3 closed.
+  makes no end of it. The runner terminates an order whose program ended
+  before its session opened at the read that gives its notice, on a run that
+  makes no end as well.
+
+  The state's line of a run of `--attach` shows `get_status()`'s
+  `session_status`, the number the PoX's `sessionOf` gives: 0 a session with
+  no start, 1 running, 2 running with its inputs closed, 3 closed. With no
+  `--send`, by what the order is: of a session that runs, `--close` sends the
+  close row (or the runner terminates the order where the rows bought leave
+  no place for it) and `--terminate` the termination, and each prints the
+  summary once the order has ended; of a session whose inputs are closed, or
+  that has ended, `--close` sends no close row and prints the summary once
+  the order has ended, and `--terminate` terminates an order that runs and is
+  not terminated, sends nothing for one terminated already and prints the
+  summary, while the runner refuses the termination of an order that ended
+  without one; of a session with no start, `--close` waits for one until the
+  order's start deadline or its termination (a session that starts meanwhile
+  is closed) and then ends over the runner's sentence, nothing sent, and
+  `--terminate` terminates the order and prints its summary once it has
+  ended; of an order that still waits for its approval, each ends over the
+  runner's error. A refusal or an error of the end's call prints the
+  runner's message and the line of a session left as it stands, and the run
+  ends with status 1 and no summary.
 
   `--sessions` lists, through the runner's `list_sessions()`, the session
   requests of this wallet whose order is processing among the requests the
