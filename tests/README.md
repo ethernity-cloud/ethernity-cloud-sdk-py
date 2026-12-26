@@ -286,8 +286,10 @@ whole or not, and the store's client one in which 30 s pass without a byte,
 neither making a request again. The CAS check reads the registry and the
 CAS's endpoints in three attempts 5 s apart; a refusing answer, a debug CAS
 among them, ends the process before the ready object with status 0 and
-nothing written, and a check no attempt answered with status 1. Every end
-from the ready object on is status 0. The
+nothing written, and a check no attempt answered with status 1. Every other
+end the securelock makes itself is status 0: before the ready object a start
+whose session placed no key or no certificate, one of a refused `.env` and a
+hand-over that is refused, and every end from the ready object on. The
 trustedzone's objects are the clock (`task.clock.securelock`, the newest
 block's number and hash, `{"order_id":<n>,"block":<n>,"hash":"<64 hex>"}`,
 written before the payload), the payload, the input and, on a session,

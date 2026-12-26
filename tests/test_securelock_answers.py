@@ -34,7 +34,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.f_session_support import LOCAL, BUCKET, CHALLENGE, ORDER_ID, FakeApp, load_modules, recording_swift
-from tests.securelock_main import POX, REGISTRY, run_main
+from tests.securelock_main import CERT_FILE, KEY_FILE, POX, REGISTRY, run_main
 from tests.test_f_securelock_boot import (KB, KF, _Chain, _class, _compile, _key_reader, _NoData, _Revert,
                                           _StoreError, _Swift, _Time)
 
@@ -570,6 +570,28 @@ def test_a_cas_check_no_attempt_answered_ends_with_status_1_and_nothing_written_
                                 "ECAS_ENCLAVE_NONCE": ENV_NONCE})
     assert run.exit_code == 1
     assert [name for name, _, _ in run.store.puts] == ["cert.pem"]
+
+
+@pytest.mark.parametrize("absent", [KEY_FILE, CERT_FILE], ids=["no key", "no certificate"])
+def test_a_start_whose_session_placed_no_key_or_no_certificate_ends_with_status_0_and_nothing_written(
+        monkeypatch, capsys, tmp_path, absent):
+    def before_start(mods):
+        exists = os.path.exists
+        monkeypatch.setattr(os.path, "exists", lambda path: path != absent and exists(path))
+    run = run_main(monkeypatch, capsys, tmp_path, "ecld.result('done')", "", before_start=before_start)
+    assert run.exit_code == 0 and "Invalid encalve session or network type" in run.messages
+    assert run.store.gets == [] and run.store.puts == [] and run.secret_opens == []
+
+
+def test_the_main_block_s_one_end_of_another_status_than_0_is_a_cas_check_not_answered():
+    guard = next(node for node in ast.parse((SRC / "securelock.py.tmpl").read_text(encoding="utf-8")).body
+                 if isinstance(node, ast.If) and getattr(node.test.left, "id", "") == "__name__")
+    ends = [node for node in ast.walk(guard) if isinstance(node, ast.Call)
+            and ast.unparse(node.func) in ("exit", "os._exit", "sys.exit", "quit")]
+    assert sorted(ast.unparse(end) for end in ends) == ["exit(0)"] * 5 + ["exit(1)", "os._exit(0)"]
+    (unanswered,) = [node for node in ast.walk(guard) if isinstance(node, ast.If)
+                     and [ast.unparse(statement) for statement in node.body] == ["exit(1)"]]
+    assert ast.unparse(unanswered.test) == "isinstance(e, CasUnanswered)"
 
 
 def test_a_key_set_that_fails_its_checks_ends_with_status_0_and_no_ready_object(monkeypatch, capsys, tmp_path):

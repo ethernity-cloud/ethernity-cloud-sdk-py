@@ -1575,8 +1575,12 @@ if __name__ == '__main__':
             private_key_pem, cert_pem = None, EtnySecureLock.generate_cert_from_mrenclave()[1]
         suite2_seed = EtnySecureLock.unsafe_suite2_seed()
     else:
+        # A CAS-provisioned build whose session placed no key or no
+        # certificate, or a network type that signs no certificate of its
+        # own: the start ends here with status 0, nothing read from the
+        # store or the chain and nothing written.
         logging.error(f"Invalid encalve session or network type")
-        exit(1)
+        exit(0)
 
     # Emit the enclave public certificate IMMEDIATELY, before touching
     # SwiftStream. The public-key extraction service runs securelock in an
