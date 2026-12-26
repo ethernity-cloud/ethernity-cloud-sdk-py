@@ -10,7 +10,8 @@ while the template's securelock runs as its __main__ block:
   - a plain task that succeeds;
   - a payload that raises an error quoting its input, a SystemExit, and a
     SystemError without and with a chained result;
-  - a code of the program's own, and a result whose str() raises;
+  - a code of the program's own, a result whose str() raises, and one whose
+    text UTF-8 does not encode;
   - a session's input, output and summary, a session input that does not
     decrypt as UTF-8, a session code of the program's own, a
     session.config the store takes from a session input, globals whose
@@ -24,9 +25,10 @@ while the template's securelock runs as its __main__ block:
 The template runs over one order through tests/securelock_main.py's
 run_main, whose store plays the trustedzone of the hand-over of suite 2. No
 key of the hand-over (the seed, the PSK, Kf, Kb, the request digest key) is
-written either, nor a digest of the payload or of the input, and of the mark
-of the program's start nothing but its block's number. The last
-tests read the template and its modules: they write to stdout and stderr
+written either, nor a digest of the payload, of the input or of the result,
+of which one line tells the code and the length, and of the mark of the
+program's start nothing but its block's number. The last tests read the
+template and its modules: they write to stdout and stderr
 only through the logging module and print() at the places KNOWN_PRINTS
 names, and no comment holds a print or logging call."""
 import ast
@@ -72,8 +74,7 @@ def _run(monkeypatch, capsys, tmp_path, payload, input_data=INPUT, session=None,
 
 
 def _result_line(code, text):
-    data = text.encode("utf-8")
-    return f"TASK RESULT: code {code}, {len(data)} bytes, sha256 {hashlib.sha256(data).hexdigest()}"
+    return f"TASK RESULT: code {code}, {len(text.encode('utf-8'))} bytes"
 
 
 def _secrets_of(run):
@@ -84,7 +85,7 @@ def _secrets_of(run):
     return SECRETS + tuple(keys) + run.checksums + (CLOCK_HASH,)
 
 
-def test_a_plain_task_that_succeeds_writes_its_code_length_and_sha256_alone(monkeypatch, capsys, tmp_path):
+def test_a_plain_task_that_succeeds_writes_its_code_and_length_alone(monkeypatch, capsys, tmp_path):
     run = _run(monkeypatch, capsys, tmp_path, f"'{PAYLOAD_MARK}'\necld.result('{RESULT}:' + ecld.input)\n")
     _assert_nothing_of(run, _secrets_of(run), "a SUCCESS")
     assert run.exit_code is None and run.code == "0"
@@ -215,6 +216,35 @@ def test_a_session_config_taken_from_a_session_input_is_refused_and_nothing_of_i
     assert "the config is not of its form" in run.messages
 
 
+# A result str() gives as a text no UTF-8 holds: the text a KeyError gives of
+# its argument, a lone surrogate in it.
+NOT_TEXT = f"'{PAYLOAD_MARK}'\nraise KeyError('{RESULT}\\udce9')\n"
+
+
+def test_a_result_that_is_not_text_is_logged_as_its_code_and_not_text(monkeypatch, capsys, tmp_path):
+    run = _run(monkeypatch, capsys, tmp_path, NOT_TEXT)
+    _assert_nothing_of(run, _secrets_of(run), "a result that is not text")
+    assert (run.code, run.result) == ("2", f"{RESULT}\\udce9")
+    assert [m for m in run.messages if m.startswith("TASK RESULT")] == ["TASK RESULT: code 2, not text"]
+
+
+@pytest.mark.parametrize("payload, options, code", [
+    (f"'{PAYLOAD_MARK}'\necld.result('{RESULT}:' + ecld.input)\n", {}, "0"),
+    (f"'{PAYLOAD_MARK}'\nraise ValueError('{RESULT}')\n", {}, "4"), (NOT_TEXT, {}, "2"),
+    (SESSION_PAYLOAD, dict(session=SESSION_CONFIG, inputs=[SESSION_INPUT]), "0")],
+    ids=["a success", "a failure", "a result that is not text", "a session"])
+def test_no_line_holds_the_sha256_of_the_result_of_the_payload_or_of_the_input(monkeypatch, capsys, tmp_path, payload,
+                                                                              options, code):
+    run = _run(monkeypatch, capsys, tmp_path, payload, **options)
+    assert run.code == code
+    texts = {"the result": run.result, "the payload": payload, "the input": INPUT}
+    if options:
+        texts.update({"a session's input": SESSION_INPUT, "a session's output": run.opened("session.output.0")})
+    for name, text in texts.items():
+        assert hashlib.sha256(text.encode("utf-8")).hexdigest() not in run.text.lower(), name
+    assert not [m for m in run.messages if "sha256" in m.lower() or "sha-256" in m.lower()]
+
+
 RAISING_HANDLE = f"""'{PAYLOAD_MARK}'
 class _Handle:
     def __getattribute__(self, name):
@@ -297,7 +327,7 @@ def test_the_uncaught_exception_hooks_log_the_class_alone(monkeypatch, capsys, t
     assert hooks.messages == ["uncaught exception: ValueError", "uncaught exception in a thread: KeyError"]
 
 
-def test_error_class_and_result_digest(monkeypatch):
+def test_error_class_and_result_length(monkeypatch):
     monkeypatch.syspath_prepend(str(SRC))
     monkeypatch.delitem(sys.modules, "log_text", raising=False)
     import log_text
@@ -321,12 +351,12 @@ def test_error_class_and_result_digest(monkeypatch):
     assert log_text.error_class(INPUT) == "str"
     assert log_text.error_class(None) == "NoneType"
     assert log_text.error_class(_Opaque()) == "unknown class"
-    sha = lambda data: hashlib.sha256(data).hexdigest()
-    assert log_text.result_digest(RESULT) == f"{len(RESULT)} bytes, sha256 {sha(RESULT.encode())}"
-    assert log_text.result_digest(chr(0xe9)) == f"2 bytes, sha256 {sha(chr(0xe9).encode('utf-8'))}"
-    assert log_text.result_digest(7) == f"1 bytes, sha256 {sha(b'7')}"
-    assert log_text.result_digest(_Text()) == "not text"
-    assert log_text.result_digest("\ud800") == "not text"
+    assert log_text.result_length(RESULT) == f"{len(RESULT)} bytes"
+    assert log_text.result_length(chr(0xe9)) == "2 bytes"
+    assert log_text.result_length(7) == "1 bytes" and log_text.result_length("") == "0 bytes"
+    assert log_text.result_length(_Text()) == "not text"
+    assert log_text.result_length("\ud800") == "not text"
+    assert not hasattr(log_text, "hashlib"), "log_text makes no digest"
 
 
 def _sources():

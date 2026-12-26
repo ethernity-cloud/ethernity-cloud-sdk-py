@@ -730,7 +730,7 @@ def _executor(s2, monkeypatch, mark_end=None, session=False, config=("five secon
                    namespace={"TaskStatus": SimpleNamespace(SUCCESS=0, SECURITY_VIOLATION=35),
                               "NAMES": s2.suite2_handover.NAMES, "execute_task_v3": program, "json": json,
                               "securelock_probe": SimpleNamespace(PHASE_TASK="T"),
-                              "result_digest": lambda result: "a digest"})
+                              "result_length": s2.log_text.result_length})
     app = cls.__new__(cls)
     app.events, app.mark_end, app.config = events, mark_end, config
     app._metadata = SimpleNamespace(input_metadata_obj=SimpleNamespace(session=session))

@@ -48,7 +48,7 @@ import suite2_handover
 import suite2_kem
 import suite2_key_set
 import task_digest
-from log_text import error_class, result_digest
+from log_text import error_class, result_length
 from suite2_handover import NAMES
 # Suppress pkg_resources warning if using web3
 import warnings
@@ -1390,10 +1390,11 @@ class EtnySecureLock:
         # failure carries no binding, whatever its text.
         if self.task_code == str(TaskStatus.SUCCESS):
             self.task_result = self._attach_task_attestation(self.task_result, self.task_binding)
-        # The code, and the result as the length and the SHA-256 of the text
-        # save_result hands to the trustedzone; the result is encrypted for
-        # the trustedzone and the data owner and is not logged.
-        logging.info(f"TASK RESULT: code {self.task_code}, {result_digest(self.task_result)}")
+        # The code, and the result as the length of the text save_result
+        # hands to the trustedzone; the result is encrypted for the
+        # trustedzone and the data owner, and neither it nor a digest of it
+        # is logged.
+        logging.info(f"TASK RESULT: code {self.task_code}, {result_length(self.task_result)}")
 
     @staticmethod
     def _attach_task_attestation(task_result, binding):
