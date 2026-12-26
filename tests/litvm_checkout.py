@@ -133,3 +133,12 @@ def suite2_spec(name):
     if value is None:
         pytest.skip(not_held())
     return value
+
+
+def times_figure(name):
+    """The figure `name` of spec/session-rows.json times.figures at
+    SOURCE_COMMIT, its seconds or its count; the calling test skips where
+    neither a local copy nor a checkout holds the commit."""
+    (figure,) = [entry for entry in suite2_spec("session-rows.json")["times"]["figures"] if entry["name"] == name]
+    (value,) = [figure[unit] for unit in ("seconds", "count") if unit in figure]
+    return value

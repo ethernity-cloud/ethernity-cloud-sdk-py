@@ -9,7 +9,8 @@ faults.declaredCase), the bound (faults.bound, both cases), and the turn of
 the saves: two saves of one key from two threads, two in flight, a save asked
 inside the mutate of another refused, a closed registry refusing a save that
 waits for its turn and signing none whose mutate returns after it, and the
-refusals in their order. The store and the registry are esr_local's; the
+refusals in their order, the 257th save's of a run ending under 38 over
+faults.commitLimitText. The store and the registry are esr_local's; the
 envelopes are those the run seals (tests/f_session_support.py StateEnv)."""
 import base64
 import hashlib
@@ -481,8 +482,7 @@ def test_the_refusals_in_their_order_the_closed_module_the_number_the_257th_save
 
     def refusal():
         raise refused.value
-    code, text = env.etny_exec.program_end(refusal)
-    assert (code, text.startswith("ESR_COMMIT_LIMIT_EXCEEDED: this task already made 256 state commits")) == (38, True)
+    assert env.etny_exec.program_end(refusal) == (38, FIXTURE["faults"]["commitLimitText"])
     # The declared counts before the bound.
     registry = env.run(land=False, declared=(0, 0))
     with pytest.raises(ecld_state.StateDeclaredError):

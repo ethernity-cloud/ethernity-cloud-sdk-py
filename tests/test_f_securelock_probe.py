@@ -5,18 +5,20 @@ skips where no checkout holds the commit): the two beats reproduced from key, se
 over a recording MemSwift: the ready object (the plaintext the securelock's
 write_ready seals, no signature object) written before any beat, one beat
 per period, busy 1 and runs
-moved by the payload edge, the idle tail (busy 0, phase E) written by stop()
+moved by the payload edge, the idle tail (busy 0, phase E, the seconds of
+spec/session-rows.json's idleTailSeconds) written by stop()
 on every exit path, a tick due while a put is in flight skipped and never
 queued, a refused heartbeat put logged, a refused ready put raised."""
 import base64
 import json
 import logging
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from tests.f_session_support import CHALLENGE, ORDER_ID, FakeApp, decode_beat as decode, recording_swift, load_modules
-from tests.litvm_checkout import not_held, spec_json
+from tests.litvm_checkout import not_held, spec_json, times_figure
 
 HB = spec_json("heartbeat.json")
 if HB is None:
@@ -114,6 +116,19 @@ def test_the_ready_object_precedes_the_beats_which_follow_the_payload_edges(mods
     probe.stop()
     time.sleep(3 * PERIOD)
     assert len(swift.beats) == count
+
+
+def test_the_idle_tail_is_the_file_s_seconds_a_beat_a_second(monkeypatch):
+    modules = load_modules(monkeypatch)
+    probe_mod, seconds = modules["securelock_probe"], times_figure("idleTailSeconds")
+    assert (probe_mod.IDLE_TAIL_SECONDS, probe_mod.HEARTBEAT_PERIOD_SECONDS) == (seconds, 1)
+    slept = []
+    monkeypatch.setattr(probe_mod, "time", SimpleNamespace(monotonic=time.monotonic, sleep=slept.append))
+    swift = recording_swift(modules["esr_local"].MemSwift)
+    probe = probe_mod.SecurelockProbe(FakeApp(swift), CHALLENGE, ORDER_ID)
+    probe.stop()
+    tail = [decode(body, probe._key, AAD) for body in swift.beats]
+    assert [(beat["busy"], beat["phase"]) for beat in tail] == [(0, "E")] * seconds and slept == [1] * seconds
 
 
 def test_a_tick_due_while_a_put_is_in_flight_is_skipped_never_queued(mods):

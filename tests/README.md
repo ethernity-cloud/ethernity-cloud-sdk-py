@@ -210,6 +210,16 @@ exit status of each end of the process, a beat the store does not take, the
 chain's provider over a loopback server (one request, ended at its deadline
 whether its answer drips or never comes) and the store's client (one
 attempt, `Connection: close`, its idle bound).
+Each figure `spec/session-rows.json` `times.figures` gives the securelocks is
+read from that member (`tests/litvm_checkout.py` `times_figure`) and held by
+the code that holds it: the CAS check's attempts, pause, challenge and most
+bytes of an answer, the chain call's and the store's bounds in
+`test_securelock_answers.py`, the wait for a state object and the pause
+between two looks in `test_ecld_state_staging_wait.py`, the idle tail in
+`test_f_securelock_probe.py`. The exit statuses are those `spec/handover.json`
+`securelock` states, a refused start's in `test_fixed_start.py`, and the text
+of the 257th save of a run is `spec/session-commits.json`
+`faults.commitLimitText` (`test_ecld_state_saves.py`).
 `test_securelock_program_end.py` holds `etny_exec.program_end`, the one
 function of a task's end, a session's first run's and a step's: a result is
 what `ecld_result` makes alone, and every other exit and error (a

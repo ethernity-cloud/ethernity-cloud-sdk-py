@@ -12,7 +12,9 @@ provider over a loopback server, each request made once and ended at its
 deadline whether its answer is whole or not; an https URL dialled with
 certifi's roots, which the freeze stage installs; the store's client, one
 attempt a request on a connection of its own, ended once its idle bound
-passes; the read of the bucket's .env of a run with no store on its network."""
+passes; the read of the bucket's .env of a run with no store on its network.
+The seconds, the attempts and the bytes are spec session-rows.json's
+times.figures, the exit statuses those handover.json securelock states."""
 import ast
 import base64
 import hashlib
@@ -34,6 +36,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.f_session_support import LOCAL, BUCKET, CHALLENGE, ORDER_ID, FakeApp, load_modules, recording_swift
+from tests.litvm_checkout import suite2_spec, times_figure
 from tests.securelock_main import CERT_FILE, KEY_FILE, POX, REGISTRY, run_main
 from tests.test_f_securelock_boot import (KB, KF, _Chain, _class, _compile, _key_reader, _NoData, _Revert,
                                           _StoreError, _Swift, _Time)
@@ -365,6 +368,10 @@ def test_a_revert_or_no_data_of_a_view_of_the_key_set_is_an_answer(mods):
 CAS = "0x" + "c4" * 20
 MRENCLAVE = bytes(range(32))
 CERT_HASH = hashlib.sha256(b"the member's certificate").digest()
+# The template's figures of the check by their names in spec
+# session-rows.json times.figures.
+CAS_FIGURES = {"CAS_READ_ATTEMPTS": "casReadAttempts", "CAS_READ_PAUSE_SECONDS": "casReadPauseSeconds",
+               "CAS_CHALLENGE_SECONDS": "casChallengeSeconds", "CAS_ANSWER_MAX_BYTES": "memberAnswerMaxBytes"}
 SESSION = "ab" * 64
 ENV_NONCE = "cd" * 16
 
@@ -440,8 +447,7 @@ def _cas_app(mods, monkeypatch, member, registry_answers=None, multiaddrs=None, 
                    namespace={"answered": mods.answered, "bounded_http": mods.bounded_http, "json": json,
                               "hashlib": hashlib, "base64": base64, "secrets": secrets, "os": os,
                               "CasRefused": refused, "CasUnanswered": unanswered})
-    for name in ("CAS_READ_ATTEMPTS", "CAS_READ_PAUSE_SECONDS", "CAS_CHALLENGE_SECONDS", "CAS_ANSWER_MAX_BYTES",
-                 "QUOTE_FORM"):
+    for name in (*CAS_FIGURES, "QUOTE_FORM"):
         setattr(cls, name, _class_constant(name))
     app = cls.__new__(cls)
     app.validator_registry_address = "0x" + "be" * 20
@@ -456,25 +462,33 @@ def _cas_app(mods, monkeypatch, member, registry_answers=None, multiaddrs=None, 
     return app, refused, unanswered
 
 
+def test_the_cas_check_s_figures_are_the_file_s():
+    assert {name: _class_constant(name) for name in CAS_FIGURES} == {
+        name: times_figure(figure) for name, figure in CAS_FIGURES.items()}
+
+
 def test_the_cas_check_passes_on_the_member_s_answer(mods, monkeypatch):
     member = _Member(["quote"])
     app, _, _ = _cas_app(mods, monkeypatch, member)
     assert app.verify_cas_attestation() is None
-    assert member.urls == [("http://10.0.0.5:9083/attest/session", 20, 1048576)]
+    assert member.urls == [("http://10.0.0.5:9083/attest/session", times_figure("casChallengeSeconds"),
+                            times_figure("memberAnswerMaxBytes"))]
 
 
 def test_a_registry_read_not_answered_twice_is_made_again_five_seconds_later(mods, monkeypatch):
     app, _, _ = _cas_app(mods, monkeypatch, _Member(["quote"]),
                          registry_answers=[ConnectionError("no answer"), TimeoutError()])
-    assert app.verify_cas_attestation() is None and mods.clock.sleeps == [5, 5]
+    assert app.verify_cas_attestation() is None
+    assert mods.clock.sleeps == [times_figure("casReadPauseSeconds")] * 2
 
 
 def test_a_registry_no_attempt_of_three_answers_ends_the_check_unanswered(mods, monkeypatch):
-    member = _Member([])
-    app, _, unanswered = _cas_app(mods, monkeypatch, member, registry_answers=[ConnectionError("no answer")] * 3)
+    member, attempts = _Member([]), times_figure("casReadAttempts")
+    unread = [ConnectionError("no answer")] * (attempts + 1)
+    app, _, unanswered = _cas_app(mods, monkeypatch, member, registry_answers=unread)
     with pytest.raises(unanswered):
         app.verify_cas_attestation()
-    assert mods.clock.sleeps == [5, 5] and member.urls == []
+    assert mods.clock.sleeps == [times_figure("casReadPauseSeconds")] * (attempts - 1) and member.urls == []
 
 
 @pytest.mark.parametrize("answer", [(400, b'{"error":"malformed"}'), (403, b"no such open attestation session"),
@@ -554,11 +568,28 @@ def test_a_debug_cas_is_refused_whatever_network_type_the_build_bakes():
 
 # ------------------------------------------------------------------ the process's ends
 
+# The sentences of spec handover.json securelock that state the exit status
+# of an end the securelock makes itself.
+STATUSES = {
+    "unanswered": "with a read or the challenge not answered the securelock's process ends with status ([0-9]+) "
+                  "before the ready object, nothing written",
+    "refused": "A CAS refused by an answer ends it with status ([0-9]+), nothing written",
+    "other": "every other end the securelock makes itself is status ([0-9]+)",
+}
+
+
+def stated_status(end):
+    """The exit status the file states of `end`, a name of STATUSES."""
+    (status,) = re.findall(STATUSES[end], " ".join(suite2_spec("handover.json")["securelock"]))
+    return int(status)
+
+
 def test_a_cas_an_answer_refuses_ends_with_status_0_and_nothing_written_but_the_certificate(monkeypatch, capsys,
                                                                                          tmp_path):
     run = run_main(monkeypatch, capsys, tmp_path, "ecld.result('done')", "", validator_registry="0x" + "be" * 20)
-    assert run.exit_code == 0 and "CAS ATTESTATION INVALID: no ECAS_CAS_QUOTE in the session environment " \
-                                  "(unattested CAS)" in run.messages
+    assert run.exit_code == 0 == stated_status("refused")
+    assert ("CAS ATTESTATION INVALID: no ECAS_CAS_QUOTE in the session environment (unattested CAS)"
+            in run.messages)
     assert [name for name, _, _ in run.store.puts] == ["cert.pem"]
 
 
@@ -568,7 +599,7 @@ def test_a_cas_check_no_attempt_answered_ends_with_status_1_and_nothing_written_
     run = run_main(monkeypatch, capsys, tmp_path, "ecld.result('done')", "", validator_registry="0x" + "be" * 20,
                    environment={"ECAS_CAS_QUOTE": quote, "ECAS_ATTEST_SESSION": SESSION,
                                 "ECAS_ENCLAVE_NONCE": ENV_NONCE})
-    assert run.exit_code == 1
+    assert run.exit_code == 1 == stated_status("unanswered")
     assert [name for name, _, _ in run.store.puts] == ["cert.pem"]
 
 
@@ -579,7 +610,8 @@ def test_a_start_whose_session_placed_no_key_or_no_certificate_ends_with_status_
         exists = os.path.exists
         monkeypatch.setattr(os.path, "exists", lambda path: path != absent and exists(path))
     run = run_main(monkeypatch, capsys, tmp_path, "ecld.result('done')", "", before_start=before_start)
-    assert run.exit_code == 0 and "Invalid encalve session or network type" in run.messages
+    assert run.exit_code == 0 == stated_status("other")
+    assert "Invalid encalve session or network type" in run.messages
     assert run.store.gets == [] and run.store.puts == [] and run.secret_opens == []
 
 
@@ -597,17 +629,20 @@ def test_the_main_block_s_one_end_of_another_status_than_0_is_a_cas_check_not_an
 def test_a_key_set_that_fails_its_checks_ends_with_status_0_and_no_ready_object(monkeypatch, capsys, tmp_path):
     run = run_main(monkeypatch, capsys, tmp_path, "ecld.result('done')", "",
                    chain={REGISTRY: {"trustedZoneImageKeySet": lambda image_hash, suite: b""}})
-    assert run.exit_code == 0 and [name for name, _, _ in run.store.puts] == ["cert.pem"]
+    assert run.exit_code == 0 == stated_status("other")
+    assert [name for name, _, _ in run.store.puts] == ["cert.pem"]
 
 
 def test_a_failure_after_the_ready_object_ends_with_status_0_after_its_report(monkeypatch, capsys, tmp_path):
     run = run_main(monkeypatch, capsys, tmp_path, "ecld.result('done')", "", flip=("payload.securelock",))
-    assert run.exit_code == 0 and (run.code, run.result) == ("20", "INVALID PAYLOAD SIGNATURE")
+    assert run.exit_code == 0 == stated_status("other")
+    assert (run.code, run.result) == ("20", "INVALID PAYLOAD SIGNATURE")
 
 
 def test_a_result_ends_the_process_with_no_status_of_its_own(monkeypatch, capsys, tmp_path):
     run = run_main(monkeypatch, capsys, tmp_path, "ecld.result('done')", "")
-    assert run.exit_code is None and run.code == "0"
+    # The template's last line is reached: the interpreter's status, 0.
+    assert run.exit_code is None and run.code == "0" and stated_status("other") == 0
 
 
 def test_a_presence_check_the_store_does_not_answer_twice_is_made_again_and_the_run_goes_on(monkeypatch, capsys,
@@ -756,7 +791,8 @@ def test_a_chain_request_ends_at_its_deadline_whole_or_not_and_is_made_once(mods
     elapsed = time.monotonic() - started
     stop.set()
     assert 0.5 <= elapsed < 3 and len(server.requests) == 1
-    assert mods.chain_rpc.CHAIN_CALL_SECONDS == 10
+    assert mods.chain_rpc.CHAIN_CALL_SECONDS == times_figure("chainCallSeconds")
+    assert mods.chain_rpc.ChainProvider(server.url).deadline_seconds == times_figure("chainCallSeconds")
 
 
 def test_the_securelock_s_web3_is_built_over_the_provider_of_one_attempt():
@@ -898,4 +934,11 @@ def test_a_store_whose_host_the_resolver_does_not_know_is_told_by_its_error(mods
     with pytest.raises(Exception) as error:
         mods.answered.stored(store, BUCKET, ".env")
     assert mods.answered.unresolved_host(error.value)
-    assert mods.swift_stream_service.STORE_IDLE_SECONDS == 30
+
+
+def test_the_store_s_client_ends_a_request_after_the_file_s_idle_seconds(mods):
+    idle = times_figure("storeIdleSeconds")
+    assert mods.swift_stream_service.STORE_IDLE_SECONDS == idle
+    client = mods.swift_stream_service.SwiftStreamService("etny-swift-stream:9000", "access", "secret").client
+    bound = client._http.connection_pool_kw["timeout"]
+    assert (bound.connect_timeout, bound.read_timeout) == (idle, idle)

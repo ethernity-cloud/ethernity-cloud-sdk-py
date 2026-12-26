@@ -3,7 +3,8 @@ securelock asks for its object by state.want.<cid>, its body the CID, and
 looks for state.<cid>.enc once a second, each look made again until the
 store answers; bytes that do not give the CID are not taken and the look
 goes on; the read raises at the first look answered absent 120 s or more
-after the want was taken. The chain and the store are esr_local's in-memory
+after the want was taken, both seconds spec session-rows.json's
+times.figures (stateLookSeconds, stateWantSeconds). The chain and the store are esr_local's in-memory
 stand-ins; the seconds are the test's own clock, which the run's pause and
 its calls made again move on (tests/f_session_support.py StateEnv)."""
 import base64
@@ -14,6 +15,7 @@ import time
 import pytest
 
 from tests.f_session_support import BUCKET, StateEnv
+from tests.litvm_checkout import times_figure
 
 
 class Clock:
@@ -88,19 +90,33 @@ def test_the_want_names_the_cid_a_state_object_put_after_it_is_taken_at_the_next
 def test_a_state_object_that_does_not_come_the_read_raises_at_the_first_look_answered_absent_120_s_after_the_want(
         started):
     env, clock, cid, blob, read, put = started
-    with pytest.raises(RuntimeError, match=f"the state object {cid} did not come within 120 s of its want"):
+    want, look = times_figure("stateWantSeconds"), times_figure("stateLookSeconds")
+    assert (env.ecld_state.STATE_WANT_SECONDS, env.ecld_state.LOOK_SECONDS) == (want, look)
+    stored, looks = env.swift.get_file_content_bytes, []
+
+    def looked(bucket, name):
+        if name == f"state.{cid}.enc":
+            looks.append(clock.now - clock.start)
+        return stored(bucket, name)
+    env.swift.get_file_content_bytes = looked
+    with pytest.raises(RuntimeError, match=f"the state object {cid} did not come within {want} s of its want"):
         read()
-    assert clock.now - clock.start == 120
+    assert clock.now - clock.start == want == looks[-1]
+    # The first look finds no object and asks for it; the looks after it
+    # are the file's seconds apart.
+    waited = looks[looks.count(0) - 1:]
+    assert waited == [n * look for n in range(want // look + 1)]
 
 
 def test_bytes_that_do_not_give_the_cid_are_not_taken_and_the_look_goes_on_past_120_s_absent_then_the_read_raises(
         started):
     env, clock, cid, blob, read, put = started
     put(b"not the object")
-    clock.at[130] = lambda: env.swift._store.pop(f"{BUCKET}/state.{cid}.enc")
-    with pytest.raises(RuntimeError, match="did not come within 120 s"):
+    after = times_figure("stateWantSeconds") + 10
+    clock.at[after] = lambda: env.swift._store.pop(f"{BUCKET}/state.{cid}.enc")
+    with pytest.raises(RuntimeError, match=f"did not come within {after - 10} s"):
         read()
-    assert clock.now - clock.start == 130
+    assert clock.now - clock.start == after
 
 
 def test_a_look_the_store_does_not_answer_is_no_absence_made_again_until_it_answers(started):

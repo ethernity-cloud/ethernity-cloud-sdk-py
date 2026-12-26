@@ -8,7 +8,9 @@ module directory and engine directory inside the image (an empty file and the
 directory that holds it alone); its keys are the ones the securelock's Python
 reads from its environment; its working directory is the image's; the entries
 it excepts are the runtime's device and process directories, the two host
-files of the binary-fs and the files the CAS session places. securelock.py
+files of the binary-fs and the files the CAS session places. The status of a
+start the launcher refuses is the one pox-smart-contract-litvm
+spec/handover.json securelock states. securelock.py
 puts its own directory on sys.path before it imports a sibling module.
 
 The freeze stage installs the securelock's packages and the dApp's
@@ -42,8 +44,9 @@ import pytest
 
 from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks, dAppTypes
 from ethernity_cloud_sdk_py.commands.pynithy import build
+from tests.litvm_checkout import suite2_spec
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT =Path(__file__).resolve().parent.parent
 PYNITHY = ROOT / "ethernity_cloud_sdk_py" / "commands" / "pynithy"
 SECURELOCK = PYNITHY / "build" / "securelock"
 SRC = SECURELOCK / "src"
@@ -160,6 +163,14 @@ def _commands(script):
 def _steps(stage):
     """The RUN, COPY and ADD lines of a Dockerfile stage."""
     return [line for line in stage.split("\n") if re.match(r"(RUN|COPY|ADD) ", line)]
+
+
+def test_a_start_the_launcher_refuses_ends_with_the_status_the_file_states():
+    stated = re.findall("a start the launcher refuses is status ([0-9]+)",
+                        " ".join(suite2_spec("handover.json")["securelock"]))
+    assert stated == [str(REFUSED)] == [_macro(_read(LAUNCHER), "FIXED_START_EXIT_REFUSED").strip()]
+    # The launcher ends a process at one place, with that status.
+    assert re.findall(r"\b_?exit\(([^)]*)\)", _read(LAUNCHER)) == ["FIXED_START_EXIT_REFUSED"]
 
 
 def test_the_vector_is_the_isolated_interpreter_with_securelock_py_and_is_the_entrypoint():
