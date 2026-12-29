@@ -10,7 +10,7 @@ from tests.litvm_checkout import REPO, shown_at
 
 RUNNER_ENV = "ETHERNITY_CLOUD_RUNNER_PY"
 # The commit of ethernity-cloud-runner-py the command's calls are held to.
-RUNNER_COMMIT = "c4b21cb"
+RUNNER_COMMIT = "39dd049b5886248c9b8e48142d21fc111b5b6fbc"
 
 
 def runner_checkout():
