@@ -219,7 +219,7 @@ def _store_app(mods, store, methods, **fields):
                    namespace={"suite2_handover": h, "NAMES": h.NAMES, "answered": mods.answered, "time": mods.clock,
                               "text_bytes": mods.etny_exec.text_bytes})
     app = cls.__new__(cls)
-    app.etny_bucket, app.swift_stream_service, app.sealed_back = BUCKET, store, {}
+    app.etny_bucket, app.swift_stream_service, app.sealed_back, app.taken_back = BUCKET, store, {}, set()
     app.back_lock = threading.RLock()
     app.directions = h.Directions(KF, KB)
     for name, value in fields.items():
@@ -267,6 +267,8 @@ def test_a_back_object_is_sealed_once_and_put_with_the_same_bytes_until_taken(mo
     assert mods.clock.sleeps == [1, 1] and app.directions._counter == 1
     app.push_to_trustedzone("another text", name)
     assert store.store[name] == puts[0] and app.directions._counter == 1
+    assert len([put for put, _ in store.put_data if put == name]) == 3, "once taken, nothing is put"
+    assert app.sealed_back == {} and app.taken_back == {name}
     assert h.open_object(store.store[name], KB, h.BACK, name) == (b"the text", 0)
 
 

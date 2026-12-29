@@ -234,7 +234,8 @@ class _Run:
         self.attested = attested
         # By key hash, the run's view of the key (_Key).
         self.keys = {}
-        # The (acl, data) of each state object the run read or wrote, by CID.
+        # By key hash, (cid, (acl, data)) of the newest state object of the
+        # key the run read or wrote: one a key.
         self.objects = {}
         # The newest block this run read the registry at.
         self.read_floor = 0
@@ -263,13 +264,13 @@ class _Run:
         return self.keys[kh]
 
     def snapshot(self):
-        """The run's keys, counts and ledger, which a step that ends under 61
-        or is dropped restores."""
+        """The run's keys, their objects, counts and ledger, which a step
+        that ends under 61 or is dropped restores."""
         keys = {kh: _Key(k.seen, dict(k.pointers), k.own) for kh, k in self.keys.items()}
-        return keys, self.made, self.new_keys, dict(self.ledger)
+        return keys, dict(self.objects), self.made, self.new_keys, dict(self.ledger)
 
     def restore(self, snapshot):
-        self.keys, self.made, self.new_keys, self.ledger = snapshot
+        self.keys, self.objects, self.made, self.new_keys, self.ledger = snapshot
 
     def idle(self):
         """Whether no save waits for its turn or is in it."""
@@ -745,19 +746,22 @@ def _registry_answer(run, kh):
         raise RuntimeError(f"ESR entry 0x{kh.hex()} holds a pointer of no CID kind (kind {kind}): {refused}") from None
 
 
-def _object_of(run, cid):
-    """(acl, data) of the state object `cid`: the run's own where it wrote or
-    read it; else asked for by state.want.<cid> (its body the CID) and taken
+def _object_of(run, kh, cid):
+    """(acl, data) of the state object `cid` of the key hash `kh`: the run's
+    own where the newest object of the key it wrote or read is that one;
+    else asked for by state.want.<cid> (its body the CID) and taken
     from state.<cid>.enc, looked for every LOOK_SECONDS, whose bytes have to
-    give the CID (unixfs_cid). The want's put and each look are made again
-    until the store answers. A look answered absent STATE_WANT_SECONDS or
-    more after the want was taken raises; bytes that do not give the CID are
-    not taken and the look goes on."""
+    give the CID (unixfs_cid), then the newest object of the key the run
+    holds. The want's put and each look are made again until the store
+    answers. A look answered absent STATE_WANT_SECONDS or more after the want
+    was taken raises; bytes that do not give the CID are not taken and the
+    look goes on."""
     import answered
 
     with _lock:
-        if cid in run.objects:
-            return run.objects[cid]
+        held = run.objects.get(kh)
+        if held is not None and held[0] == cid:
+            return held[1]
     want = f"state.want.{cid}"
     run.answer(lambda: answered.taken(run.swift, run.bucket, want, cid.encode("ascii")), f"the put of {want}")
     since = time.monotonic()
@@ -767,7 +771,7 @@ def _object_of(run, cid):
         if data is not None and unixfs_cid(data) == cid:
             value = _unwrap(json.loads(_decrypt(data).decode("utf-8")))
             with _lock:
-                run.objects[cid] = value
+                run.objects[kh] = (cid, value)
             return value
         if data is None and time.monotonic() - since >= STATE_WANT_SECONDS:
             raise RuntimeError(f"the state object {cid} did not come within {STATE_WANT_SECONDS} s of its want")
@@ -796,7 +800,7 @@ def _state_of(run, kh, fallback=None, with_object=True):
         return _State(0, "", None, {} if fallback is None else fallback)
     if not with_object:
         return _State(version, cid, None, None)
-    acl, data = _object_of(run, cid)
+    acl, data = _object_of(run, kh, cid)
     return _State(version, cid, acl, data)
 
 
@@ -1063,7 +1067,7 @@ class StateRegistry:
             k = run.key(kh)
             k.own = _State(version, cid, new_acl, new_data)
             k.pointers[version] = cid
-            run.objects[cid] = (new_acl, new_data)
+            run.objects[kh] = (cid, (new_acl, new_data))
             run.made += 1
             if first:
                 run.new_keys += 1
@@ -1131,17 +1135,21 @@ def step_output(ack, code, data, seal):
         return seal(envelope_text(ack, int(code), data, records, objects, run))
 
 
-def discard_step():
-    """Drops the step in hand: its records leave with nothing, and the run's
-    counts, keys and ledger are those before it (a step the transfer control
-    cut)."""
+def close_and_drop_step():
+    """The transfer control's end of the run's saves, under one hold of the
+    lock: the registry is closed for the rest of the run, no save signed
+    after it and every save not signed yet refused, and the step in hand is
+    dropped, its records leaving with nothing and the run's counts, keys and
+    ledger those before it."""
     run = _run
     if run is None:
         return
     with _lock:
+        run.closed = True
         if run.step is not None:
             run.restore(run.step.before)
             run.step = None
+        _changed.notify_all()
 
 
 def close_commits():

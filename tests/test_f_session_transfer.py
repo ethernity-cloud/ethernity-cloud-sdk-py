@@ -115,6 +115,34 @@ def test_a_transfer_during_a_step_stops_it_no_output_no_result_its_records_dropp
     assert _outputs(run) == []
 
 
+def test_the_step_is_dropped_and_the_registry_closed_under_one_hold_so_a_save_waiting_for_it_is_refused(
+        env, monkeypatch):
+    """A save of the cut handler that takes the state module's lock once the
+    transfer dropped the step finds the registry closed. The handler's save is
+    let in at the first call the session makes of close_commits, before that
+    call closes anything, and once the transfer returned where it makes
+    none."""
+    run = env.start()
+    close_commits = env.ecld_state.close_commits
+
+    def save_let_in_first():
+        env.gate.set()
+        wait_for(lambda: run.refused or _outputs(run))
+        close_commits()
+    monkeypatch.setattr(env.ecld_state, "close_commits", save_let_in_first)
+
+    def transfer_once_the_step_saved():
+        run.app.stage("session.input.0.securelock", "block")
+        wait_for(lambda: env.ecld_state._run.step is not None and env.ecld_state._run.step.records)
+        run.app.stage("session.control.securelock", "transfer")
+
+    assert _run(run, transfer_once_the_step_saved) is None
+    env.gate.set()
+    wait_for(lambda: run.refused or _outputs(run))
+    assert run.refused == ["the run ended; the state registry signs no further save"]
+    assert _outputs(run) == [] and env.ecld_state._run.made == 0
+
+
 def test_a_transfer_between_two_steps_ends_the_session_the_same_way(env):
     run = env.start(BOOT_PAYLOAD)
 

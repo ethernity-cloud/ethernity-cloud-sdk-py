@@ -209,7 +209,7 @@ def _app(s2, swift, **fields):
     app.etny_bucket = "b"
     app.swift_stream_service = swift
     app.directions = None
-    app.sealed_back, app.back_lock = {}, threading.RLock()
+    app.sealed_back, app.taken_back, app.back_lock = {}, set(), threading.RLock()
     for name, value in fields.items():
         setattr(app, name, value)
     return app
@@ -551,7 +551,7 @@ def _marker(s2, store, names=None, kf=KF, kb=KB, order_id=4101):
     app = cls.__new__(cls)
     app.etny_bucket, app.swift_stream_service = "b", store
     app.directions = h.Directions(kf, kb)
-    app.sealed_back, app.back_lock = {}, threading.RLock()
+    app.sealed_back, app.taken_back, app.back_lock = {}, set(), threading.RLock()
     app.order_id = order_id
     app.CLOCK_END = _clock_end()
     return app, s2.clock

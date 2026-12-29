@@ -237,8 +237,7 @@ class SecureLockSession:
                 break
             if self._control_requested() == "transfer":
                 logging.info(f"session: transfer control during input {seq}; stopping the step")
-                ecld_state.discard_step()
-                ecld_state.close_commits()
+                ecld_state.close_and_drop_step()
                 return TRANSFER
             if self._left() == 0:
                 logging.info(f"session: the close point came while input {seq} ran")
@@ -300,9 +299,8 @@ class SecureLockSession:
     def _transfer(self):
         """The transfer control: the step in hand is dropped with its
         records, the registry closed to saves, and the session ends without
-        a result."""
-        ecld_state.discard_step()
-        ecld_state.close_commits()
+        a result (ecld_state.close_and_drop_step)."""
+        ecld_state.close_and_drop_step()
         self.reason = "TRANSFERRED"
         logging.info("session: service transferred; no result")
         return TRANSFER

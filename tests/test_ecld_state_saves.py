@@ -519,3 +519,80 @@ def test_a_pointer_of_no_cid_kind_raises_outside_the_calls_made_again(env, monke
     with pytest.raises(RuntimeError, match="holds a pointer of no CID kind"):
         registry.get("broken")
     assert asked == [1]
+
+
+def _state_reads(env, monkeypatch):
+    """The names of the state objects the run asks the store for, in turn."""
+    reads = []
+    get = env.swift.get_file_content_bytes
+
+    def counted(bucket, name):
+        if name.startswith("state.") and name.endswith(".enc"):
+            reads.append(name)
+        return get(bucket, name)
+    monkeypatch.setattr(env.swift, "get_file_content_bytes", counted)
+    return reads
+
+
+def test_a_key_saved_three_times_holds_one_state(env):
+    registry = env.run()
+    for _ in range(3):
+        registry.commit("thrice", increment)
+    run, kh = env.ecld_state._run, env.ecld_state._key_hash("thrice")
+    assert list(run.objects) == [kh] and run.objects[kh][0] == run.keys[kh].own.cid
+    assert run.objects[kh][1][1] == {"n": 3} and run.keys[kh].own.version == 3
+
+
+def test_a_key_read_at_every_step_of_a_long_session_holds_one_state(env, monkeypatch):
+    registry = env.run(land=False)
+    for _ in range(12):
+        registry.commit("read", increment)
+    saves = list(env.unlanded)
+    env.unlanded.clear()
+    registry = env.run(session=True)
+    reads = _state_reads(env, monkeypatch)
+    kh = env.ecld_state._key_hash("read")
+    for n, text in enumerate(saves, start=1):
+        env.land(text)
+        env.ecld_state.begin_step(n)
+        assert registry.get("read") == {"n": n}
+        env.ecld_state.step_output(n, 0, "", lambda text: (lambda: None))()
+        assert list(env.ecld_state._run.objects) == [kh], n
+    assert len(reads) == 12
+
+
+def test_a_commit_of_a_key_the_run_read_or_did_not_asks_the_store_for_its_state_object_once(env, monkeypatch):
+    registry = env.run()
+    registry.commit("asked", increment)
+    registry = env.run()
+    reads = _state_reads(env, monkeypatch)
+    assert registry.get("asked") == {"n": 1} and len(reads) == 1
+    registry.commit("asked", increment)
+    assert len(reads) == 1, "a commit of a key the run read asks the store nothing"
+    registry = env.run()
+    reads.clear()
+    registry.commit("asked", increment)
+    assert len(reads) == 1, "a commit of a key the run did not read asks the store once"
+
+
+@pytest.mark.parametrize("give", [
+    lambda n: ((n,), {}), lambda n: ((), {"nonce": n})], ids=["the third argument", "nonce="])
+def test_the_idempotency_number_is_an_int_given_as_the_third_argument_or_by_name_every_other_value_36(env, give):
+    registry = env.run()
+    registry.commit("idem", increment)
+    args, kwargs = give(2)
+    registry.commit("idem", increment, *args, **kwargs)
+    assert registry.get_nonce("idem") == 2
+    before = len(env.outputs)
+    for number in ("3", True, [3], 3.0, b"3"):
+        args, kwargs = give(number)
+        with pytest.raises(env.ecld_state.StateNonceError):
+            registry.commit("idem", increment, *args, **kwargs)
+        assert len(env.outputs) == before, number
+    args, kwargs = give(3)
+    registry.commit("idem", increment, *args, **kwargs)
+    assert registry.get_nonce("idem") == 3
+    args, kwargs = give(True)
+    with pytest.raises(env.ecld_state.StateNonceError):
+        registry.commit("fresh", increment, *args, **kwargs)
+    assert registry.get_nonce("fresh") == 0, "True is no int though the next number is 1"

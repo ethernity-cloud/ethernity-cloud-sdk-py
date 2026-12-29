@@ -708,8 +708,8 @@ def _print_extraction_output(output, lines=15):
 def _capture_esr_wallet_address(output):
         """Persist an ESR_WALLET_ADDRESS emitted by the enclave, if present.
 
-        Only the ADDRESS is ever emitted (never the key), so storing it in
-        .config.json is safe and is what makes the wallet fundable/readable.
+        Only the ADDRESS is ever emitted (never the key); .config.json keeps
+        it, the address the state's records of this enclave name.
         """
         import re
 
@@ -724,11 +724,12 @@ def _capture_esr_wallet_address(output):
             return None
         address = m.group(1)
         if esr.get("wallet_address") and esr["wallet_address"] != address:
-            # The address is a deterministic function of the enclave identity;
-            # a change means the identity changed (new MRENCLAVE on testnet, or
-            # a different CAS secret). Say so — funds sit at the OLD address.
+            # The address is a function of the enclave identity: another
+            # address is another identity's, whose state the new address does
+            # not hold.
             print(f"\t⚠  ESR wallet address changed: {esr['wallet_address']} -> {address}")
-            print("\t   Any balance at the previous address belongs to the previous enclave identity.")
+            print("\t   The previous address was the previous enclave identity's; an enclave's wallet holds no tokens "
+                  "and is funded by nobody.")
         esr["wallet_address"] = address
         config.write_esr(esr)
         print(f"\t✔  ESR identity address: {address}")

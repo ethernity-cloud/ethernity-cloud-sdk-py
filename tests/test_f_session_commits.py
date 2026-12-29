@@ -276,9 +276,32 @@ def _sealing_app(m):
     exec(compile(ast.fix_missing_locations(module), str(TEMPLATE), "exec"), namespace)
     app = namespace["EtnySecureLock"].__new__(namespace["EtnySecureLock"])
     app.directions = m["suite2_handover"].Directions(b"\x01" * 32, b"\x02" * 32)
-    app.sealed_back, app.outputs, app.back_lock = {}, 0, threading.RLock()
+    app.sealed_back, app.taken_back, app.outputs, app.back_lock = {}, set(), 0, threading.RLock()
     app.swift_stream_service, app.etny_bucket = m["esr_local"].MemSwift(), BUCKET
     return app
+
+
+def test_a_run_of_many_outputs_holds_the_sealed_bytes_of_none_whose_put_the_store_took(monkeypatch):
+    m = load_modules(monkeypatch)
+    app = _sealing_app(m)
+    for n in range(64):
+        app.put_output(f"{n}:" + "x" * 65536)
+    assert app.sealed_back == {} and app.taken_back == {f"session.output.{n}" for n in range(64)}
+    assert app.outputs == 64 and app.directions._counter == 64
+
+
+def test_a_second_write_under_a_name_seals_nothing_puts_the_first_sealing_until_taken_and_then_nothing(monkeypatch):
+    m = load_modules(monkeypatch)
+    app = _sealing_app(m)
+    back, put = app._EtnySecureLock__back, app._EtnySecureLock__put
+    name = "result.trustedzone"
+    first = back(name, b"the text")
+    assert back(name, b"another text") == first and app.directions._counter == 1
+    put(name, back(name, b"a third text"))
+    stored = app.swift_stream_service._store[f"{BUCKET}/{name}"]
+    assert stored == first and app.sealed_back == {} and app.taken_back == {name}
+    assert back(name, b"a fourth text") is None and app.directions._counter == 1
+    assert app.swift_stream_service._store[f"{BUCKET}/{name}"] == stored
 
 
 def test_a_handler_s_thread_and_the_loop_sealing_at_once_use_each_back_counter_once_and_each_number_once(

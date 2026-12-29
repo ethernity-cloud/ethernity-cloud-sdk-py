@@ -22,8 +22,8 @@ DOMAIN_SEP keeps this key from colliding with any other use of the identity
 key; a second separator derives the state-encryption key in a later phase.
 
 SECURITY: nothing here may serialize, log or return the private key. The only
-value that ever leaves the enclave is the ADDRESS (RFC §5.2) — that is what
-makes the wallet fundable and readable without weakening secrecy.
+value that ever leaves the enclave is the ADDRESS (RFC §5.2), which the
+state's records name: the wallet signs records and sends nothing.
 """
 
 import hashlib
@@ -103,5 +103,6 @@ INSECURE_IDENTITY_WARNING = (
     "attestation, so the ESR wallet's keypair — though generated inside the "
     "enclave — is reproducible by anyone who rebuilds the image (its derivation "
     "input, MR_ENCLAVE, is public and nothing verifies the enclave). Treat the "
-    "wallet as disposable and do not fund it with real value."
+    "state this wallet signs as disposable; the wallet holds no tokens and is "
+    "funded by nobody."
 )

@@ -214,13 +214,16 @@ class EtnySecureLock:
         self.psk = None
         self.psk_id = None
         self.directions = None
-        # The back objects sealed in this run, by name: each is sealed once
-        # and its bytes put until the store takes them. The outputs the run
-        # sealed, the number of its next session.output.<n>. The back
-        # counter of the directions, sealed_back and the outputs are taken
-        # under back_lock alone: a session's handler seals on its own thread
-        # beside the session's loop.
+        # The back objects sealed in this run whose put the store has not
+        # taken yet, by name: each is sealed once and its bytes put until the
+        # store takes them; the names of those it took, whose bytes are let
+        # go and which are sealed no more. The outputs the run sealed, the
+        # number of its next session.output.<n>. The back counter of the
+        # directions, sealed_back, taken_back and the outputs are taken under
+        # back_lock alone: a session's handler seals on its own thread beside
+        # the session's loop.
         self.sealed_back = {}
+        self.taken_back = set()
         self.outputs = 0
         self.back_lock = threading.RLock()
         # The block the first answer of the order's facts was read at; every
@@ -770,15 +773,20 @@ class EtnySecureLock:
         """`text` written for the trustedzone under `object_name`, as the
         bytes a text leaves the securelock as (text_bytes), a back ECH2
         object under Kb (__back), its bytes put until the store takes them
-        (__put)."""
-        self.__put(object_name, self.__back(object_name, text_bytes(text)))
+        (__put); nothing where the store took the object already."""
+        data = self.__back(object_name, text_bytes(text))
+        if data is not None:
+            self.__put(object_name, data)
 
-    def __back(self, object_name: str, plaintext: bytes) -> bytes:
+    def __back(self, object_name: str, plaintext: bytes):
         """The back object `object_name` of the run: `plaintext` sealed
         under Kb under the run's next counter at its first write, the bytes
-        of that first sealing at every later one (spec handover.json
+        of that first sealing at every later one while the store has not
+        taken them, None once it took them (spec handover.json
         objects.backSealed), under back_lock."""
         with self.back_lock:
+            if object_name in self.taken_back:
+                return None
             if object_name not in self.sealed_back:
                 self.sealed_back[object_name] = self.directions.write(object_name, plaintext)
             return self.sealed_back[object_name]
@@ -957,7 +965,9 @@ class EtnySecureLock:
             logging.error(str(refused))
             return self.CLOCK_END
         self.clock_block = block
-        self.__put(NAMES.started, self.__back(NAMES.started, clock))
+        mark = self.__back(NAMES.started, clock)
+        if mark is not None:
+            self.__put(NAMES.started, mark)
         logging.info(f'the program starts at block {block}')
         return None
 
@@ -1555,10 +1565,14 @@ class EtnySecureLock:
     def __put(self, object_name: str, data: bytes):
         """`data` put as the object `object_name`, the bucket made first
         (answered.taken), made again with the same bytes until the store
-        takes them."""
+        takes them; then the sealed bytes of a back object of the name are
+        let go and its name held as taken (sealed_back, taken_back)."""
         answered.until_answered(
             lambda: answered.taken(self.swift_stream_service, self.etny_bucket, object_name, data),
             f'the put of {object_name}')
+        with self.back_lock:
+            if self.sealed_back.pop(object_name, None) is not None:
+                self.taken_back.add(object_name)
         logging.info(f'{object_name} written to the bucket')
 
 

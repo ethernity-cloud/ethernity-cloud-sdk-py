@@ -156,15 +156,22 @@ hand-over of suite 2 below). `test_f_session_commits.py` holds the
 envelopes a save's record leaves in against `session-commits.json`: both
 envelopes of `steps` byte for byte, the state module given the fixture's
 state objects and its ESR wallet as the signer, the save envelopes, a step
-of code 61, a forged caller, a text beyond ASCII, and the template's
-outputs sealed from two threads at once.
+of code 61, a forged caller, a text beyond ASCII, the template's outputs
+sealed from two threads at once, and an output's sealed bytes let go once
+the store took its put, a later write under its name sealing and putting
+nothing.
 `test_ecld_state_saves.py` holds the state module's records, reads and
 saves against `session-commits.json` and `gas-table.json` (the digests and
 signatures, `objects.cid`, `reads.cases`, `idempotency.cases`, the declared
-counts, the bound, the turns and the refusals in their order), its store and
-registry esr_local's (`f_session_support.py` `StateEnv`).
+counts, the bound, the turns and the refusals in their order), one state
+object a key the run touched and the store's reads of a commit, the
+idempotency number an `int` alone, its store and registry esr_local's
+(`f_session_support.py` `StateEnv`).
 `test_f_session_transfer.py` stages the `transfer` and `close` controls
-around a blocking handler, the idle tail decoded after the cut.
+around a blocking handler, the idle tail decoded after the cut, and a save
+waiting for the lock while the step is dropped refused as the registry is
+closed under the same hold. `test_esr_wallet_texts.py` holds what the
+securelock and `ecld-publish` say of an enclave's wallet.
 `test_f_session_close.py` holds a session's end against `handover.json`
 (`objects.plaintexts.control`, `texts.notAnswered`): the serving after
 `close`, the close point's outputs of code 33, an input object that does not
