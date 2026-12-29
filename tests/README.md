@@ -191,6 +191,13 @@ digits to make no text and no number of them. The envelopes
 whose randomness the vectors fix are sealed again over a KEM of the test
 side that takes it (`tests/mlkem_reference.py`, a copy of etny-pynithy's
 `v3/build/trustedzone/test/mlkem_reference.py`).
+`test_suite2_object_pieces.py` holds a forward object opened as the store's
+answer comes (`suite2_handover.ObjectOpener`, `swift_stream_service`
+`read_object`): the file's objects open in pieces of every size as they
+open whole, each refusal at the same chunk; the opener holds no more sealed
+bytes than a chunk's and a piece beside the plaintext's buffer, which is
+made once the first chunk opened; the length held to the size the store
+states and to the bytes the read gives; a read that ends partway made again.
 `test_task_digest.py` holds `src/task_digest.py`, the digests of a request's
 payload and input, to `spec/proof-tags.json`: its two labels, `vectors.digests`
 and a checksum in its one form. The checksums of the tests' orders are made by
@@ -209,11 +216,13 @@ program's start (`mark_start`, the waits, `execute`'s order), the file's
 clock, mark, result and code and its first `beforeMark` pair through the
 mark's own path.
 `test_securelock_answers.py` holds `answered` (the one function, the
-store's answers, a host the resolver does not know), each caller over calls
+store's answers, a host the resolver does not know, told from a passing
+failure of the resolver, which is read again), each caller over calls
 that give no answer twice and then one and over a refusing answer, a put
 taken at the third attempt with the same bytes, a back object sealed once,
 the key set's views (a revert or no data an answer), the CAS check (its
-reads, its endpoints' answers in the trustedzones' form, its two ends), the
+reads, its endpoints' answers in the trustedzones' form, its two ends, its
+three variables out of the environment once it ended), the
 exit status of each end of the process, a beat the store does not take, the
 chain's provider over a loopback server (one request, ended at its deadline
 whether its answer drips or never comes) and the store's client (one
@@ -293,8 +302,8 @@ parser's message, and a payload with an escape Python does not know, which
 writes no warning. `test_securelock_identity_key.py` holds the identity key on each
 start: emptied unread and held by nothing without a state registry, read
 and held by the state module with one, the three following one answer, and
-a key's or a seed's file that cannot be emptied ending the start before the
-store is read. `test_securelock_run_end.py` makes its saves through
+a key's or a seed's file that cannot be emptied, or that reads a byte when
+it is opened again once emptied, ending the start before the store is read. `test_securelock_run_end.py` makes its saves through
 functions of a staged backend.
 
 At run time the securelock waits for `task.securelock`, and after its ready
@@ -395,6 +404,10 @@ digests recorded, the tree saved, the registry removed with its tags, and
 nothing of the machine's own named; a project without `Dockerfile.serverless`
 and `requirements.txt`; each of twenty steps failing in turn, the build ended
 with its reason, nothing after it run and the registry removed.
+`test_build_heap.py` holds what `ecld-build` says of the securelock's heap:
+the payload and the input it holds with their texts beside its reserve, and
+the line or the WARNING it prints, `fileMaxBytes` held to
+`verdict-word.json`'s `memberRecords.sizeLimit`.
 `test_build_bake.py` holds what the build bakes of `src/serverless`: the
 files printed, a hidden one among them; a `.env*` or key file and a link
 that leads out held back unless `ECLD_BAKE` names them; a `.env` refused

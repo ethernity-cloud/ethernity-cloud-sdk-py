@@ -25,7 +25,13 @@ STATE = "ecld_state._run.identity_priv"
 
 
 def _opens(run, path):
-    return [opened for opened in run.secret_opens if opened.path == path]
+    """The opens of the file at `path` that empty it (for writing)."""
+    return [opened for opened in run.secret_opens if opened.path == path and opened.args != ("rb",)]
+
+
+def _read_again(run, path):
+    """The opens of the file at `path` that read it once emptied."""
+    return [opened for opened in run.secret_opens if opened.path == path and opened.args == ("rb",)]
 
 
 def _none(names):
@@ -146,3 +152,26 @@ def test_a_secret_s_file_that_cannot_be_emptied_ends_the_start_before_the_store_
     if path == KEY_FILE:
         assert len(_opens(run, KEY_FILE)[0].reads) == (0 if registry is None else 1)
         assert _opens(run, SEED_FILE) == []
+
+
+@pytest.mark.parametrize("path", [KEY_FILE, SEED_FILE], ids=["the key's file", "the seed's file"])
+@pytest.mark.parametrize("registry", [None, ESR], ids=["no state registry", "a state registry"])
+def test_a_secret_s_file_that_reads_a_byte_once_emptied_ends_the_start_before_the_store_is_read(
+        monkeypatch, capsys, tmp_path, path, registry):
+    environment = {} if registry is None else {"ESR_CONTRACT_ADDRESS": registry}
+    run = run_main(monkeypatch, capsys, tmp_path, "save()", "", environment=environment, kept=(path,),
+                   uncaught=True, backend=BACKEND)
+    assert isinstance(run.uncaught, OSError) and run.exit_code is None
+    assert run.store.gets == [] and run.store.puts == [] and run.program_starts == []
+    (emptied,), (again,) = _opens(run, path), _read_again(run, path)
+    assert emptied.truncates == [0] and again.reads == [(1,)]
+    if path == KEY_FILE:
+        assert _opens(run, SEED_FILE) == []
+
+
+def test_each_secret_s_file_emptied_is_read_again_and_answers_no_byte(monkeypatch, capsys, tmp_path):
+    run = run_main(monkeypatch, capsys, tmp_path, "save()", "", backend=BACKEND)
+    assert run.code == "0"
+    for path, name in ((KEY_FILE, "key.pem"), (SEED_FILE, "SUITE2_KEY")):
+        (emptied,), (again,) = _opens(run, path), _read_again(run, path)
+        assert emptied.truncates == [0] and again.reads == [(1,)] and (tmp_path / name).read_bytes() == b""

@@ -422,7 +422,7 @@ def _unanswered_first(store, errors):
 def test_a_store_whose_host_the_resolver_does_not_know_ends_the_start_as_a_harvest_without_a_store(
         monkeypatch, tmp_path, caplog):
     error = ConnectionError("no connection")
-    error.__cause__ = socket.gaierror(11001, "getaddrinfo failed")
+    error.__cause__ = socket.gaierror(socket.EAI_NONAME, "getaddrinfo failed")
     store = _unanswered_first(store_with(network=written(order_env())), [error])
     run = run_main(monkeypatch, tmp_path, caplog, store)
     assert_refused(run, "No SwiftStream on this network; public key emitted, exiting (cert-harvest mode)")
@@ -732,10 +732,12 @@ def test_a_key_outside_the_allowlist_is_logged_by_name_where_a_writer_writes_it_
 
 
 class Response:
-    """A MinIO object's response that streams `chunks`."""
+    """A MinIO object's response that streams `chunks`, its headers stating
+    their length."""
 
     def __init__(self, chunks):
         self.chunks = chunks
+        self.headers = {"Content-Length": str(sum(len(chunk) for chunk in chunks))}
 
     def stream(self, amt):
         yield from self.chunks

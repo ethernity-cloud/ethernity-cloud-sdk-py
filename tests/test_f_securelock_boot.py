@@ -39,6 +39,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.f_session_support import pieces_of
 from tests.securelock_main import REQUEST_KEY, checksum, handover_vector, run_main
 
 SRC = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py" / "commands" / "pynithy" / "build" / "securelock" / "src"
@@ -162,6 +163,13 @@ class _Swift:
 
     def get_file_content_bytes(self, bucket, name):
         return (True, self.store[name]) if name in self.store else (False, _StoreError("NoSuchKey"))
+
+    def read_object(self, bucket, name, take):
+        """The read's answer as SwiftStreamService.read_object gives it: the
+        bytes get_file_content_bytes answers handed to `take` in their pieces
+        (pieces_of), their length stated."""
+        status, data = self.get_file_content_bytes(bucket, name)
+        return (True, take(len(data), pieces_of(data))) if status is True else (status, data)
 
 
 class _Time:
@@ -379,7 +387,7 @@ def test_task_securelock_gives_the_binding_the_task_caller_and_the_request_diges
 def _validator(s2, store, payload_sum, input_sum):
     h = s2.suite2_handover
     cls = _compile(["__handed_object", "validate_client_payload", "checksum_end", "read_trustedzone_bytes",
-                    "__get_file_bytes", "__held_bytes", "drop_request_digest_key", "wipe", "handed_text"],
+                    "forward_bytes", "drop_request_digest_key", "wipe", "handed_text"],
                    namespace={"suite2_handover": h, "NAMES": h.NAMES, "task_digest": s2.task_digest,
                               "answered": s2.answered,
                               "TaskStatus": SimpleNamespace(SIGNATURE_ERROR=20, PAYLOAD_CHECKSUM_ERROR=6,
@@ -537,7 +545,7 @@ def _marker(s2, store, names=None, kf=KF, kb=KB, order_id=4101):
     `kb` and the store names `names` (NAMES unless given); returns the app
     and the _Time of answered's sleeps."""
     h = s2.suite2_handover
-    cls = _compile(["mark_start", "__held_bytes", "__put", "__back", "save_result", "push_to_trustedzone"],
+    cls = _compile(["mark_start", "forward_bytes", "__put", "__back", "save_result", "push_to_trustedzone"],
                    namespace={"suite2_handover": h, "NAMES": names or h.NAMES, "answered": s2.answered,
                               "error_class": s2.log_text.error_class, "text_bytes": s2.etny_exec.text_bytes})
     app = cls.__new__(cls)

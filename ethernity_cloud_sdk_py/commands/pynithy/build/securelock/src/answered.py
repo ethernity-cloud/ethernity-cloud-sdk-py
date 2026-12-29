@@ -11,7 +11,8 @@ the store's client (swift_stream_service) one in which STORE_IDLE_SECONDS
 pass without a byte, and neither makes a request again below this module.
 
 The answers of the store, of SwiftStreamService's calls: of a read its
-bytes, or the S3 error code NoSuchKey, the one answer that is an absence;
+bytes, whole or in the pieces of its answer, or the S3 error code
+NoSuchKey, the one answer that is an absence;
 of a presence check that the object is there, or NoSuchKey; of a put that
 the store took the bytes; of a bucket's creation that the bucket was made
 or was there. Every other outcome, another S3 error code or an exception of
@@ -72,6 +73,20 @@ def stored(store, bucket, name):
     raise NoAnswer(f"the read of {name}")
 
 
+def streamed(store, bucket, name, take):
+    """One read of the object `name` whose bytes are handed to take(stated,
+    pieces) as the store's answer comes (SwiftStreamService.read_object):
+    what take answers, None where the store answers NoSuchKey; raises
+    NoAnswer for any other outcome of the store. An error the answer's read
+    raises leaves as it is: no answer."""
+    status, answer = store.read_object(bucket, name, take)
+    if status is True:
+        return answer
+    if status is False and _absent(answer):
+        return None
+    raise NoAnswer(f"the read of {name}")
+
+
 def present(store, bucket, name):
     """One presence check of the object `name`: True where the store holds
     it, False where it answers NoSuchKey; raises NoAnswer for any other
@@ -102,17 +117,25 @@ def taken(store, bucket, name, data):
         raise NoAnswer(f"the put of {name}")
 
 
+# The codes of a socket.gaierror that are the resolver's answer that it
+# knows no address of the host: EAI_NONAME, and EAI_NODATA where the
+# platform defines it.
+NO_ADDRESS_CODES = frozenset(code for code in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", None))
+                             if code is not None)
+
+
 def unresolved_host(error):
     """Whether `error`, or an error it holds (its cause, its context, the
     reason of urllib3's MaxRetryError and the errors among its arguments),
-    is the resolver's answer that it knows no address of the host
-    (socket.gaierror)."""
+    is the resolver's answer that it knows no address of the host: a
+    socket.gaierror of a code of NO_ADDRESS_CODES. Every other failure of
+    the resolver is no answer."""
     pending, seen = [error], set()
     while pending:
         error = pending.pop()
         if not isinstance(error, BaseException) or id(error) in seen:
             continue
-        if isinstance(error, socket.gaierror):
+        if isinstance(error, socket.gaierror) and error.errno in NO_ADDRESS_CODES:
             return True
         seen.add(id(error))
         pending += [error.__cause__, error.__context__, getattr(error, "reason", None), *error.args]

@@ -109,6 +109,19 @@ state runs its payload as a script.
   ecld-build
   ```
     the project will be built and the image tree stored in the `build/registry/` directory. This is the stage where the backend functions are added to the secure images.
+  The securelock's heap is `.config.json` `MEMORY_TO_ALLOCATE` (`<n>G` or
+  `<n>M`), which `ECLD_MEMORY_TO_ALLOCATE`, else the build's question, gives
+  at a project's first build (1G where neither names one). `ecld-build`
+  says what that heap holds of an order's files: the largest payload and
+  input, of one size, it holds with both files' bytes and both their texts
+  beside 256 MiB for the interpreter and the modules it loads, as text of
+  one-byte characters and as text of four-byte characters, in bytes and in
+  MiB (1G: 201,326,592 and 80,530,636 bytes; 512M: 67,108,864 and
+  26,843,545; 256M: none). It prints nothing where the second is
+  104,857,600 bytes or more, the most a file of an order may hold, one line
+  where the first is and the second is not, and a WARNING where the first is
+  below it: an order with larger files ends with no result. It refuses
+  nothing.
   Everything in `src/serverless` is published with the enclave image and
   readable by anyone, so the build stops, before it copies or builds
   anything, when the directory holds a file named `.env` or `.env.<anything>`

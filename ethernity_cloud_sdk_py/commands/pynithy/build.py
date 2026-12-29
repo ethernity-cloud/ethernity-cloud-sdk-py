@@ -47,6 +47,54 @@ class BuildError(Exception):
     """A step of the build that failed; str() names it and its reason."""
 
 
+# The most bytes a payload or an input of an order may hold: the rules'
+# fileMaxBytes where the network's parameter set names none
+# (pox-smart-contract-litvm spec verdict-word.json memberRecords.sizeLimit).
+FILE_MAX_BYTES = 104_857_600
+# The part of the securelock's heap the build takes for the runtime's own
+# need beside an order's two files: the interpreter, the modules the
+# securelock and its backend import, and the objects one run makes.
+HEAP_RESERVE_BYTES = 256 * 1024 * 1024
+MIB = 1024 * 1024
+
+
+def heap_bytes(memory):
+    """The bytes of a heap setting of the form <n>G or <n>M
+    (MEMORY_TO_ALLOCATE), None for a setting of another form."""
+    form = re.fullmatch(r"([0-9]+)([GM])", memory or "")
+    return None if form is None else int(form[1]) * (1024 ** 3 if form[2] == "G" else MIB)
+
+
+def heap_file_sizes(memory):
+    """(narrow, wide): the largest size of a payload and of an input, taken
+    equal, that the heap `memory` holds beside HEAP_RESERVE_BYTES with both
+    files' bytes and both their texts, each byte once: narrow where the
+    texts are of one-byte characters, (heap - reserve) / 4; wide where they
+    are of four-byte characters, the widest a text of the interpreter holds,
+    (heap - reserve) / 10; 0 where the heap holds less than the reserve."""
+    free = max(0, heap_bytes(memory) - HEAP_RESERVE_BYTES)
+    return free // 4, free // 10
+
+
+def heap_line(memory):
+    """The line ecld-build prints of what the securelock's heap `memory`
+    holds of an order's files (heap_file_sizes): None where the wide figure
+    is FILE_MAX_BYTES or more, or the setting is of no form heap_bytes
+    reads; a line where the narrow figure is FILE_MAX_BYTES or more; a
+    WARNING line where it is less. The build goes on in every case."""
+    if heap_bytes(memory) is None:
+        return None
+    narrow, wide = heap_file_sizes(memory)
+    if wide >= FILE_MAX_BYTES:
+        return None
+    sizes = (f"a payload and an input of {narrow:,} bytes ({narrow / MIB:.1f} MiB) each as text of one-byte "
+             f"characters, and of {wide:,} bytes ({wide / MIB:.1f} MiB) each as text of four-byte characters")
+    if narrow >= FILE_MAX_BYTES:
+        return f"\t   The securelock's heap of {memory} holds {sizes}."
+    return (f"WARNING: the securelock's heap of {memory} holds {sizes}, below the {FILE_MAX_BYTES:,} bytes a file "
+            "of an order may hold: an order with larger files ends with no result.")
+
+
 def docker(*args, capture=False):
     """Runs `docker <args>` from an argument list, without a shell. With
     `capture` its output is answered, else it goes to the terminal. A run
@@ -812,6 +860,9 @@ def main():
   
     MEMORY_TO_ALLOCATE = config.read("MEMORY_TO_ALLOCATE")
     print(f"\t✔  The securelock's heap: {MEMORY_TO_ALLOCATE}")
+    held = heap_line(MEMORY_TO_ALLOCATE)
+    if held is not None:
+        print(held)
 
     # The tree of a build before.
     shutil.rmtree("./build/registry", ignore_errors=True)

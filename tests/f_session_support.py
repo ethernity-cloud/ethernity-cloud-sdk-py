@@ -61,6 +61,28 @@ def load_modules(monkeypatch, scripts=False):
     return modules
 
 
+# The most bytes of a read of the store's answer (swift_stream_service
+# PIECE_BYTES).
+PIECE_BYTES = 1024 * 1024
+
+
+def pieces_of(data):
+    """The pieces of the store's answer of `data`, each of at most
+    PIECE_BYTES, as SwiftStreamService.read_object hands them on."""
+    return (data[at:at + PIECE_BYTES] for at in range(0, len(data), PIECE_BYTES))
+
+
+def in_pieces(store):
+    """`store` answering read_object as SwiftStreamService does: the bytes
+    its get_file_content_bytes answers handed to take(stated, pieces) in the
+    pieces of pieces_of, their length stated."""
+    def read_object(bucket, name, take):
+        status, data = store.get_file_content_bytes(bucket, name)
+        return (True, take(len(data), pieces_of(data))) if status is True else (status, data)
+    store.read_object = read_object
+    return store
+
+
 def stage_backend(monkeypatch, directory, source):
     """`source` staged as the backend the executor loads next:
     serverless/__init__.py and serverless/backend.py under `directory`,

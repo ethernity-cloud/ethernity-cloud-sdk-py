@@ -37,6 +37,7 @@ import pytest
 
 from tests.cas_answers import CAS, CERT_HASH, ENV_NONCE, MRENCLAVE, SESSION
 from tests.cas_answers import Member as _Member
+from tests.cas_answers import environment as cas_environment
 from tests.cas_answers import environment_quote as _environment_quote
 from tests.cas_answers import quote as _quote
 from tests.f_session_support import LOCAL, BUCKET, CHALLENGE, ORDER_ID, FakeApp, load_modules, recording_swift
@@ -178,23 +179,43 @@ def test_memswift_answers_in_the_forms_of_the_store_s_client(mods):
 def test_a_host_the_resolver_does_not_know_is_told_from_every_other_failure(mods):
     def chained():
         try:
-            raise socket.gaierror(11001, "getaddrinfo failed")
+            raise socket.gaierror(socket.EAI_NONAME, "getaddrinfo failed")
         except socket.gaierror as error:
             raise ConnectionError("no connection") from error
 
     with pytest.raises(ConnectionError) as error:
         chained()
     assert mods.answered.unresolved_host(error.value)
-    assert mods.answered.unresolved_host(RuntimeError("wrapped", socket.gaierror(-2, "Name or service not known")))
+    assert mods.answered.unresolved_host(RuntimeError("wrapped", socket.gaierror(socket.EAI_NONAME,
+                                                                                 "Name or service not known")))
+    if hasattr(socket, "EAI_NODATA"):
+        assert mods.answered.unresolved_host(socket.gaierror(socket.EAI_NODATA, "No address associated"))
+    for code in (socket.EAI_AGAIN, socket.EAI_FAIL, socket.EAI_SERVICE):
+        assert not mods.answered.unresolved_host(ConnectionError("no connection", socket.gaierror(code, "passing")))
     assert not mods.answered.unresolved_host(ConnectionRefusedError(111, "refused"))
     assert not mods.answered.unresolved_host(TimeoutError())
+
+
+@pytest.mark.parametrize("code, ends", [(socket.EAI_AGAIN, False), (socket.EAI_NONAME, True)],
+                         ids=["a passing failure", "no such name"])
+def test_a_passing_failure_of_the_resolver_at_the_first_read_of_the_env_is_read_again_and_no_such_name_ends_the_start(
+        monkeypatch, capsys, tmp_path, code, ends):
+    error = ConnectionError("the store is not reached")
+    error.__cause__ = socket.gaierror(code, "getaddrinfo failed")
+    run = run_main(monkeypatch, capsys, tmp_path, "ecld.result('done')", "", failing_reads={".env": [error]})
+    assert run.store.gets.count(".env") == (1 if ends else 2)
+    if ends:
+        assert run.exit_code == 0 and run.code is None
+        assert "No SwiftStream on this network; public key emitted, exiting (cert-harvest mode)" in run.messages
+    else:
+        assert run.code == "0" and "the read of the bucket .env not answered (attempt 1): ConnectionError" in run.messages
 
 
 # ------------------------------------------------------------------ the store's callers
 
 def _store_app(mods, store, methods, **fields):
     h = mods.suite2_handover
-    cls = _compile(methods + ["__held_bytes", "__get_file_bytes", "__put", "__back", "present"],
+    cls = _compile(methods + ["forward_bytes", "__held_bytes", "__get_file_bytes", "__put", "__back", "present"],
                    namespace={"suite2_handover": h, "NAMES": h.NAMES, "answered": mods.answered, "time": mods.clock,
                               "text_bytes": mods.etny_exec.text_bytes})
     app = cls.__new__(cls)
@@ -562,6 +583,27 @@ def test_a_cas_check_no_attempt_answered_ends_with_status_1_and_nothing_written_
     assert [name for name, _, _ in run.store.puts] == ["cert.pem"]
 
 
+CAS_CHECK_ENV = ("ECAS_CAS_QUOTE", "ECAS_ATTEST_SESSION", "ECAS_ENCLAVE_NONCE")
+# Each end of the CAS check: (the run's options, its exit code, its task code).
+CAS_ENDS = {
+    "a check that passed": (dict(), None, "0"),
+    "a check a refusing answer ended": (
+        dict(environment={"ECAS_CAS_QUOTE": base64.b64encode(_environment_quote(debug=True)).decode()}), 0, None),
+    "a check no attempt answered": (dict(cas=False, validator_registry="0x" + "be" * 20,
+                                         environment=cas_environment()), 1, None),
+    "a build that bakes no ValidatorRegistry": (dict(self_signing=True, environment=cas_environment()), None, "0"),
+}
+
+
+@pytest.mark.parametrize("end", sorted(CAS_ENDS))
+def test_once_the_cas_check_ended_the_environment_holds_none_of_its_three_variables(monkeypatch, capsys, tmp_path,
+                                                                                   end):
+    options, exit_code, code = CAS_ENDS[end]
+    run = run_main(monkeypatch, capsys, tmp_path, "ecld.result('done')", "", **options)
+    assert (run.exit_code, run.code) == (exit_code, code)
+    assert [name for name in CAS_CHECK_ENV if name in os.environ] == []
+
+
 @pytest.mark.parametrize("absent", [KEY_FILE, CERT_FILE], ids=["no key", "no certificate"])
 def test_a_start_whose_session_placed_no_key_or_no_certificate_ends_with_status_0_and_nothing_written(
         monkeypatch, capsys, tmp_path, absent):
@@ -886,7 +928,7 @@ def test_a_store_call_ends_once_its_idle_bound_passes_without_a_byte(mods, serve
 
 def test_a_store_whose_host_the_resolver_does_not_know_is_told_by_its_error(mods, monkeypatch):
     def unresolved(*args, **kwargs):
-        raise socket.gaierror(11001, "getaddrinfo failed")
+        raise socket.gaierror(socket.EAI_NONAME, "getaddrinfo failed")
 
     monkeypatch.setattr(socket, "getaddrinfo", unresolved)
     store = mods.swift_stream_service.SwiftStreamService("etny-swift-stream:9000", "access", "secret")

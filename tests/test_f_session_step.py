@@ -21,8 +21,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.f_session_support import (BUCKET, CHALLENGE, CLOCK, ORDER_ID, content, decode_beat, load_modules,
-                                     recording_swift, session_env, wait_for)
+from tests.f_session_support import (BUCKET, CHALLENGE, CLOCK, ORDER_ID, content, decode_beat, in_pieces,
+                                     load_modules, recording_swift, session_env, wait_for)
 from tests.litvm_checkout import not_held, spec_json
 from tests.securelock_main import run_main
 
@@ -76,11 +76,12 @@ def test_a_clock_before_each_of_three_inputs_each_handler_reads_the_registry_at_
 
 
 def _clock_taker(m, kf):
-    """EtnySecureLock with take_clock and __held_bytes of the template over
-    esr_local's MemSwift and a Directions of `kf`."""
+    """EtnySecureLock with take_clock and forward_bytes of the template over
+    esr_local's MemSwift, read in pieces (in_pieces), and a Directions of
+    `kf`."""
     tree = ast.parse(TEMPLATE.read_text(encoding="utf-8"))
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "EtnySecureLock")
-    body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in ("take_clock", "__held_bytes")]
+    body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in ("take_clock", "forward_bytes")]
     module = ast.Module(body=[ast.ClassDef(name="EtnySecureLock", bases=[], keywords=[], body=body, decorator_list=[],
                                            type_params=[])], type_ignores=[])
     namespace = {"NAMES": m["suite2_handover"].NAMES, "suite2_handover": m["suite2_handover"],
@@ -88,7 +89,7 @@ def _clock_taker(m, kf):
                  "error_class": lambda error: type(error).__name__}
     exec(compile(ast.fix_missing_locations(module), str(TEMPLATE), "exec"), namespace)
     app = namespace["EtnySecureLock"].__new__(namespace["EtnySecureLock"])
-    app.swift_stream_service, app.etny_bucket = m["esr_local"].MemSwift(), BUCKET
+    app.swift_stream_service, app.etny_bucket = in_pieces(m["esr_local"].MemSwift()), BUCKET
     app.directions = m["suite2_handover"].Directions(kf, b"\x02" * 32)
     app.order_id, app.clock_block = ORDER_ID, None
     return app

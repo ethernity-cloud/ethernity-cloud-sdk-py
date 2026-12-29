@@ -261,9 +261,10 @@ def test_after_a_hand_over_that_opens_no_name_and_no_frame_holds_the_seed_or_the
     run = run_main(monkeypatch, capsys, tmp_path, RECORDING, "", watch_key=True, backend=RECORDING_BACKEND)
     assert run.code == "0" and run.messages.count(run.harvest_line) == 1
     assert len(run.key_pairs) == 1 and len(run.seeds) == 1 and _zero(run.seeds[0]) and len(run.seeds[0]) == 32
-    (opened,) = run.seed_opens
+    opened, again = run.seed_opens
     assert (opened.args, opened.kwargs) == (("r+b",), {"buffering": 0})
     assert {len(buffer) for buffer in opened.buffers} == {65} and all(_zero(b) for b in opened.buffers)
+    assert (again.args, again.buffers) == (("rb",), []), "the emptied file is opened again and read"
     assert (tmp_path / "SUITE2_KEY").read_bytes() == b"", "the seed's file is emptied"
     assert [when for when, _, _ in run.held] == ["payload", "program", "result"]
     for when, names, holders in run.held:
@@ -429,7 +430,7 @@ def _start_that_fails(probe):
 # The ways out between the opening of task.securelock and the check: (the
 # run's options, the code and the text of the result, None where no ready
 # object was written and so no result).
-READ, HELD = "read_trustedzone_bytes", "_EtnySecureLock__held_bytes"
+READ, HELD = "read_trustedzone_bytes", "forward_bytes"
 AN_ERROR = ("1", "ENCLAVE ERROR: the call did not answer")
 WAYS_OUT = {
     "a key set that fails its checks": (

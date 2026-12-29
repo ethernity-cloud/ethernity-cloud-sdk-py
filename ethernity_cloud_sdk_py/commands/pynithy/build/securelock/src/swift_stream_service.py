@@ -14,6 +14,8 @@ from minio.error import S3Error
 # One request to the store ends once this long passed without a byte of it,
 # connecting or reading.
 STORE_IDLE_SECONDS = 30
+# The most bytes of a read of the store's answer.
+PIECE_BYTES = 1024 * 1024
 
 
 class OneConnectionPerRequest(urllib3.PoolManager):
@@ -143,20 +145,27 @@ class SwiftStreamService:
         return True, f"{download_file_paths} are successfully uploaded to bucket {bucket_name}."
 
     def get_file_content_bytes(self, bucket_name: str, file_name: str) -> (bool, bytes):
+        """(True, the object's bytes, joined once the store's answer ended),
+        or (False, the S3 error)."""
+        return self.read_object(bucket_name, file_name, lambda stated, pieces: b"".join(pieces))
+
+    def read_object(self, bucket_name: str, object_name: str, take):
+        """take(stated, pieces) over the store's one answer of the object:
+        `stated` the length its headers state (None where they state none
+        in decimal digits), `pieces` its bytes in reads of at most
+        PIECE_BYTES; (True, what take answers), or (False, the S3 error)."""
         response = None
         try:
-            response = self.client.get_object(bucket_name, file_name)
-            _d = b''
-            for data in response.stream(amt=1024 * 1024):
-                _d = _d + data
-
+            response = self.client.get_object(bucket_name, object_name)
+            length = response.headers.get("Content-Length")
+            stated = int(length) if length is not None and length.isascii() and length.isdigit() else None
+            return True, take(stated, response.stream(amt=PIECE_BYTES))
         except S3Error as err:
             return False, err
         finally:
             if response is not None:
                 response.close()
                 response.release_conn()
-        return True, _d
 
     def get_file_content(self, bucket_name: str, file_name: str) -> (bool, str):
         status, content = self.get_file_content_bytes(bucket_name, file_name)

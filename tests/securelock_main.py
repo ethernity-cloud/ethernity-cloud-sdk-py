@@ -53,7 +53,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from tests import cas_answers
-from tests.f_session_support import SRC, load_modules, stage_backend
+from tests.f_session_support import SRC, load_modules, pieces_of, stage_backend
 from tests.litvm_checkout import suite2_spec
 from tests.request_digest import request_digest, request_digest_key
 
@@ -123,6 +123,14 @@ KEY_TEXT = tuple(line for line in SL_KEY.decode("ascii").splitlines() if not lin
 
 def bytes_of(value):
     return value.encode("utf-8") if isinstance(value, str) else value
+
+
+def cut_after(given, name):
+    """An answer of the store that gives the bytes `given` and then ends
+    without its other bytes: the error of a read the store does not answer
+    to its end."""
+    yield given
+    raise ConnectionError(f"the answer of {name} ended partway")
 
 
 def checksum(role, plaintext, key=REQUEST_KEY):
@@ -275,6 +283,9 @@ class _SeedFile:
         self.buffers.append(memoryview(buffer).obj)
         return self.file.readinto(buffer)
 
+    def read(self, *args):
+        return self.file.read(*args)
+
     def truncate(self, size):
         return self.file.truncate(size)
 
@@ -282,12 +293,15 @@ class _SeedFile:
 class _SecretFile:
     """A secret's file as the template opened it (the identity key's, or
     the seed's under a _SeedFile): each read recorded in `reads`, each
-    truncate in `truncates`; a truncate raises OSError where `unemptied`."""
+    truncate in `truncates`; a truncate raises OSError where `unemptied`,
+    and leaves the file's bytes as they are where `kept` (a file a second
+    open reads bytes of)."""
 
-    def __init__(self, file, opened, unemptied):
+    def __init__(self, file, opened, unemptied, kept=False):
         self.file = file
         self.opened = opened
         self.unemptied = unemptied
+        self.kept = kept
 
     def __enter__(self):
         return self
@@ -310,6 +324,8 @@ class _SecretFile:
         self.opened.truncates.append(size)
         if self.unemptied:
             raise OSError("the file system does not empty the file")
+        if self.kept:
+            return size
         return self.file.truncate(size)
 
 
@@ -407,7 +423,8 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
              failing_checks=None, chain=None, validator_registry=None, cas=True, environment=None,
              declared=(0, 0), hold_beats=False, busy_wait=None, task_order=ORDER_ID, self_signing=False,
              before_start=None, watch_key=False, backend=None, unemptied=(), uncaught=False, vector=None, task=None,
-             with_class=None, seek=None, network_type="testnet", env_lines=()):
+             with_class=None, seek=None, network_type="testnet", env_lines=(), kept=(), failing_reads=None,
+             broken_reads=None):
     """The template's securelock run as __main__ over one order: `payload`
     and `input_data` sealed under Kf as the trustedzone hands them over once
     the securelock's ready object opened, the order's metadata their
@@ -423,7 +440,10 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     maps a back object's name to the forward objects (name, plaintext)
     sealed once the store took it; `refuse` maps a name to the number of its
     first puts the store refuses; `failing_checks` maps a name to the
-    number of its first presence checks that raise ConnectionError. `chain`
+    number of its first presence checks that raise ConnectionError, and
+    `failing_reads` to the errors its first reads raise, in turn;
+    `broken_reads` maps a forward object's name to the number of its first
+    reads whose answer ends partway (cut_after). `chain`
     maps a contract's address to calls (name: function) that stand beside
     or in the place of the order's; `validator_registry` is the
     ValidatorRegistry the template bakes, none where empty, and where None
@@ -451,7 +471,8 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     each key generate_cert_from_mrenclave answered); `backend` the source of
     a backend staged for the executor (stage_backend) under tmp_path/staged;
     `unemptied` the session paths (KEY_FILE, SEED_FILE) whose truncate
-    raises OSError; where `uncaught`, an exception that leaves the template,
+    raises OSError, `kept` those whose truncate leaves their bytes, which a
+    second open reads; where `uncaught`, an exception that leaves the template,
     which ends a process with status 1, is answered as `uncaught` in the
     place of being raised; `vector` a handover_vector(), whose order, chain,
     PoX, seed, task.securelock and request digest key take the place of the
@@ -573,6 +594,8 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     later = dict(later or {})
     refused = dict(refuse or {})
     unanswered = dict(failing_checks or {})
+    failing = {name: list(errors) for name, errors in (failing_reads or {}).items()}
+    broken = dict(broken_reads or {})
 
     class _Trustedzone(mods["esr_local"].MemSwift):
         """The store, and the trustedzone's end of the hand-over: once the
@@ -585,6 +608,7 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
             self.puts = []
             self.gets = []
             self.sealed = []
+            self.broken = []
             self.payload_asked = False
 
         def seal(self, name, plaintext):
@@ -628,7 +652,24 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
             self.touch(object_name)
             self.gets.append(object_name)
             note_request_key("get", object_name)
+            if failing.get(object_name):
+                raise failing[object_name].pop(0)
             return super().get_file_content_bytes(bucket, object_name)
+
+        def read_object(self, bucket, object_name, take):
+            """The read's answer as SwiftStreamService.read_object gives it:
+            the object's bytes (get_file_content_bytes) handed to `take` in
+            their pieces (pieces_of), their length stated; an answer of
+            `broken_reads` ends partway, half its bytes given."""
+            status, data = self.get_file_content_bytes(bucket, object_name)
+            if status is not True:
+                return status, data
+            pieces = pieces_of(data)
+            if broken.get(object_name, 0) > 0:
+                broken[object_name] -= 1
+                self.broken.append(object_name)
+                pieces = cut_after(data[:len(data) // 2], object_name)
+            return True, take(len(data), pieces)
 
         def is_object_in_bucket(self, bucket, object_name):
             self.touch(object_name)
@@ -709,7 +750,7 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
         if path not in (KEY_FILE, SEED_FILE):
             return opened
         secret_opens.append(SimpleNamespace(path=path, args=args, kwargs=kwargs, reads=[], truncates=[]))
-        secret = _SecretFile(opened, secret_opens[-1], path in unemptied)
+        secret = _SecretFile(opened, secret_opens[-1], path in unemptied, path in kept)
         if path != SEED_FILE:
             return secret
         seed_opens.append(SimpleNamespace(args=args, kwargs=kwargs, buffers=[]))

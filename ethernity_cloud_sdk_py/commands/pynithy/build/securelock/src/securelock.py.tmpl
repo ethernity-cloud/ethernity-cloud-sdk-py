@@ -100,6 +100,18 @@ def build_road():
     return None
 
 
+def read_empty(path):
+    """Opens the file at `path` again once it was emptied and reads it:
+    raises OSError where the read answers a byte; an error of the open or of
+    the read other than the file's absence leaves as it is."""
+    try:
+        with open(path, 'rb') as emptied:
+            if emptied.read(1):
+                raise OSError(f'{path} reads a byte once emptied')
+    except FileNotFoundError:
+        return
+
+
 class CasRefused(ValueError):
     """The CAS check's end on an answer that refuses the CAS that provisioned
     this enclave: the process ends before the ready object, nothing
@@ -133,6 +145,9 @@ class EtnySecureLock:
     ]
     # The suite of the key sets the securelock reads.
     SUITE = 2
+    # The variables of the process's environment the CAS check reads, which
+    # leave it once the check ended (__init__).
+    CAS_CHECK_ENV = ("ECAS_CAS_QUOTE", "ECAS_ATTEST_SESSION", "ECAS_ENCLAVE_NONCE")
 
     def __init__(self, cert_pem: str, private_key_pem: str, suite2_key, swiftStreamClient: SwiftStreamService):
         self.swift_stream_service = swiftStreamClient
@@ -153,7 +168,11 @@ class EtnySecureLock:
         self.__load_env()
         self.read_contract_abi()
         self.init_web3()
-        self.verify_cas_attestation()
+        try:
+            self.verify_cas_attestation()
+        finally:
+            for name in self.CAS_CHECK_ENV:
+                os.environ.pop(name, None)
         self.print_env()
     def __set_initializers(self):
         self.is_valid_client_data = False
@@ -714,19 +733,38 @@ class EtnySecureLock:
         self.psk = None
         self.psk_id = None
 
-    def read_trustedzone_bytes(self, object_name: str) -> bytes:
+    def read_trustedzone_bytes(self, object_name: str) -> bytearray:
         """The plaintext of the trustedzone's object `object_name`, a forward
-        ECH2 object opened under Kf (suite2_handover.Directions). An object
-        that does not open raises ObjectRefused."""
-        return self.directions.read(object_name, self.__get_file_bytes(object_name))
+        ECH2 object opened under Kf (forward_bytes); raises ValueError where
+        the store answers that it holds none. An object that does not open
+        raises ObjectRefused."""
+        plaintext = self.forward_bytes(object_name)
+        if plaintext is None:
+            raise ValueError(f'the store holds no {object_name}')
+        return plaintext
 
     def forward_bytes(self, object_name: str):
         """The plaintext of the trustedzone's forward object `object_name`,
-        opened under Kf; None where the store answers that it holds none.
-        The read is made again until the store answers; an object that does
-        not open raises ObjectRefused."""
-        data = self.__held_bytes(object_name)
-        return None if data is None else self.directions.read(object_name, data)
+        opened under Kf as the store's one answer comes, in its pieces
+        (suite2_handover.Directions.opener): None where the store answers
+        that it holds none. A read the store does not answer to its end is
+        made again from the object's first byte; the counter is taken under
+        the name once the whole object opened. An object that does not open
+        raises ObjectRefused, and nothing of it is kept."""
+        def opened(stated, pieces):
+            opener = self.directions.opener(object_name, stated)
+            try:
+                for piece in pieces:
+                    opener.feed(piece)
+                return opener.end()
+            except suite2_handover.ObjectRefused as refused:
+                return refused
+        answer = answered.until_answered(
+            lambda: answered.streamed(self.swift_stream_service, self.etny_bucket, object_name, opened),
+            f'the read of {object_name}')
+        if isinstance(answer, suite2_handover.ObjectRefused):
+            raise answer
+        return None if answer is None else self.directions.take(object_name, answer)
 
     def push_to_trustedzone(self, text: str, object_name: str):
         """`text` written for the trustedzone under `object_name`, as the
@@ -797,12 +835,12 @@ class EtnySecureLock:
         under Kf, its plaintext held to the config's form for this order
         (suite2_handover.session_config); None where the store holds none,
         it does not open or is outside its form."""
-        data = self.__held_bytes(NAMES.session_config)
-        if data is None:
-            logging.error(f'the store holds no {NAMES.session_config}')
-            return None
         try:
-            return suite2_handover.session_config(self.directions.read(NAMES.session_config, data), self.order_id)
+            plaintext = self.forward_bytes(NAMES.session_config)
+            if plaintext is None:
+                logging.error(f'the store holds no {NAMES.session_config}')
+                return None
+            return suite2_handover.session_config(plaintext, self.order_id)
         except ValueError as refused:
             logging.error(str(refused))
             return None
@@ -868,7 +906,8 @@ class EtnySecureLock:
         checksums (checksum_end). On every way out of the two reads and that
         check the request digest key is zeroed and let go
         (drop_request_digest_key). Then their bytes are taken as the text
-        the payload runs with (handed_text)."""
+        the payload runs with (handed_text), each let go once its text is
+        made."""
         try:
             payload_data = self.__handed_object(NAMES.payload, 'INVALID PAYLOAD SIGNATURE')
             if payload_data is None:
@@ -883,11 +922,13 @@ class EtnySecureLock:
             self.task_code, self.task_result = end
             return
         self.payload_data = self.handed_text(payload_data)
+        payload_data = None
         if self.payload_data is None:
             self.task_code = TaskStatus.PAYLOAD_CHECKSUM_ERROR
             self.task_result = self.PAYLOAD_NOT_TEXT
             return
         self.input_data = self.handed_text(input_data)
+        input_data = None
         if self.input_data is None:
             self.task_code = TaskStatus.INPUT_CHECKSUM_ERROR
             self.task_result = self.INPUT_NOT_TEXT
@@ -906,12 +947,11 @@ class EtnySecureLock:
         store took the mark; CLOCK_END, with nothing sealed, where the store
         holds no clock object or it does not open or is outside its form. Of
         the mark only the block's number is logged."""
-        data = self.__held_bytes(NAMES.clock)
-        if data is None:
-            logging.error(f'the store holds no {NAMES.clock}')
-            return self.CLOCK_END
         try:
-            clock = self.directions.read(NAMES.clock, data)
+            clock = self.forward_bytes(NAMES.clock)
+            if clock is None:
+                logging.error(f'the store holds no {NAMES.clock}')
+                return self.CLOCK_END
             block = suite2_handover.clock_block(clock, self.order_id)
         except ValueError as refused:
             logging.error(str(refused))
@@ -930,11 +970,11 @@ class EtnySecureLock:
         this order: its block is then the floor of the state registry's
         reads (clock_block). One that does not pass is not taken and is no
         fault. The read is made again until the store answers."""
-        data = self.__held_bytes(NAMES.clock)
-        if data is None:
-            return
         try:
-            block = suite2_handover.clock_block(self.directions.read(NAMES.clock, data), self.order_id)
+            clock = self.forward_bytes(NAMES.clock)
+            if clock is None:
+                return
+            block = suite2_handover.clock_block(clock, self.order_id)
         except ValueError as refused:
             logging.info(f'{NAMES.clock} not taken: {error_class(refused)}')
             return
@@ -1573,7 +1613,9 @@ if __name__ == '__main__':
         # The identity key's file is emptied on every start: read as bytes
         # first on a start that names a state registry
         # (named_state_registry, asked before the file is opened), opened
-        # for writing and emptied unread on one that names none.
+        # for writing and emptied unread on one that names none. Each file
+        # emptied is opened again and read (read_empty): one that reads a
+        # byte ends the start as an emptying that fails ends it.
         if named_state_registry():
             with open(key_file, 'r+b') as f:
                 private_key_pem = f.read()
@@ -1582,6 +1624,7 @@ if __name__ == '__main__':
             with open(key_file, 'r+b') as f:
                 f.truncate(0)
             private_key_pem = None
+        read_empty(key_file)
         with open(cert_file, 'rb') as f:
             cert_pem = f.read()
         suite2_seed = None
@@ -1589,6 +1632,7 @@ if __name__ == '__main__':
             with open(suite2_seed_file, 'r+b', buffering=0) as f:
                 suite2_seed = EtnySecureLock.suite2_seed_read(f)
                 f.truncate(0)
+            read_empty(suite2_seed_file)
     elif road == ROAD_SELF_SIGNED:
         logging.info("No existing key/cert files found")
         # The certificate's key is kept on a start that names a state

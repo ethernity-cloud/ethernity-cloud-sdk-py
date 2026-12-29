@@ -451,54 +451,151 @@ def seal_object(key: bytes, direction: int, name: str, counter: int, plaintext: 
         for i, chunk in enumerate(chunks))
 
 
+class ObjectOpener:
+    """The opening of one ECH2 object read under `name` in `direction` with
+    `key` as its bytes come, in pieces of any size (feed, then end), in the
+    order of OBJECT_TESTS: the form, the direction, the name (n of 1 to 255
+    and `name`), a counter above `last_counter`, the counter last taken
+    under that name (None for none); the length 19 + n + ctLen, held to
+    `stated`, the length the store's answer states (None where it states
+    none), before a chunk is opened, and to the bytes the read gives: a byte
+    past it, and an end before it, fail "lengths"; then every chunk in its
+    order, opened before any of its bytes is taken (a last flag on another
+    chunk than the last, an empty chunk other than the one chunk of an empty
+    plaintext and a chunk shorter than its tag fail "aead"; an object of no
+    chunk fails "lengths"). Raises ObjectRefused at the first test that
+    fails. The plaintext's buffer, of its length, is made once the first
+    chunk opened; the opener holds no more of the object's sealed bytes than
+    one chunk's and the piece in hand. end() answers (plaintext, counter),
+    the plaintext that buffer."""
+
+    def __init__(self, key: bytes, direction: int, name: str, last_counter=None, stated=None):
+        self._aead = AESGCM(key)
+        self._direction = direction
+        self._name = name
+        self._last_counter = last_counter
+        self._stated = stated
+        # The object's bytes taken and not opened yet, and the count of the
+        # bytes the read gave.
+        self._pending = bytearray()
+        self._given = 0
+        # The head (19 + n bytes), its counter, ctLen and the object's
+        # length, once read.
+        self._head = None
+        self._counter = None
+        self._ct_len = None
+        self._length = None
+        # The number of the next chunk, the body's bytes opened, and the
+        # plaintext's buffer with the bytes of it written.
+        self._chunk = 0
+        self._opened = 0
+        self._plaintext = None
+        self._written = 0
+
+    def _refused(self, why):
+        self._pending = bytearray()
+        self._plaintext = None
+        return ObjectRefused(self._name, why)
+
+    def _head_refusal(self, data, whole):
+        """The first of the head's tests the object's first bytes `data`
+        fail whatever bytes follow them, or, where `whole` (the read's every
+        byte), as they stand; None where they fail none."""
+        form = OBJECT_MAGIC + bytes([OBJECT_FORMAT])
+        if bytes(data[:5]) != form[:len(data[:5])] or (whole and len(data) < 7):
+            return "form"
+        if len(data) < 7:
+            return None
+        if data[5] != self._direction:
+            return "direction"
+        n = data[6]
+        name = self._name.encode("ascii")
+        if (n == 0 or n != len(name) or bytes(data[7:7 + n]) != name[:len(data) - 7]
+                or (whole and len(data) < 19 + n)):
+            return "name"
+        return None
+
+    def _read_head(self):
+        why = self._head_refusal(self._pending, whole=False)
+        if why is not None:
+            raise self._refused(why)
+        if len(self._pending) < 7 or len(self._pending) < 19 + self._pending[6]:
+            return
+        n = self._pending[6]
+        counter = int.from_bytes(self._pending[7 + n:15 + n], "big")
+        if self._last_counter is not None and counter <= self._last_counter:
+            raise self._refused("counter")
+        self._ct_len = int.from_bytes(self._pending[15 + n:19 + n], "big")
+        self._length = 19 + n + self._ct_len
+        if (self._stated is not None and self._stated != self._length) or self._ct_len == 0:
+            raise self._refused("lengths")
+        self._counter = counter
+        self._head = bytes(self._pending[:19 + n])
+        del self._pending[:19 + n]
+
+    def _plaintext_length(self):
+        sealed = CHUNK_BYTES + suite2_hpke.NT
+        chunks = -(-self._ct_len // sealed)
+        return (chunks - 1) * CHUNK_BYTES + max(0, self._ct_len - (chunks - 1) * sealed - suite2_hpke.NT)
+
+    def _open_chunks(self):
+        """Opens every chunk whose bytes are all in hand, in its order."""
+        while self._opened < self._ct_len:
+            size = min(CHUNK_BYTES + suite2_hpke.NT, self._ct_len - self._opened)
+            if len(self._pending) < size:
+                return
+            last = self._opened + size == self._ct_len
+            if size < suite2_hpke.NT:
+                raise self._refused("aead")
+            try:
+                chunk = self._aead.decrypt(self._counter.to_bytes(8, "big") + self._chunk.to_bytes(4, "big"),
+                                           bytes(self._pending[:size]), self._head + bytes([1 if last else 0]))
+            except InvalidTag:
+                raise self._refused("aead") from None
+            if not chunk and not (last and self._chunk == 0):
+                raise self._refused("aead")
+            if self._plaintext is None:
+                self._plaintext = bytearray(self._plaintext_length())
+            self._plaintext[self._written:self._written + len(chunk)] = chunk
+            self._written += len(chunk)
+            del self._pending[:size]
+            self._opened += size
+            self._chunk += 1
+
+    def feed(self, piece):
+        """Takes `piece`, the next bytes of the store's answer, and opens
+        what they complete."""
+        self._given += len(piece)
+        self._pending += piece
+        if self._head is None:
+            self._read_head()
+            if self._head is None:
+                return
+        self._open_chunks()
+        if self._given > self._length:
+            raise self._refused("lengths")
+
+    def end(self):
+        """(plaintext, counter) once the read gave every byte; raises
+        ObjectRefused where the object is refused."""
+        if self._head is None:
+            raise self._refused(self._head_refusal(self._pending, whole=True) or "lengths")
+        if self._given != self._length or self._opened != self._ct_len:
+            raise self._refused("lengths")
+        plaintext, self._plaintext = self._plaintext, None
+        return plaintext, self._counter
+
+
 def open_object(data: bytes, key: bytes, direction: int, name: str, last_counter=None):
     """(plaintext, counter) of the ECH2 object `data` read under `name` in
     `direction` with `key`, `last_counter` the counter last taken under that
-    name (None for none), in the order of OBJECT_TESTS: the form, the
-    direction, the name (n of 1 to 255 and `name`), a counter above
-    `last_counter`, the length 19 + n + ctLen, and every chunk opened before
-    any of its bytes is taken (a last flag on another chunk than the last, an
-    empty chunk other than the one chunk of an empty plaintext and a chunk
-    shorter than its tag fail "aead"; an object of no chunk fails "lengths").
-    Raises ObjectRefused at the first test that fails."""
-    data = bytes(data)
-    if len(data) < 7 or data[:4] != OBJECT_MAGIC or data[4] != OBJECT_FORMAT:
-        raise ObjectRefused(name, "form")
-    if data[5] != direction:
-        raise ObjectRefused(name, "direction")
-    n = data[6]
-    if n == 0 or len(data) < 19 + n or data[7:7 + n] != name.encode("ascii"):
-        raise ObjectRefused(name, "name")
-    counter = int.from_bytes(data[7 + n:15 + n], "big")
-    if last_counter is not None and counter <= last_counter:
-        raise ObjectRefused(name, "counter")
-    ct_len = int.from_bytes(data[15 + n:19 + n], "big")
-    if len(data) != 19 + n + ct_len:
-        raise ObjectRefused(name, "lengths")
-    head = data[:19 + n]
-    body = data[19 + n:]
-    if not body:
-        raise ObjectRefused(name, "lengths")
-    aead = AESGCM(key)
-    chunks = []
-    at = 0
-    i = 0
-    while at < len(body):
-        size = min(CHUNK_BYTES + suite2_hpke.NT, len(body) - at)
-        last = at + size == len(body)
-        if size < suite2_hpke.NT:
-            raise ObjectRefused(name, "aead")
-        try:
-            chunk = aead.decrypt(counter.to_bytes(8, "big") + i.to_bytes(4, "big"), body[at:at + size],
-                                 head + bytes([1 if last else 0]))
-        except InvalidTag:
-            raise ObjectRefused(name, "aead") from None
-        if not chunk and not (last and i == 0):
-            raise ObjectRefused(name, "aead")
-        chunks.append(chunk)
-        at += size
-        i += 1
-    return b"".join(chunks), counter
+    name (None for none): the tests of ObjectOpener over the object's bytes
+    whole, its length the one stated. Raises ObjectRefused at the first test
+    that fails."""
+    opener = ObjectOpener(key, direction, name, last_counter, stated=len(data))
+    opener.feed(bytes(data))
+    plaintext, counter = opener.end()
+    return bytes(plaintext), counter
 
 
 class Directions:
@@ -513,12 +610,26 @@ class Directions:
         self._taken = {}
         self._counter = 0
 
-    def read(self, name: str, data: bytes) -> bytes:
-        """The plaintext of the forward object `data` read under `name`;
-        raises ObjectRefused (open_object)."""
-        plaintext, counter = open_object(data, self._kf, FORWARD, name, self._taken.get(name))
+    def opener(self, name: str, stated=None) -> ObjectOpener:
+        """The opener of the forward object read under `name` under Kf, the
+        counter last taken under the name its floor, `stated` the length the
+        store's answer states (None where it states none)."""
+        return ObjectOpener(self._kf, FORWARD, name, self._taken.get(name), stated)
+
+    def take(self, name: str, opened):
+        """The plaintext of `opened`, an opener's end (plaintext, counter)
+        of the forward object read under `name`, its counter taken under the
+        name."""
+        plaintext, counter = opened
         self._taken[name] = counter
         return plaintext
+
+    def read(self, name: str, data: bytes) -> bytes:
+        """The plaintext of the forward object `data` read under `name`, its
+        bytes whole; raises ObjectRefused (ObjectOpener)."""
+        opener = self.opener(name, len(data))
+        opener.feed(bytes(data))
+        return bytes(self.take(name, opener.end()))
 
     def write(self, name: str, plaintext: bytes) -> bytes:
         """The back object of `plaintext` under `name`, its counter the next
