@@ -588,7 +588,13 @@ state runs its payload as a script.
   the sentence `ecld-build` and `ecld-publish` print of it. A loaded runner
   that lacks a call a task's run makes (`quote_task` only without
   `--bid-wei`) ends the run with status 2 before a key is asked for, over a
-  line that names the call.
+  line that names the call. On every road (a task, a session, `--attach`,
+  `--sessions`) the PoX the loaded runner's own table names for the run's
+  network is held to the PoX of this release's row: a runner that names
+  another, or none, ends the run with status 2 before a key is asked for,
+  over a line that names the network and both contracts, and so does a
+  network the environment names (`NETWORK_NAME`, `NETWORK_TYPE`) that is no
+  row's.
 
   A session: the mode `session` (`--mode session`, `EXEC_MODE`, or the
   `mode` of the `EXECUTION` block) sends the request through the runner's

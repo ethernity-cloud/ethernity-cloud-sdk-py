@@ -104,6 +104,10 @@ class Runner:
 
 
 runner_module.EthernityCloudRunner = Runner
+# The runner's table as this release's row of the network gives it.
+runner_module.network_entry = lambda name, kind: types.SimpleNamespace(PROTOCOL_ADDRESS=__import__(
+    "ethernity_cloud_sdk_py.commands.enums", fromlist=["BlockchainNetworks"]).BlockchainNetworks.BLOXBERG_TESTNET
+    .protocol_contract_address)
 package = types.ModuleType("ethernity_cloud_runner_py")
 package.runner = runner_module
 sys.modules["ethernity_cloud_runner_py"] = package

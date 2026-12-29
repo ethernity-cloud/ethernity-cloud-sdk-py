@@ -5,6 +5,7 @@ intake is ever called. No chain and no network: the runner is replaced."""
 import pytest
 
 from ethernity_cloud_sdk_py.commands import run
+from tests.test_run_task import rows_table
 
 KEY = "0x" + "44" * 32
 API = "http://127.0.0.1:5001/api/v0"
@@ -57,6 +58,7 @@ def ecld_run(monkeypatch, tmp_path):
     monkeypatch.setenv("ECLD_PRIVATE_KEY", KEY)
     monkeypatch.delenv("ECLD_IPFS_TOKEN", raising=False)
     monkeypatch.setattr("ethernity_cloud_runner_py.runner.EthernityCloudRunner", _Runner)
+    monkeypatch.setattr("ethernity_cloud_runner_py.runner.network_entry", rows_table, raising=False)
     # The signal handlers are the process's; test_run_task.py checks that
     # main installs them.
     monkeypatch.setattr(run, "exit_on_interrupt", lambda: None)

@@ -246,12 +246,24 @@ RAISED = ({"status": "ERROR", "progress": "FINISHED",
            "result_task_code": "BASE_EXCEPTION", "result_task_code_int": 4})
 
 
+def rows_table(name, kind):
+    """The runner's table (its network_entry) as this release's rows give
+    it: the entry of the member whose runner_network is (name, type), its
+    PROTOCOL_ADDRESS the row's PoX, None where the row holds none;
+    ValueError for a network that is no member's."""
+    member = next((m for m in BlockchainNetworks if m.runner_network == (name.upper(), kind.upper())), None)
+    if member is None:
+        raise ValueError(f"Invalid network name: {name}")
+    return types.SimpleNamespace(PROTOCOL_ADDRESS=member.protocol_contract_address or None)
+
+
 @pytest.fixture
 def ecld_run(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("ECLD_PRIVATE_KEY", KEY)
     monkeypatch.delenv("ECLD_IPFS_TOKEN", raising=False)
     monkeypatch.setattr("ethernity_cloud_runner_py.runner.EthernityCloudRunner", _Runner)
+    monkeypatch.setattr("ethernity_cloud_runner_py.runner.network_entry", rows_table, raising=False)
     monkeypatch.setitem(sys.modules, "ethernity_cloud_runner_py.session", _session_module())
     monkeypatch.setattr(run.time, "sleep", lambda seconds: None)
     # The signal handlers are the process's: main's installing them is
@@ -825,3 +837,57 @@ def test_without_a_config_a_named_securelock_is_another_dapp_s_and_the_project_s
         unsafe_row_with_addresses(monkeypatch)
         assert run.main(["--network", network, "--ipfs", IPFS, "import os"]) == 2, network
         assert capsys.readouterr().err == NOT_ONE_CALL and _Runner.calls == []
+
+
+# ------------------------------------------------------------------ the runner's PoX
+
+OTHER_POX = "0x830c781F0352050343211B6BFA83600B3e77647C"
+# The arguments of each road of ecld-run on the bloxberg testnet.
+ROADS = {
+    "a task given no bid": ["--securelock", "demo", "--ipfs", IPFS, "f()"],
+    "a task given a bid": ["--securelock", "demo", "--ipfs", IPFS, "--bid-wei", "5", "f()"],
+    "a session": ["--securelock", "demo", "--ipfs", IPFS, "--mode", "session", "--send", "x", "f()"],
+    "an attach": ["--attach", "7", "--ipfs", IPFS],
+    "the sessions' list": ["--sessions"],
+}
+
+
+@pytest.mark.parametrize("road", sorted(ROADS))
+@pytest.mark.parametrize("table", ["another PoX", "no table"])
+def test_a_runner_whose_table_names_another_pox_or_none_ends_every_road_with_status_2_before_a_key(
+        ecld_run, monkeypatch, capsys, road, table):
+    keys = []
+    monkeypatch.setattr(run, "_resolve_private_key", lambda cfg: keys.append(cfg) or KEY)
+    if table == "no table":
+        monkeypatch.delattr("ethernity_cloud_runner_py.runner.network_entry")
+        named = "no PoX"
+    else:
+        monkeypatch.setattr("ethernity_cloud_runner_py.runner.network_entry",
+                            lambda name, kind: types.SimpleNamespace(PROTOCOL_ADDRESS=OTHER_POX))
+        named = f"the PoX {OTHER_POX}"
+    assert run.main(["--network", "BLOXBERG_TESTNET", *ROADS[road]]) == 2
+    assert capsys.readouterr().err == "ecld-run: " + run.RUNNER_POX.format(
+        network="BLOXBERG TESTNET", runner=named, row=BlockchainNetworks.BLOXBERG_TESTNET.protocol_contract_address) \
+        + "\n"
+    assert keys == [] and _Runner.calls == []
+
+
+def test_a_runner_whose_table_names_the_row_s_pox_runs_as_today_its_letters_case_apart(ecld_run, monkeypatch):
+    pox = BlockchainNetworks.BLOXBERG_TESTNET.protocol_contract_address
+    monkeypatch.setattr("ethernity_cloud_runner_py.runner.network_entry",
+                        lambda name, kind: types.SimpleNamespace(PROTOCOL_ADDRESS=pox.lower()))
+    assert ecld_run() == 0 and _named("run")
+
+
+def test_a_network_named_by_the_environment_is_held_to_the_row_of_its_member_and_none_ends_with_status_2(
+        ecld_run, monkeypatch, capsys):
+    _Runner.state, _Runner.result = SUCCESS
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False)
+    monkeypatch.delenv("BLOCKCHAIN_NETWORK", raising=False)
+    for name, kind, status in (("BLOXBERG", "TESTNET", 0), ("NOWHERE", "TESTNET", 2)):
+        monkeypatch.setenv("NETWORK_NAME", name)
+        monkeypatch.setenv("NETWORK_TYPE", kind)
+        _Runner.calls = []
+        assert run.main(["--securelock", "demo", "--ipfs", IPFS, "f()"]) == status, name
+    assert capsys.readouterr().err.endswith(
+        "ecld-run: " + run.NOT_A_ROW.format(network="NOWHERE TESTNET") + "\n") and _Runner.calls == []

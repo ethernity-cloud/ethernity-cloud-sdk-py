@@ -623,7 +623,10 @@ payload of the project's own securelock outside the form ending with status
 2 before a key is read or the runner loaded (one inside it sent; a script
 sent on an unsafe network's project without saved state, its row given the
 addresses of the row beside it, and with another dApp's securelock, which
-`--securelock` names in a directory without a `.config.json`), and the signal handlers
+`--securelock` names in a directory without a `.config.json`), a runner whose
+own table names another PoX for the network, or none, ending every road with
+status 2 before a key is read (the table's stand-in `rows_table`, the
+runner's names at `RUNNER_COMMIT` in `test_runner_names.py`), and the signal handlers
 installed; its stand-ins, the runner, the runner's session module and the
 handle (`_Session`), are those `test_run_session.py` drives a session over:
 the calls of a session of two inputs in their order and each line printed,

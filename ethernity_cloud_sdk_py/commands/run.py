@@ -178,6 +178,12 @@ MESSAGES_MOST = "a session takes {m} inputs at the most, and {k} were given. Not
 # a task's run and of each road of a session.
 RUNNER_LACKS = ("the runner this command loaded holds no {call}(): ecld-run needs a newer ethernity-cloud-runner-py. "
                 "Nothing was sent.")
+# The line of a loaded runner whose own table names another PoX for the
+# run's network than this release's row, or none; the line of a network the
+# run names by the environment that is no row's.
+RUNNER_POX = ("the runner this command loaded names {runner} for {network}, and this release the PoX {row}: "
+              "ecld-run sends through a runner of this release's table. Nothing was sent.")
+NOT_A_ROW = "{network} is the network of no row of this release. Nothing was sent."
 # A wait for an answer that ended without one.
 NO_ANSWER = "input {i} (row {p}) has no answer after {t} s of chain time: no further input is sent."
 # What a run of --attach does (ATTACH_DOES) and the ways on of a session
@@ -1165,12 +1171,51 @@ def _run_network(args, parser, cfg):
     return member, _resolve_network(args.network, cfg, member)
 
 
-def _held_runner(runner_calls, handle_calls=None):
+def _runner_pox(network):
+    """The PoX the loaded runner's own table names for `network`, the
+    runner's (name, type): network_entry of ethernity_cloud_runner_py.runner,
+    which the runner takes from its package's enums, and the entry's
+    PROTOCOL_ADDRESS; None where the runner gives no table to read it from,
+    its table holds no such network or the entry records no PoX."""
+    runner_module = importlib.import_module("ethernity_cloud_runner_py.runner")
+    entry_of = getattr(runner_module, "network_entry", None)
+    if not callable(entry_of):
+        return None
+    try:
+        return getattr(entry_of(*network), "PROTOCOL_ADDRESS", None) or None
+    except ValueError:
+        return None
+
+
+def _pox_refusal(network):
+    """Why a run on `network`, the runner's (name, type), ends before a key
+    is asked for and a runner built: no member of this release's table is
+    that network (NOT_A_ROW, status 2); the member's row holds no PoX
+    (pox_check.no_contract, status 1); or the loaded runner's table names
+    another PoX for it than the row, or none (RUNNER_POX, status 2). None
+    where the two name one PoX, the letters' case apart."""
+    from ethernity_cloud_sdk_py.commands import pox_check
+    from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
+    member = next((m for m in BlockchainNetworks if m.runner_network == tuple(network)), None)
+    if member is None:
+        return NOT_A_ROW.format(network=" ".join(network)), 2
+    if not member.protocol_contract_address:
+        return pox_check.no_contract(member), 1
+    runner = _runner_pox(network)
+    if (runner or "").lower() != member.protocol_contract_address.lower():
+        named = f"the PoX {runner}" if runner else "no PoX"
+        return RUNNER_POX.format(network=" ".join(network), runner=named, row=member.protocol_contract_address), 2
+    return None
+
+
+def _held_runner(network, runner_calls, handle_calls=None):
     """(EthernityCloudRunner of the loaded runner, None) where it holds the
     calls of the run (_loaded_runner), a task's with no `handle_calls` or a
-    road of a session's, else (None, the exit status) once the line of the
-    runner's module that does not import (status 1) or of the call it lacks
-    (status 2) is printed."""
+    road of a session's, and its table names the PoX of the row of
+    `network`, the runner's (name, type) (_pox_refusal); else (None, the
+    exit status) once the line of the runner's module that does not import
+    (status 1), of the call it lacks (status 2) or of the PoX (_pox_refusal)
+    is printed."""
     try:
         runner_class, lacks = _loaded_runner(runner_calls, handle_calls)
     except Exception as e:
@@ -1179,6 +1224,10 @@ def _held_runner(runner_calls, handle_calls=None):
     if lacks is not None:
         print(f"ecld-run: {lacks}", file=sys.stderr, flush=True)
         return None, 2
+    refused = _pox_refusal(network)
+    if refused is not None:
+        print(f"ecld-run: {refused[0]}", file=sys.stderr, flush=True)
+        return None, refused[1]
     return runner_class, None
 
 
@@ -1195,7 +1244,7 @@ def _attach_main(args, parser, out, ipfs_token):
         run_execution = _build_execution(args, cfg, os.environ)
     except execution.ExecutionError as e:
         parser.error(str(e))
-    runner_class, status = _held_runner(RUNNER_ATTACH_CALLS, ATTACH_HANDLE_CALLS)
+    runner_class, status = _held_runner(network, RUNNER_ATTACH_CALLS, ATTACH_HANDLE_CALLS)
     if runner_class is None:
         return status
     try:
@@ -1217,7 +1266,7 @@ def _sessions_main(args, parser, out):
     if found is None:
         return 1
     _, network = found
-    runner_class, status = _held_runner(RUNNER_SESSIONS_CALLS, HANDLE_CALLS)
+    runner_class, status = _held_runner(network, RUNNER_SESSIONS_CALLS, HANDLE_CALLS)
     if runner_class is None:
         return status
     try:
@@ -1331,14 +1380,14 @@ def main(argv=None):
         if refused is not None:
             print(f"ecld-run: {refused}", file=sys.stderr, flush=True)
             return 2
-        runner_class, status = _held_runner(RUNNER_SESSION_CALLS, HANDLE_CALLS)
+        runner_class, status = _held_runner((network_name, network_type), RUNNER_SESSION_CALLS, HANDLE_CALLS)
     else:
         if own_form and _outside_the_form(code):
             print(f"ecld-run: {NOT_ONE_CALL}", file=sys.stderr, flush=True)
             return 2
         # A run given --bid-wei asks no quote.
         calls = [call for call in RUNNER_TASK_CALLS if call != "quote_task" or args.bid_wei is None]
-        runner_class, status = _held_runner(calls)
+        runner_class, status = _held_runner((network_name, network_type), calls)
     if runner_class is None:
         return status
 

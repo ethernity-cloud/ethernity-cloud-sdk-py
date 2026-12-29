@@ -2,9 +2,9 @@
 
 Exercises the whole Enclave State Registry path in a single task:
 
-    read state -> mutate -> encrypt -> compute CID in-enclave
-      -> publish blob + CID to SwiftStream -> commit on-chain
-      -> node pins and verifies
+    read state -> mutate -> encrypt -> compute CID in-enclave -> sign the
+      record -> record + object leave in the output's envelope ->
+      the trustedzone puts the object -> the PoX lands the record
 
 Every function returns plain data, because ESR state is ENCLAVE-PRIVATE: a
 client cannot decrypt it. Anything the caller should see has to be returned
@@ -59,7 +59,7 @@ def esr_selftest():
     Verifies the module is wired, the wallet derives, encryption round-trips,
     and the in-enclave CID matches what IPFS would produce for the same bytes.
     A failure here means the enclave build is wrong; a failure only in
-    esr_increment means the chain or the operator's relay side is.
+    esr_increment means the save is: its record or the registry's answer.
     """
     import json
 

@@ -280,3 +280,26 @@ def test_an_output_the_status_and_the_summary_hold_the_keys_the_command_reads(ru
 
 def test_the_stand_in_handle_defines_only_the_handle_s_calls_and_takes_no_more_positional_arguments(handle_class):
     held_to(_Session, methods_of(handle_class))
+
+
+def test_the_names_of_the_runner_s_table_the_command_reads_stand_in_the_runner():
+    """ecld-run reads the PoX of a network as
+    ethernity_cloud_runner_py.runner.network_entry(name, type)
+    .PROTOCOL_ADDRESS (run._runner_pox): runner.py takes network_entry from
+    its package's enums, which defines it, and the entries of ECNetwork
+    there hold PROTOCOL_ADDRESS."""
+    runner_source, enums_source = runner_file(RUNNER), runner_file("ethernity_cloud_runner_py/enums.py")
+    if runner_source is None or enums_source is None:
+        pytest.skip(not_held())
+    imported = [alias.name for node in ast.parse(runner_source).body
+                if isinstance(node, ast.ImportFrom) and node.module == "enums" and node.level == 1
+                for alias in node.names]
+    assert "network_entry" in imported
+    enums = ast.parse(enums_source)
+    assert any(isinstance(node, ast.FunctionDef) and node.name == "network_entry" for node in enums.body)
+    network = next(node for node in enums.body if isinstance(node, ast.ClassDef) and node.name == "ECNetwork")
+    assigned = {target.id for node in ast.walk(network) if isinstance(node, ast.Assign)
+                for target in node.targets if isinstance(target, ast.Name)}
+    assert "PROTOCOL_ADDRESS" in assigned
+    assert "network_entry" in inspect.getsource(run._runner_pox) and "PROTOCOL_ADDRESS" in inspect.getsource(
+        run._runner_pox)

@@ -110,14 +110,14 @@ This is deliberate. You decide exactly what leaves the enclave, rather than expo
 Your frontend can still observe *metadata* — useful for knowing when a task's changes have landed:
 
 ```javascript
-import ESRContract from '@ethernity-cloud/runner/contract/operation/esrContract';
-
-const esr = new ESRContract(registryAddress, walletContext);
-const { version } = await esr.getState(enclaveAddress, 'dashboard');
+// runner: the EthernityCloudRunner of @ethernity-cloud/runner
+const { version } = await runner.esrVersion({ key: 'dashboard', enclaveAddress });
 
 // after submitting a task, wait for the state to actually change
-await esr.waitForVersion(enclaveAddress, 'dashboard', version);
+await runner.esrWaitForVersion({ key: 'dashboard', sinceVersion: version, enclaveAddress });
 ```
+
+The Python runner's calls are `esr_version(key, enclave_wallet)` and `esr_wait_for_version(key, since_version, enclave_wallet)`.
 
 ## Designing your keys
 
