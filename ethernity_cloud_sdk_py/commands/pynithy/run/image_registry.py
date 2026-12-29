@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 from eth_utils.address import to_checksum_address
 from web3 import Web3
 #from web3.middleware.geth_poa import geth_poa_middleware
-from web3.exceptions import BadFunctionCallOutput, ContractLogicError
+from web3.exceptions import BadFunctionCallOutput, ContractLogicError, TimeExhausted
 from web3.middleware import ExtraDataToPOAMiddleware
 from eth_account import Account
 
@@ -30,6 +30,10 @@ config.load()
 # change between the estimate and the block.
 GAS_HEADROOM_NUMERATOR = 13
 GAS_HEADROOM_DENOMINATOR = 10
+# The longest wait for a sent transaction's receipt, and the pause before a
+# wait that failed is made again (ImageRegistry.process_transaction).
+RECEIPT_WAIT_SECONDS = 600
+RECEIPT_PAUSE_SECONDS = 5
 
 
 class RegistryRefusal(Exception):
@@ -325,31 +329,33 @@ class ImageRegistry:
             options["gasPrice"] = self.provider.to_wei(self.blockchain_config.gas_price, 'gwei')
         return options
 
-    def process_transaction(self, txn):
-        attempts = 0
-        while True:
-            attempts += 1
+    def process_transaction(self, txn, sleep=time.sleep, now=time.monotonic):
+        """Sends the signed transaction `txn` once and waits for its receipt
+        RECEIPT_WAIT_SECONDS at the most (`now` the clock): a wait that fails
+        otherwise than by the bound is made again RECEIPT_PAUSE_SECONDS later
+        (`sleep`). True for a receipt of status 1. A send the node refuses
+        raises as it is; a receipt of status 0 raises the revert, and no
+        receipt within the bound raises TimeoutError, each naming the
+        transaction's hash, the transaction sent once."""
+        tx_hash = self.provider.eth.send_raw_transaction(txn.raw_transaction)
+        deadline = now() + RECEIPT_WAIT_SECONDS
+        receipt = None
+        while receipt is None:
+            left = deadline - now()
+            if left <= 0:
+                raise TimeoutError(f"transaction {tx_hash.hex()} has no receipt after {RECEIPT_WAIT_SECONDS} s")
             try:
-                tx_hash = self.provider.eth.send_raw_transaction(txn.raw_transaction)
+                receipt = self.provider.eth.wait_for_transaction_receipt(tx_hash, timeout=left)
+            except TimeExhausted:
+                raise TimeoutError(
+                    f"transaction {tx_hash.hex()} has no receipt after {RECEIPT_WAIT_SECONDS} s") from None
             except Exception as e:
-                # A pre-send revert surfaces here on some nodes. Propagate so the
-                # caller decides, instead of continuing with an undefined tx_hash.
-                raise
-
-            try:
-                receipt = self.provider.eth.wait_for_transaction_receipt(tx_hash)
-                if receipt.status == 1:
-                    return True
-                # status == 0 => mined but reverted. Do NOT retry forever (the same
-                # signed tx would revert identically); raise so the caller handles
-                # it (e.g. an idempotent "already in registry" re-register).
-                raise Exception(f"transaction {tx_hash.hex()} reverted (status 0)")
-            except Exception as e:
-                print(f"\n\t\tUnable to register secure lock enclave: {e}\n")
-                # Bounded retry for transient RPC/receipt errors only.
-                if attempts >= 3:
-                    raise
-                time.sleep(1)
+                print(f"\n\t\tThe receipt of transaction {tx_hash.hex()} was not read ({type(e).__name__}); "
+                      "it is read again.\n")
+                sleep(RECEIPT_PAUSE_SECONDS)
+        if receipt.status != 1:
+            raise Exception(f"transaction {tx_hash.hex()} reverted (status 0)")
+        return True
 
                 
     def get_image_public_key(self, ipfs_hash):

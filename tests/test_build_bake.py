@@ -1,6 +1,7 @@
 """What ecld-build bakes of src/serverless into the securelock's image, which
 is published: every file and link it bakes is printed, a hidden one among
-them; a .env* or key file (*.pem, *.key, *.p12, id_*) and a link that leads
+them; a .env*, key or credentials file (*.pem, *.key, *.p12, id_*, .npmrc,
+.netrc, pip.conf, .pypirc) and a link that leads
 out of src/serverless end the build unless ECLD_BAKE names them, and a name
 ECLD_BAKE holds that is no such entry ends it too; a .env or .env.<name> file
 ends it whatever ECLD_BAKE names (the fixed start's refusal); an empty
@@ -60,15 +61,16 @@ def test_every_file_baked_is_printed_a_hidden_one_among_them(project, tmp_path, 
 
 
 @pytest.mark.parametrize("name", [".envrc", ".env_local", "server.pem", "KEY.PEM", "tls.key", "bundle.p12", "id_rsa",
-                                  "keys/id_ed25519"])
-def test_a_env_or_key_file_ends_the_build_unless_ecld_bake_names_it(project, tmp_path, capsys, monkeypatch, name):
+                                  "keys/id_ed25519", ".npmrc", ".netrc", "pip.conf", "conf/.pypirc", ".NPMRC"])
+def test_a_env_key_or_credentials_file_ends_the_build_unless_ecld_bake_names_it(project, tmp_path, capsys,
+                                                                                 monkeypatch, name):
     (project / name).parent.mkdir(parents=True, exist_ok=True)
     (project / name).write_text("secret", encoding="utf-8")
     with pytest.raises(SystemExit) as ended:
         _copy(tmp_path)
     assert ended.value.code == 1
     out = capsys.readouterr().out
-    assert f"src/serverless/{name} (a .env* or key file)" in out
+    assert f"src/serverless/{name} (a .env*, key or credentials file)" in out
     assert f"name it in {build.BAKE_SETTING}" in out
     assert not (tmp_path / "build" / "securelock" / "src" / "serverless").exists()
     monkeypatch.setenv(build.BAKE_SETTING, name)

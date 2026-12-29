@@ -171,8 +171,9 @@ def refuse_serverless_env_files(src_dir):
 # relative to src/serverless, commas between them.
 BAKE_SETTING = "ECLD_BAKE"
 # The names, matched in lower case, of the files the build bakes only where
-# BAKE_SETTING names them: .env* and key files.
-HELD_NAMES = (".env*", "*.pem", "*.key", "*.p12", "id_*")
+# BAKE_SETTING names them: .env*, key files and the files of a package
+# index's or a host's credentials.
+HELD_NAMES = (".env*", "*.pem", "*.key", "*.p12", "id_*", ".npmrc", ".netrc", "pip.conf", ".pypirc")
 # Where the enclave holds src/serverless.
 SERVERLESS_IN_ENCLAVE = "/etny-securelock/serverless"
 # The launcher's bounds of an entry (fixed-start/fixed_start.c): at most 64
@@ -254,7 +255,7 @@ def baked_files(src_dir, exceptions):
         elif kind == "link" and _leads_out(path, target):
             held.append((path, f"a link to {target}, outside src/serverless"))
         elif kind == "file" and any(fnmatch.fnmatchcase(posixpath.basename(path).lower(), p) for p in HELD_NAMES):
-            held.append((path, "a .env* or key file"))
+            held.append((path, "a .env*, key or credentials file"))
     stray = sorted(exceptions - {path for path, _ in held})
     if refusals:
         print("ERROR: src/serverless holds what the enclave's image cannot hold:")
@@ -748,6 +749,11 @@ def validate_esr_config():
 
 
 def main():
+    # The configuration as the file holds it now: ecld-build (commands/build.py)
+    # has written the version it counts and emptied the records of the build
+    # before through an object of its own.
+    if os.path.isfile(config.file_path):
+        config.load()
     global current_dir
     # Set current directory
     current_dir = os.getcwd()

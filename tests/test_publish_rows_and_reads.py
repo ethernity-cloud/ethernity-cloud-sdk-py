@@ -361,9 +361,11 @@ def test_the_published_compose_names_the_first_dns4_or_ip4_endpoint_in_registry_
 
 def test_a_set_that_publishes_no_dns4_or_ip4_endpoint_ends_naming_what_it_found(monkeypatch):
     with pytest.raises(SystemExit) as ended:
-        _published(monkeypatch, [["/ip6/fd00::1/tcp/19765"]])
+        _published(monkeypatch, [["/ip6/fd00::1/tcp/19765", "/dns6/cas6.example/tcp/19765"]])
+    # An /ip6/ endpoint's host holds colons: it is outside the form of an
+    # endpoint, passed over and not named.
     assert str(ended.value) == (f"no active validator in 0x{'be' * 20} publishes a /dns4 or /ip4 endpoint "
-                                "(found /ip6/fd00::1/tcp/19765)")
+                                "(found /dns6/cas6.example/tcp/19765)")
     with pytest.raises(SystemExit, match=r"endpoint \(found none\)$"):
         _published(monkeypatch, [[], ["garbage"]])
     monkeypatch.setenv("ECLD_CAS_ADDR", "cas.example:19787")

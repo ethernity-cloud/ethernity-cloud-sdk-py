@@ -76,7 +76,11 @@ release's.
       SessionRegistry, which takes it only from that wallet, resolves a CAS
       from the ValidatorRegistry (or `ECLD_CAS_ADDR=host:port`) for the
       compose and the certificate harvest, and links the session to the
-      published image. `ecld-build` signs the securelock `--production`.
+      published image. A member's endpoint, and `ECLD_CAS_ADDR`, is a host of
+      letters, digits, dots and dashes (1 to 253 of them) and a port from 1
+      to 65535 in decimal digits: an endpoint of another form is passed over,
+      and an `ECLD_CAS_ADDR` of another form ends the publish before anything
+      is sent. `ecld-build` signs the securelock `--production`.
       The certificate is harvested on an SGX host: the certificate
       extraction service holds no key of this network's sessions and is
       not offered for it. `tests/e2e_testnet_cas.sh`
@@ -128,8 +132,9 @@ state runs its payload as a script.
   at any depth, and names each such file; a secret belongs in the task's
   payload or input, which are encrypted for the enclave. It then prints every
   file and link of `src/serverless` it bakes, hidden ones among them, and
-  stops at a file named `.env*` or a key file (`*.pem`, `*.key`, `*.p12`,
-  `id_*`) and at a link whose target leads out of `src/serverless` (an
+  stops at a file named `.env*`, a key file (`*.pem`, `*.key`, `*.p12`,
+  `id_*`) or a file of a package index's or a host's credentials
+  (`.npmrc`, `.netrc`, `pip.conf`, `.pypirc`) and at a link whose target leads out of `src/serverless` (an
   absolute one, or one that leaves the directory), unless `ECLD_BAKE` names
   it: paths under `src/serverless`, commas between them
   (`ECLD_BAKE=certs/ca.pem,data/link`). `ECLD_BAKE` admits no `.env` or

@@ -21,7 +21,7 @@ from ethernity_cloud_sdk_py.commands.pynithy.run.image_registry import (EPC_SETT
                                                                        seeding_refusal)
 from ethernity_cloud_sdk_py.commands.pynithy.ipfs_client import PIN_WAIT_SECONDS, IPFSClient, wait_until_pinned
 from ethernity_cloud_sdk_py.commands.pynithy.local_kubo import PUBLIC_IPFS_API, LocalKubo, exit_on_interrupt, own_endpoint
-from ethernity_cloud_sdk_py.commands.pynithy.local_registry import LocalRegistry
+from ethernity_cloud_sdk_py.commands.pynithy.local_registry import LocalRegistry, container_name
 from ethernity_cloud_sdk_py.commands.spinner import Spinner
 
 from pathlib import Path
@@ -398,6 +398,12 @@ def get_docker_server_info():
         return False
     except FileNotFoundError:
         return False
+def local_las_name(project):
+    """The container name of the LAS the local compose runs for `project`:
+    `ecld-las-<project>` (local_registry.container_name)."""
+    return container_name("ecld-las", project)
+
+
 def update_docker_compose_files(dest_dir: Path, local_registry_host: str) -> bool:
     """
     Writes docker-compose.yml and docker-compose-final.yml into `dest_dir`
@@ -573,6 +579,14 @@ def update_docker_compose_files(dest_dir: Path, local_registry_host: str) -> boo
                 del data['services']['las']
                 for service in ('etny-securelock', 'etny-trustedzone'):
                     data['services'][service].pop('depends_on', None)
+            elif not is_final:
+                # The local compose's LAS is the project's (local_las_name),
+                # reached as `las` on the compose's network: it publishes no
+                # port, is started again by nothing, and main removes it.
+                las = data['services']['las']
+                las['container_name'] = local_las_name(config.read("PROJECT_NAME") or "publish")
+                del las['ports']
+                del las['restart']
 
             return data
 
@@ -799,18 +813,12 @@ def _is_valid_certificate(value):
         pem = _extract_certificate_pem(value)
         if not pem:
             return False
+        from cryptography import x509
         try:
-            from cryptography import x509
-            from cryptography.hazmat.backends import default_backend
-            x509.load_pem_x509_certificate(pem.encode("utf-8"), default_backend())
+            x509.load_pem_x509_certificate(pem.encode("utf-8"))
             return True
-        except Exception:
-            # Fall back to a structural check if cryptography is unavailable:
-            # require both markers and a non-trivial base64 body between them.
-            body = pem
-            for mark in ("-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----"):
-                body = body.replace(mark, "")
-            return len("".join(body.split())) > 64
+        except ValueError:
+            return False
 
 
 def main(private_key):
@@ -840,6 +848,14 @@ def main(private_key):
     # 4,194,240 ends the publish here, before anything is started.
     try:
         epc_units_of_setting(os.environ.get(EPC_SETTING))
+    except ValueError as e:
+        print(f"\t✖  {e}")
+        exit(1)
+    # ECLD_CAS_ADDR, a CAS of the developer's own: a value of another form
+    # than host:port (cas_resolver.cas_override) ends the publish here,
+    # before anything is resolved, rendered or sent.
+    try:
+        cas_resolver.cas_override()
     except ValueError as e:
         print(f"\t✖  {e}")
         exit(1)
@@ -877,6 +893,7 @@ def main(private_key):
         _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, recorded_build, network_ipfs)
     finally:
         local_registry.stop()
+        _remove_container(local_las_name(project_name))
         if local_kubo is not None:
             local_kubo.release()
 

@@ -115,6 +115,25 @@ def write_env(key, value, env_file=envfile):
                 f.write(f"{key}={value}\n")
 
 
+# The order of the group of secp256k1: a private key is a scalar from 1 to
+# it less 1.
+SECP256K1_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+
+
+def key_refusal(name, private_key):
+    """None where `private_key` is a private key: 64 hex digits, with or
+    without 0x before them, of a secp256k1 scalar from 1 to the group order
+    less 1; else the one sentence that refuses it as the value of `name`,
+    which names it and the form and holds nothing of the value. No library
+    is handed the value to tell it."""
+    text = str(private_key)
+    digits = text[2:] if text.startswith("0x") else text
+    if re.fullmatch(r"[0-9a-fA-F]{64}", digits) and 0 < int(digits, 16) < SECP256K1_N:
+        return None
+    return (f"{name} is not a private key: 64 hex digits, with or without 0x before them, of a secp256k1 scalar "
+            "from 1 to the group order less 1.")
+
+
 def fee_of(text, maximum):
     """The fee `text` gives: a whole number of one to three digits from 0
     to `maximum`; None for any other text."""
@@ -213,11 +232,11 @@ def main():
 
     if ECLD_PRIVATE_KEY:
         PRIVATE_KEY = ECLD_PRIVATE_KEY
-        try:
-            image_registry.set_private_key(str(PRIVATE_KEY))
-        except Exception as e:
-            print(f"ERROR: ECLD_PRIVATE_KEY is not a usable private key: {e}")
+        refused = key_refusal("ECLD_PRIVATE_KEY", PRIVATE_KEY)
+        if refused is not None:
+            print(f"ERROR: {refused}")
             exit(2)
+        image_registry.set_private_key(str(PRIVATE_KEY))
         pkm = PrivateKeyManager(ECLD_KEY_PASSWORD)
         WALLET_ADDRESS = pkm.extract_address_from_private_key(PRIVATE_KEY)
         config.write("WALLET_ADDRESS", WALLET_ADDRESS)
@@ -242,12 +261,11 @@ def main():
 
         while True:
             PRIVATE_KEY = prompt("Enter your private key:")
-            try:
+            refused = key_refusal("The key entered", PRIVATE_KEY)
+            if refused is None:
                 image_registry.set_private_key(str(PRIVATE_KEY))
                 break
-            except Exception as e:
-                print(f"Unable to load private key: {e}")
-                continue
+            print(refused)
 
         PASSWORD = getpass.getpass("Set a password for your private key:")
 

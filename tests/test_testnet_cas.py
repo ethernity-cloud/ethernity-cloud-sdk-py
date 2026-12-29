@@ -69,10 +69,10 @@ def test_session_rules_follow_the_body():
     assert (min_isvsvn, debug_allowed, skip_quote) == (0, False, False)
 
 
-def test_debug_tolerance_is_read_from_the_body():
+def test_debug_is_not_allowed_whatever_the_body_tolerates():
     _, rules = session_registry.parse_name_and_rules(
         SESSION.replace("hyperthreading,", "debug-mode, hyperthreading,"))
-    assert rules[4] is True
+    assert "debug-mode" in rules[0] and rules[4] is False
 
 
 def test_session_hash_is_sha256_of_the_exact_bytes():

@@ -415,6 +415,13 @@ with its reason, nothing after it run and the registry removed.
 the payload and the input it holds with their texts beside its reserve, and
 the line or the WARNING it prints, `fileMaxBytes` held to
 `verdict-word.json`'s `memberRecords.sizeLimit`.
+`test_publish_build_fixes.py` holds a member's CAS endpoint and
+`ECLD_CAS_ADDR` to the form of an endpoint, the compose rendered from an
+admitted host, the version `ecld-build` counts once over both build modules'
+own configuration, a registry transaction sent once and its receipt waited
+for within its bound, a certificate that does not parse refused, the local
+compose's LAS the project's and removed by the publish, a private key held to
+its form before a library sees it, and `debugAllowed` false.
 `test_build_bake.py` holds what the build bakes of `src/serverless`: the
 files printed, a hidden one among them; a `.env*` or key file and a link
 that leads out held back unless `ECLD_BAKE` names them; a `.env` refused

@@ -150,7 +150,8 @@ def _yaml_list(text):
 def parse_name_and_rules(text):
     """The session's name and the SessionRules tuple the registry stores
     beside it: (tolerate, ignoreAdvisories, mrenclaves, minIsvSvn,
-    debugAllowed, skipQuoteVerification)."""
+    debugAllowed, skipQuoteVerification), debugAllowed false whatever the
+    body tolerates."""
     name = ""
     tolerate, ignore_adv, mrenclaves = [], [], []
     min_isvsvn, debug_allowed, skip_quote = 0, False, False
@@ -160,7 +161,6 @@ def parse_name_and_rules(text):
             name = line.split(":", 1)[1].strip().strip('"').strip("'")
         elif line.startswith("tolerate:"):
             tolerate = _yaml_list(line.split(":", 1)[1])
-            debug_allowed = any("debug" in t.lower() for t in tolerate)
         elif line.startswith("ignore_advisories:"):
             ignore_adv = _yaml_list(line.split(":", 1)[1])
         elif line.startswith("mrenclaves:"):

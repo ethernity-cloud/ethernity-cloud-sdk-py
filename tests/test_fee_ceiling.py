@@ -119,7 +119,7 @@ class _Eth:
         self.calls.append("send_raw_transaction")
         return b"\xaa" * 32
 
-    def wait_for_transaction_receipt(self, tx_hash):
+    def wait_for_transaction_receipt(self, tx_hash, timeout=None):
         self.calls.append("wait_for_transaction_receipt")
         return types.SimpleNamespace(status=1)
 

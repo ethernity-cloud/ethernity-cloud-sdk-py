@@ -9,8 +9,12 @@ endpoints read from the CasKeyStore the registry names via `keyStore()` --
 the same chain data the node's own resolver uses before every task, so a
 node that rewrites `SCONE_CAS_ADDR` picks from the same set.
 
-Only `/dns4`, `/dns`, `/ip4` and `/ip6` endpoints are used: the SDK runs on
-a developer's machine with no Tor proxy, so `/onion3` adverts are skipped.
+Only `/dns4`, `/dns6`, `/dns` and `/ip4` endpoints whose host and port are
+of the form of an endpoint (endpoint_of: a host of letters, digits, dots and
+dashes, 1 to 253 of them, and a port of decimal digits from 1 to 65535) are
+used, and every other endpoint is passed over: an `/ip6` one, whose host
+holds colons, and an `/onion3` one, which the SDK on a developer's machine
+with no Tor proxy does not dial.
 The CAS the publish dials is taken only after its REST port answered
 `GET /validator/identity`. The CAS the shipped compose names is the first
 active validator in registry order, unprobed: the node and the extraction
@@ -24,11 +28,13 @@ alike (19785/9101, 19787/9103, ...), and none where that is below 1 or above
 65535; an endpoint without one is passed over.
 
 `ECLD_CAS_ADDR=host:port` overrides resolution, for a CAS that is not
-published on chain (a local instance under test).
+published on chain (a local instance under test); a value of another form
+than an endpoint's is refused (cas_override).
 """
 import json
 import os
 import random
+import re
 import urllib.request
 
 from web3 import Web3
@@ -55,17 +61,50 @@ ENCLAVE_PORT = 18765
 REST_PORT = 8081
 
 
+# The form of a CAS endpoint's host and of its port.
+HOST_FORM = re.compile(r"[A-Za-z0-9.-]{1,253}")
+PORT_FORM = re.compile(r"[0-9]{1,5}")
+# The variable that names a CAS of the developer's own, and the one line
+# that refuses a value of it of another form than an endpoint's.
+CAS_ADDR_SETTING = "ECLD_CAS_ADDR"
+CAS_ADDR_REFUSED = ("ECLD_CAS_ADDR is not of the form host:port, a host of letters, digits, dots and dashes "
+                    "(1 to 253 of them), a colon and a port of decimal digits from 1 to 65535: its value of "
+                    "{n} characters is not used. Nothing was sent.")
+
+
+def endpoint_of(host, port):
+    """(host, the port as a number) where `host` and `port`, texts, are of
+    the form of an endpoint (HOST_FORM, PORT_FORM, the port 1 to 65535);
+    None otherwise."""
+    if HOST_FORM.fullmatch(host) and PORT_FORM.fullmatch(port) and 1 <= int(port) <= 65535:
+        return host, int(port)
+    return None
+
+
 def parse_multiaddr(ma):
-    """`/dns4|dns|ip4|ip6/HOST/tcp/PORT` -> (host, port); anything else None."""
+    """`/dns4|dns6|dns|ip4/HOST/tcp/PORT` -> (host, port), its host and its
+    port of the form of an endpoint (endpoint_of); anything else None, an
+    `/ip6/` endpoint among them."""
     parts = [p for p in str(ma).split("/") if p != ""]
     if len(parts) != 4 or parts[2] != "tcp":
         return None
-    if parts[0] not in ("dns4", "dns6", "dns", "ip4", "ip6"):
+    if parts[0] not in ("dns4", "dns6", "dns", "ip4"):
         return None
-    try:
-        return (parts[1], int(parts[3]))
-    except ValueError:
+    return endpoint_of(parts[1], parts[3])
+
+
+def cas_override():
+    """The value of ECLD_CAS_ADDR as it stands, None where it is not set or
+    is empty; raises ValueError over CAS_ADDR_REFUSED, which names the
+    variable, the form and the value's length alone, where it is not a host
+    and a port of the form of an endpoint with a colon between them."""
+    value = os.environ.get(CAS_ADDR_SETTING, "")
+    if not value:
         return None
+    host, colon, port = value.rpartition(":")
+    if not colon or endpoint_of(host, port) is None:
+        raise ValueError(CAS_ADDR_REFUSED.format(n=len(value)))
+    return value
 
 
 def rest_port_for(enclave_port):
@@ -132,7 +171,7 @@ def cas_address_for(provider_url, registry_address):
     """The CAS to provision against: `ECLD_CAS_ADDR` when set, else resolved
     from chain. Exits with the reason when neither yields one, since a compose
     without a reachable CAS cannot harvest a certificate."""
-    override = os.environ.get("ECLD_CAS_ADDR", "").strip()
+    override = cas_override()
     if override:
         return override
     if not registry_address:
@@ -156,7 +195,7 @@ def published_cas_address(provider_url, registry_address):
     kind of the active validators in registry order, unprobed; an endpoint
     of another kind is passed over. Exits with the reason when neither
     yields one, naming the endpoints found."""
-    override = os.environ.get("ECLD_CAS_ADDR", "").strip()
+    override = cas_override()
     if override:
         return override
     if not registry_address:
