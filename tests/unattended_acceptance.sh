@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance test for the unattended CLI (ESR plan Phase 2).
+# Acceptance test for the unattended CLI.
 #
 # Every step runs with no TTY and must either succeed or fail with an
 # actionable error — never hang on a prompt.

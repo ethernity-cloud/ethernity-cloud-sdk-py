@@ -194,8 +194,8 @@ class StoreNames(NamedTuple):
 
 
 def store_names() -> StoreNames:
-    """The names under which the Python trustedzone (etny-pynithy) and this
-    securelock store the hand-over's objects: the Python stack's names (spec
+    """The names under which the Python trustedzone and this securelock
+    store the hand-over's objects: the Python stack's names (spec
     handover.json objects.names.pynithy and ready.names.pynithy; the
     trustedzone's objects for the securelock with the suffix .securelock,
     the securelock's bare); the clock's and the mark's are handover.json

@@ -12,7 +12,7 @@
 # build scripts, stand in /etny-securelock-build, outside it.
 #
 # The SCONE cross compiler and python:3.14-alpine are named by digest, as
-# etny-pynithy's v3/build/trustedzone/Dockerfile.tmpl names them: the freeze
+# the Python trustedzone's Dockerfile names them: the freeze
 # stage's file system gives the shared libraries the enclave's root takes
 # (fixed-start/elf_needed.sh), and the binfs stage makes the measured
 # extension. The SCONE Python base, etny-securelock-base's, is named by
@@ -23,9 +23,8 @@
 ########################################################################
 FROM registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/sconecuratedimages/crosscompilers:alpine-scone6.0.7@sha256:49e8663ce951fe76e4b3d5e1264fd15a85bc80c23e3a9624b03a1525c0ac06b0 AS build-sgx-module
 # The SDK ships the SGX key-gen module ONLY as a PREBUILT .so
-# (get_sgx_report.so) -- never the .c source. The source of truth for
-# get_sgx_report.c lives in the etny-pynithy / etny-nodenithy repos; the .so is
-# a build artifact of their pipelines (scone-gcc, hardened + stripped), copied
+# (get_sgx_report.so) -- never the .c source. The .so is a build artifact
+# of the trustedzone's pipelines (scone-gcc, hardened + stripped), copied
 # in with scripts/get_keygen_so.sh and committed here. No source is compiled
 # during the developer's build, so a developer inspecting the wheel or build
 # tree never sees the derivation algorithm.
@@ -51,8 +50,7 @@ WORKDIR /etny-securelock
 
 # The securelock's packages, each at the version requirements.txt names, from
 # wheels alone and from the file whose SHA-256 it names (--require-hashes),
-# as the Python trustedzone installs its own (etny-pynithy
-# v3/build/trustedzone). Among them cryptography 50.0.2, whose ML-KEM-1024
+# as the Python trustedzone installs its own. Among them cryptography 50.0.2, whose ML-KEM-1024
 # suite 2 takes (suite2_kem.py), and certifi, whose roots bounded_http.py
 # dials an https URL with.
 COPY ./requirements.txt /freeze/

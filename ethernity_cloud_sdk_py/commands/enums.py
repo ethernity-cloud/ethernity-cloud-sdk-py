@@ -6,22 +6,19 @@ from typing import Optional
 class TemplateConfig:
     trusted_zone_image: Optional[str] = None
     docker_repo_url: Optional[str] = None
-    docker_login: Optional[str] = None
-    docker_password: Optional[str] = None
     base_image_tag: Optional[str] = None
 
 
 class dAppTypes(Enum):
     PYNITHY = "Pynithy"
-    CUSTOM = "Custom"
 
 
 # The SDK registry the base images and the trustedzones are pulled from.
 SDK_REGISTRY = "registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry"
 BASE_IMAGES = f"{SDK_REGISTRY}/sconecuratedimages/apps"
 # The SCONE Python base of the securelock, by its tag and its digest, as
-# etny-pynithy's v3/build/trustedzone/Dockerfile.tmpl names it: the
-# interpreter and the standard library of the enclave's root are its.
+# the Python trustedzone's Dockerfile names it: the interpreter and the
+# standard library of the enclave's root are its.
 BASE_IMAGE_TAG = ("python-3.14.6-alpine3.24-scone6.0.7"
                   "@sha256:55b63a0ad36d77b30aec17a96db0a7dc44b0667c6e132f6b2b8e869c2adddf89")
 # What a project of a network this release holds no row of runs with: the
@@ -33,8 +30,7 @@ def _pynithy(trusted_zone_image):
     """The template images of a network whose Pynithy trustedzone is
     `trusted_zone_image`."""
     return {dAppTypes.PYNITHY.value: TemplateConfig(
-        trusted_zone_image=trusted_zone_image, docker_repo_url=BASE_IMAGES, docker_login="", docker_password="",
-        base_image_tag=BASE_IMAGE_TAG)}
+        trusted_zone_image=trusted_zone_image, docker_repo_url=BASE_IMAGES, base_image_tag=BASE_IMAGE_TAG)}
 
 
 class BlockchainNetworks(Enum):
@@ -261,10 +257,9 @@ class BlockchainNetworks(Enum):
     @classmethod
     def get_enum_name(cls, display_name):
         """
-        ReturnsEnum member names for the requested display name.
+        Returns the member's name for the requested display name.
         :param display_name: The display name of the blockchain network.
         """
-        print("Available Blockchain Network Enums:")
         for member in cls:
             if member.display_name == display_name:
                 return member.name

@@ -49,4 +49,5 @@ def test_a_cas_attested_choice_prints_no_notice(tmp_path):
     out = _ecld_init(tmp_path, "BLOXBERG_TESTNET")
     assert "WITHOUT a CAS" not in out
     assert "a CAS-attested run." not in out
-    assert "Checking if the project named demo is available on the Bloxberg Testnet network" in out
+    # ecld-init reads no registry for the name and prints no line of a check.
+    assert "Checking if the project named" not in out

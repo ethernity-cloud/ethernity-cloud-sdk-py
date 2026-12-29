@@ -1,11 +1,9 @@
 import os
 import re
 import sys
-import subprocess
 import getpass
-from dotenv import load_dotenv
 from pathlib import Path
-from ethernity_cloud_sdk_py.commands.config import Config, config
+from ethernity_cloud_sdk_py.commands.config import Config
 from web3 import Web3
 
 from ethernity_cloud_sdk_py.commands import cli_env, execution, fees, pox_check
@@ -21,13 +19,6 @@ config.load()
 image_registry = ImageRegistry()
 
 envfile = Path("src/.env").resolve()
-
-# For accessing package resources
-try:
-    from importlib.resources import path as resources_path
-except ImportError:
-    # For Python versions < 3.7
-    from importlib_resources import path as resources_path  # type: ignore
 
 
 
@@ -219,7 +210,7 @@ def main():
 
     spinner = Spinner()
 
-    # Unattended key path (RFC §9): ECLD_PRIVATE_KEY supersedes every prompt.
+    # Unattended key path: ECLD_PRIVATE_KEY supersedes every prompt.
     # With ECLD_KEY_PASSWORD also set, the key is additionally stored encrypted
     # in .config.json so later interactive runs work without the env var.
     ECLD_PRIVATE_KEY = os.environ.get("ECLD_PRIVATE_KEY", "").strip()
@@ -309,12 +300,6 @@ def main():
 
     print("\n\u276f\u276f Initializing")
 
-    if image_registry == None:
-        print(
-            "\u2718 Unable to initialize blockchain network."
-        )
-        exit(1)
-
     try:
         result = spinner.spin_till_done("Checking gas balance", image_registry.check_balance)
     except Exception as e:
@@ -350,16 +335,7 @@ def main():
     # that stands on chain is passed over (pynithy/publish.py), and a
     # certified image goes on to its link.
 
-    if DAPP_TYPE == "Nodenithy":
-        print("Adding prerequisites for Nodenithy...")
-        run_script_path = Path(__file__).resolve().parent / "nodenithy" / "run.py"
-        try:
-            subprocess.run(["python", str(run_script_path)], check=True)
-        except subprocess.CalledProcessError:
-            print("Error running the Nodenithy run script.")
-            exit(1)
-
-    elif DAPP_TYPE == "Pynithy":
+    if DAPP_TYPE == "Pynithy":
         import ethernity_cloud_sdk_py.commands.pynithy.publish as publishScript
 
         try:

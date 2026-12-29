@@ -16,6 +16,7 @@ import pytest
 
 from ethernity_cloud_sdk_py.commands import info
 
+from tests.esr_local_logs import logging_side
 from tests.f_session_support import LOCAL, SRC
 
 CALLER = "0x" + "11" * 20
@@ -30,7 +31,8 @@ def chain(monkeypatch):
         sys.modules.pop(name, None)
     ecld_state = importlib.import_module("ecld_state")
     esr_local = importlib.import_module("esr_local")
-    wired = esr_local.install(ecld_state, caller=CALLER, file_prefix=None)
+    side = logging_side(esr_local)
+    wired = esr_local.install(ecld_state, caller=CALLER, file_prefix=None, registry=side.Registry())
     registry = ecld_state.StateRegistry()
 
     def land(block, key="counter"):
@@ -39,18 +41,18 @@ def chain(monkeypatch):
         registry.commit(key, lambda s: {"n": (s or {}).get("n", 0) + 1})
 
     spans = []
-    original = esr_local._StateCommittedEvent.get_logs
+    original = side.StateCommitted.get_logs
 
     def recording(self, argument_filters=None, from_block=None, to_block=None, **kwargs):
         spans.append((from_block, to_block))
         return original(self, argument_filters, from_block, to_block, **kwargs)
-    monkeypatch.setattr(esr_local._StateCommittedEvent, "get_logs", recording)
+    monkeypatch.setattr(side.StateCommitted, "get_logs", recording)
     monkeypatch.setattr(info, "LOG_RANGE_BLOCKS", 7)
     monkeypatch.setattr(info, "COMMITS_LOOKBACK_BLOCKS", 100)
 
     for block in (10, 20, 25):
         land(block)
-    w3 = wired["web3"]
+    w3 = side.Web3(wired["registry"])
     return w3, w3.eth.contract(), registry.wallet_address, spans, SimpleNamespace(reg=wired["registry"], land=land)
 
 

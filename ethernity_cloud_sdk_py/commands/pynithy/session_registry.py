@@ -12,8 +12,7 @@ sessionHash and the CID commit to the same digest (sha256 of the exact
 bytes) -- what lets a validator check the body it fetched against the chain
 without trusting the gateway.
 
-The same recipe as etny-pynithy's `v3/run/register_session.py`, which
-registers the trustedzone session from CI.
+The same recipe as the trustedzone's pipeline registers its session with.
 
 The rules are posted in the form of the registry's `rules`, which the caller
 names (enums.SESSION_RULES_FORM): 1, the flat form (one measurement list for

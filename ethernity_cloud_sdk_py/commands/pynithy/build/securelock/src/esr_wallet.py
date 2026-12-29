@@ -1,4 +1,4 @@
-"""ESR identity wallet derivation (ESR RFC §5.1).
+"""The enclave's state wallet, derived from the enclave's identity key.
 
 The enclave's Ethereum wallet is derived from the enclave's IDENTITY PRIVATE
 KEY (the cert key), never from MR_ENCLAVE:
@@ -6,34 +6,29 @@ KEY (the cert key), never from MR_ENCLAVE:
     eth_priv    = keccak256(DOMAIN_SEP || identity_priv_der)   # secp256k1 scalar
     eth_address = address(secp256k1(eth_priv))
 
-Why derive instead of reusing the cert key: the cert is secp384r1 (P-384) and
-Ethereum signing requires secp256k1, so a P-384 key can never sign a
-transaction. Deriving from the identity key means the wallet inherits the
-identity's security properties automatically:
+The cert key is secp384r1 (P-384) and an Ethereum signature is secp256k1, so
+the wallet's key is derived from the identity key rather than being it. The
+wallet is held as the identity key is:
 
   * a CAS-attested network — identity key is the CAS-provisioned secret, so
     the wallet is enclave-only and stable across every node running this
     MRENCLAVE.
   * an -unsafe network — identity key is derived from MR_SIGNER/MR_ENCLAVE,
     both PUBLIC, so the wallet is public too. Functional testing only; the
-    securelock logs INSECURE_IDENTITY_WARNING beside the address (RFC §7).
+    securelock logs INSECURE_IDENTITY_WARNING beside the address.
 
-DOMAIN_SEP keeps this key from colliding with any other use of the identity
-key; a second separator derives the state-encryption key in a later phase.
+DOMAIN_SEP separates this key from every other use of the identity key; the
+state's encryption key is derived under a separator of its own
+(ecld_state.DOMAIN_SEP_STATE).
 
-SECURITY: nothing here may serialize, log or return the private key. The only
-value that ever leaves the enclave is the ADDRESS (RFC §5.2), which the
-state's records name: the wallet signs records and sends nothing.
+Nothing here serializes, logs or returns the private key. The value that
+leaves the enclave is the ADDRESS, which the state's records name: the wallet
+signs records and sends nothing.
 """
 
-import hashlib
-
-# The wallet PRIVATE key derivation is deliberately not part of the public
-# surface: the client payload is exec'd inside this image and can import any
-# module here, so an exported key-derivation helper would hand untrusted code a
-# ready-made way to materialize the ESR private key. Only the ADDRESS leaves
-# this module (RFC §5.2); _derive_wallet_private_key stays an implementation
-# detail of derive_wallet_address.
+# The module's interface is the address and the warning;
+# _derive_wallet_private_key serves derive_wallet_address and the state
+# module's signer of records (ecld_state).
 __all__ = [
     "DOMAIN_SEP",
     "derive_wallet_address",
@@ -68,8 +63,8 @@ def _derive_wallet_private_key(identity_priv_der: bytes) -> bytes:
     if not identity_priv_der:
         raise ValueError("empty enclave identity key; cannot derive ESR wallet")
     digest = _keccak256(DOMAIN_SEP + identity_priv_der)
-    # Astronomically unlikely, but a scalar of 0 or >= N is invalid: re-hash
-    # until valid so derivation is total rather than probabilistically broken.
+    # A scalar of 0 or >= N is no key: the digest is hashed again until it
+    # is one.
     while True:
         scalar = int.from_bytes(digest, "big")
         if 0 < scalar < _SECP256K1_N:

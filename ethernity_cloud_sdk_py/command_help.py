@@ -8,7 +8,7 @@ USAGE = {
     "ecld-init": [
         "Usage: ecld-init",
         "Sets the project up in the current directory and records it in .config.json: its name, its network (a row of",
-        "this release's PoX 2.0 networks), its template (Pynithy, Custom), where ecld-publish adds the image (its own",
+        "this release's PoX 2.0 networks), its template (Pynithy), where ecld-publish adds the image (its own",
         "IPFS node, or an IPFS API of yours), the Hello World template in src/, saved state and the order's execution.",
         "Run again, it keeps VERSION and each file of src/ that stands. ECLD_PROJECT_NAME, ECLD_BLOCKCHAIN_NETWORK,",
         "ECLD_DAPP_TYPE, ECLD_IPFS_ENDPOINT, ECLD_ESR_ENABLE and the ECLD_EXEC_* variables give the answers without a",

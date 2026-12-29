@@ -7,9 +7,6 @@ import subprocess
 import re
 import shutil
 import yaml
-from os.path import join, dirname
-from dotenv import load_dotenv
-import os
 
 
 from ethernity_cloud_sdk_py.commands import cli_env
@@ -231,7 +228,6 @@ def extract_scone_hash(service):
 
         if sha256_match:
             sha256_hash = sha256_match.group(0)
-            #print(f"Found SHA256 hash: {sha256_hash}")
             return sha256_hash
         else:
             raise Exception(f"No SHA256 hash found in the output.")
@@ -698,10 +694,9 @@ def extract_public_key_local():
         result = _extract_certificate_pem(output)
         if not (_harvested(output) or (result and status == 0)):
             return False
-        # ESR (RFC §5.2): the enclave prints its wallet address on the same
-        # channel as the cert. Capture it here — on a CAS-attested network
-        # this is the only place it can come from, since the identity key
-        # never leaves.
+        # The enclave prints its wallet address on the same channel as the
+        # certificate; on a CAS-attested network it comes from here alone,
+        # the identity key held by the enclave.
         _capture_esr_wallet_address(output)
         return result
 
@@ -1074,10 +1069,9 @@ def _extract_certificate(spinner, blockchain_config, ipfs_hash, compose_hash, sl
         )
         print(f"\t   got: {preview!r}")
         print(
-            "\t   This usually means the certificate extraction captured log "
-            "output instead of the enclave cert. Re-run extraction (ensure SGX/"
-            "the extraction service returned a -----BEGIN CERTIFICATE----- block) "
-            "before registering."
+            "\t   The certificate is the -----BEGIN CERTIFICATE----- block the "
+            "enclave prints at its start, on local SGX or through the extraction "
+            "service. Nothing was registered."
         )
         exit(1)
     # The certificate on chain is the PEM block alone, from its BEGIN line to

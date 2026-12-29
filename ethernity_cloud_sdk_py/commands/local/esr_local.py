@@ -12,9 +12,8 @@ zero orders and zero gas:
                    (abi/EnclaveStateRegistry.json, esr.abi): its views
                    getState (the CID's pointer kind and digest, the version
                    and the committed block), getVersion, exists, keyCount,
-                   keysOf, commitSeq, lastCommitBlock and commitDigest, the
-                   StateCommitted logs, and its one write commitFor, keyed by
-                   (enclave, keccak(key)).
+                   keysOf, commitSeq, lastCommitBlock and commitDigest, and
+                   its one write commitFor, keyed by (enclave, keccak(key)).
 
 commitFor(orderId, enclave, key, kind, digest, expectedVersion, signature)
 tests in the registry's order: the stored version (VersionMismatch), the kind
@@ -27,13 +26,9 @@ under this registry's chain id and address (spec/session-commits.json
 record.digestRule).
 
 The chain's block height is the registry's `block_number`; a commit lands at
-that height and `land_at(block)` moves it, so a test places landings on the
-blocks it needs. The logs are served both ways web3 reads them:
-`w3.eth.get_logs(params)` answers eth_getLogs (address, topics, fromBlock,
-toBlock; raw logs with the ABI-encoded topics and data), and
-`contract.events.StateCommitted.get_logs` / `process_log` decode them to
-web3's EventData shape. A block bound that is absent or "latest" is the chain
-head, as eth_getLogs defaults it.
+that height. The registry records each landed commit as the StateCommitted
+log the contract emits (its `_logs`, in landing order), from which
+lastCommitBlock and each commit's previous blocks are read.
 
 `install(ecld_state, caller=..., ...)` configures ecld_state for one run over
 these, with the emulator's chain id, registry and order id, and its own put
@@ -68,11 +63,6 @@ def _keccak256(data):
         return eth_keccak(data)
 
 
-# keccak256 of the event signature: topic 0 of every StateCommitted log.
-_STATE_COMMITTED_TOPIC = _keccak256(
-    b"StateCommitted(address,bytes32,uint8,bytes32,uint64,uint256,uint64,uint64)")
-# The non-indexed fields of StateCommitted, one word each, in their order.
-_EVENT_FIELDS = ("kind", "digest", "version", "sequence", "previousKeyBlock", "previousCommitBlock")
 # The registry an install binds when none is named, the chain id of the
 # registry's commitDigest (Hardhat's local network), the order id of a local
 # run and the bucket of its store.
@@ -109,26 +99,6 @@ def _checksum_address(address_bytes):
     digest = _keccak256(hex_addr.encode("ascii")).hex()
     return "0x" + "".join(c.upper() if int(digest[i], 16) >= 8 else c
                           for i, c in enumerate(hex_addr))
-
-
-def _topic_hex(topic):
-    """A topic given as bytes or as 0x-hex, as 64 lower-case hex digits."""
-    if isinstance(topic, (bytes, bytearray)):
-        return bytes(topic).hex()
-    t = str(topic).lower()
-    return t[2:] if t.startswith("0x") else t
-
-
-def _encode_event_data(log):
-    """ABI encoding of the non-indexed fields: six static words, the digest
-    as its 32 bytes and every other field a big-endian integer."""
-    return b"".join(bytes.fromhex(log[f]) if f == "digest" else int(log[f]).to_bytes(32, "big")
-                    for f in _EVENT_FIELDS)
-
-
-def _decode_event_data(data):
-    words = [data[32 * i:32 * i + 32] for i in range(len(_EVENT_FIELDS))]
-    return {f: (bytes(w) if f == "digest" else int.from_bytes(w, "big")) for f, w in zip(_EVENT_FIELDS, words)}
 
 
 # ---- storage ---------------------------------------------------------------
@@ -241,85 +211,9 @@ class _Functions:
         return _Callable(self._reg.last_commit_block())
 
 
-class _AttributeDict(dict):
-    """A dict readable by attribute, as web3's AttributeDict is."""
-
-    def __getattr__(self, name):
-        try:
-            return self[name]
-        except KeyError:
-            raise AttributeError(name)
-
-
-class _StateCommittedEvent:
-    """contract.events.StateCommitted: get_logs and process_log over the
-    registry's logs.
-
-    get_logs takes web3 v7's from_block / to_block and v6's fromBlock /
-    toBlock, and argument_filters on the indexed fields `enclave` and `key`;
-    it builds the eth_getLogs filter as web3 does (the event topic, one topic
-    per indexed filter, the contract address) and decodes each raw log with
-    process_log to web3's EventData: args (enclave, key, kind, digest,
-    version, sequence, previousKeyBlock, previousCommitBlock), event,
-    logIndex, transactionIndex, transactionHash, address, blockHash and
-    blockNumber.
-    """
-
-    def __init__(self, reg):
-        self._reg = reg
-
-    def __call__(self):
-        return self
-
-    def get_logs(self, argument_filters=None, from_block=None, to_block=None,
-                 **kwargs):
-        if from_block is None:
-            from_block = kwargs.get("fromBlock")
-        if to_block is None:
-            to_block = kwargs.get("toBlock")
-        filters = argument_filters or {}
-        topics = [_STATE_COMMITTED_TOPIC]
-        enclave, key = filters.get("enclave"), filters.get("key")
-        if enclave is not None or key is not None:
-            topics.append(None if enclave is None
-                          else bytes(12) + _address_bytes(enclave))
-        if key is not None:
-            topics.append(bytes.fromhex(MemRegistry._kh(key)))
-        params = {"address": self._reg.address, "topics": topics}
-        if from_block is not None:
-            params["fromBlock"] = from_block
-        if to_block is not None:
-            params["toBlock"] = to_block
-        return [self.process_log(log) for log in self._reg.get_logs(params)]
-
-    @staticmethod
-    def process_log(log):
-        topics = log["topics"]
-        if len(topics) != 3 or _topic_hex(topics[0]) != _STATE_COMMITTED_TOPIC.hex():
-            raise ValueError("not a StateCommitted log")
-        return _AttributeDict(
-            args=_AttributeDict(
-                enclave=_checksum_address(bytes.fromhex(_topic_hex(topics[1]))[12:]),
-                key=bytes.fromhex(_topic_hex(topics[2])),
-                **_decode_event_data(log["data"])),
-            event="StateCommitted",
-            logIndex=log["logIndex"],
-            transactionIndex=log["transactionIndex"],
-            transactionHash=log["transactionHash"],
-            address=log["address"],
-            blockHash=log["blockHash"],
-            blockNumber=log["blockNumber"])
-
-
-class _Events:
-    def __init__(self, reg):
-        self.StateCommitted = _StateCommittedEvent(reg)
-
-
 class _Contract:
     def __init__(self, reg):
         self.functions = _Functions(reg)
-        self.events = _Events(reg)
 
 
 class MemRegistry:
@@ -328,8 +222,8 @@ class MemRegistry:
 
     def __init__(self, file=None, address=LOCAL_REGISTRY, chain_id=LOCAL_CHAIN_ID):
         self._file = file
-        # The contract address every log carries and eth_getLogs filters on,
-        # and the chain id and address commitDigest is computed under.
+        # The contract address, and the chain id and address commitDigest is
+        # computed under.
         self.address = address
         self.chain_id = int(chain_id)
         # key: "enclave|keyhash" -> {"cid":..., "version":int, "block":int};
@@ -391,16 +285,6 @@ class MemRegistry:
     def block_number(self):
         return self._block
 
-    def land_at(self, block):
-        """Move the chain head to `block`: every commit landed from now on
-        lands there. The head never moves backwards."""
-        block = int(block)
-        if block < self._block:
-            raise ValueError("land_at(%d): the head is already at block %d"
-                             % (block, self._block))
-        self._block = block
-        self._persist()
-
     # -- views ---------------------------------------------------------------
 
     def keys_of(self, enclave, start, limit):
@@ -421,75 +305,6 @@ class MemRegistry:
         this registry's chain id and address."""
         return pointer_digest(self.chain_id, self.address, order_id, enclave, bytes.fromhex(self._kh(key_hash)),
                               kind, digest, expected_version, previous_digest)
-
-    def _block_bound(self, value):
-        """A block bound of eth_getLogs: absent or "latest" is the chain head,
-        "earliest" is block 0, otherwise the block number."""
-        if value in (None, "latest"):
-            return self._block
-        if value == "earliest":
-            return 0
-        return int(value)
-
-    def get_logs(self, filter_params):
-        """eth_getLogs over the StateCommitted logs, in landing order.
-
-        `filter_params` is web3's: `address` (one or a list; a log is served
-        only when the list names this registry), `topics` (positionally, each
-        None, one topic or a list of alternatives, as bytes or 0x-hex),
-        `fromBlock` and `toBlock` (inclusive; see _block_bound). Each raw log
-        carries address, topics (bytes32: the event topic, the enclave left
-        padded, the key), data (the ABI-encoded non-indexed fields),
-        blockNumber, blockHash, transactionHash, transactionIndex, logIndex
-        and removed."""
-        address = filter_params.get("address")
-        if address is not None:
-            wanted = address if isinstance(address, (list, tuple)) else [address]
-            if str(self.address).lower() not in [str(a).lower() for a in wanted]:
-                return []
-        lo = self._block_bound(filter_params.get("fromBlock"))
-        hi = self._block_bound(filter_params.get("toBlock"))
-        wanted_topics = []
-        for topic in filter_params.get("topics") or []:
-            if topic is None:
-                wanted_topics.append(None)
-            elif isinstance(topic, (list, tuple)):
-                wanted_topics.append([_topic_hex(t) for t in topic])
-            else:
-                wanted_topics.append([_topic_hex(topic)])
-        out = []
-        for log in self._logs:
-            block = int(log["blockNumber"])
-            if block < lo or block > hi:
-                continue
-            topics = [_STATE_COMMITTED_TOPIC,
-                      bytes(12) + _address_bytes(log["enclave"]),
-                      bytes.fromhex(log["key"])]
-            if any(wanted is not None and topics[i].hex() not in wanted
-                   for i, wanted in enumerate(wanted_topics)):
-                continue
-            out.append(_AttributeDict(
-                address=self.address,
-                topics=topics,
-                data=_encode_event_data(log),
-                blockNumber=block,
-                blockHash=hashlib.sha256(b"esr-local block %d" % block).digest(),
-                transactionHash=bytes.fromhex(log["transactionHash"]),
-                transactionIndex=0,
-                logIndex=int(log["logIndex"]),
-                removed=False))
-        return out
-
-    def logs(self, enclave=None, key_hash=None, from_block=None, to_block=None):
-        """The decoded StateCommitted logs for the indexed-field filters and
-        the block range: contract.events.StateCommitted.get_logs."""
-        filters = {}
-        if enclave is not None:
-            filters["enclave"] = enclave
-        if key_hash is not None:
-            filters["key"] = key_hash
-        return _StateCommittedEvent(self).get_logs(
-            argument_filters=filters, from_block=from_block, to_block=to_block)
 
     def state(self, enclave, key_hash):
         """(cid, version, committed block) of (enclave, key); ("", 0, 0) for
@@ -576,9 +391,8 @@ class MemRegistry:
 # ---- web3 stand-in ---------------------------------------------------------
 
 class MemWeb3:
-    """Just enough of a web3 for ecld_state and ecld-info: eth.contract binds
-    the registry, eth.block_number is the registry's chain head and
-    eth.get_logs is the registry's eth_getLogs."""
+    """Just enough of a web3 for ecld_state: eth.contract binds the registry
+    and eth.block_number is the registry's chain head."""
 
     def __init__(self, reg):
         self._reg = reg
@@ -590,12 +404,6 @@ class MemWeb3:
             @property
             def block_number(_self):
                 return reg.block_number
-
-            def get_block_number(_self):
-                return reg.block_number
-
-            def get_logs(_self, filter_params):
-                return reg.get_logs(filter_params)
         self.eth = _Eth()
 
     @staticmethod

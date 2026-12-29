@@ -1,18 +1,13 @@
 #!/usr/bin/python
 
-import binascii
 import hashlib
-import hmac
 import os
 import time
 import datetime
 from datetime import timedelta
 import logging
-import struct
 import ctypes
 import re
-import string
-import random
 import base64  # CAS self-attestation quote decoding
 import json
 import secrets  # CAS attestation challenge nonce
@@ -177,10 +172,7 @@ class EtnySecureLock:
     def __set_initializers(self):
         self.is_valid_client_data = False
         # Chain identity, substituted at BUILD by pyfreeze.sh from the selected
-        # network. These were bloxberg literals, which the sed calls could not
-        # replace, so every enclave shipped pointing at bloxberg's protocol and
-        # image registry: on any other network the registry lookup reverted
-        # ("Could not transact with/call contract function").
+        # network.
         self.smart_contract_address = '__SMART_CONTRACT_ADDRESS__'
         self.image_registry_address = '__IMAGE_REGISTRY_ADDRESS__'
         # The ethernity-cas ValidatorRegistry the build bakes
@@ -260,16 +252,11 @@ class EtnySecureLock:
         mr_enclave_hex = mr_enclave_ptr.decode('utf-8')
         logging.info(f"MR_ENCLAVE: {mr_enclave_hex}")
 
-        # Identity-key derivation now lives ENTIRELY in the compiled module
-        # (get_sgx_report.so). derive_identity_scalar(role) answers the address
+        # The identity key is derived by the compiled module
+        # (get_sgx_report.so): derive_identity_scalar(role) answers the address
         # of the module's own buffer of the secp384r1 scalar's 96 hex digits
-        # and a NUL; role 0 = SecureLock. The algorithm (HKDF-SHA512,
-        # domain tags, 4096-round stretch, rejection sampling) is not present in
-        # this interpreted source -- it is in the .so only, so reading the
-        # Python reveals nothing about how the key is derived. The .c source of
-        # truth lives in the etny-pynithy / etny-nodenithy repos; the SDK ships
-        # only the built .so. The digits are read once and the module's buffer
-        # is zeroed.
+        # and a NUL; role 0 = SecureLock. The SDK ships the built module. The
+        # digits are read once and the module's buffer is zeroed.
         ROLE_SECURELOCK = 0
         scalar_address = sgx_lib.derive_identity_scalar(ROLE_SECURELOCK)
         if not scalar_address:
@@ -369,9 +356,7 @@ class EtnySecureLock:
         """The suite-2 seed of an enclave that signs its own certificate
         (spec key-set.json value.unsafeSeed): derive_suite2_seed(0) of the
         compiled key-generation module, the securelock's role, which derives
-        it from the measurement (etny-nodenithy main 429b606
-        v3/build/trustedzone/src/get_sgx_report.c) and answers the address
-        of its own buffer of 64 hex digits and a NUL. The buffer is copied
+        it from the measurement and answers the address of its own buffer of 64 hex digits and a NUL. The buffer is copied
         into a bytearray, which suite2_seed_of reads up to the NUL, and the
         module's buffer and the bytearray are zeroed. None where the module
         exports no derive_suite2_seed or answers none: the enclave then holds
@@ -424,11 +409,10 @@ class EtnySecureLock:
     NODE_ENV_ALLOWLIST = frozenset({
         'ETNY_ORDER_ID',
     })
-    # The keys the writers of a bucket .env write: the node agent
-    # (utils.order_env, utils.integration_env; ETNY_NGROK_AUTHTOKEN in the
-    # releases before mvp-pox-node 3f7af23), the probe of the agent's
-    # feature/matching (probe_run.probe_env) and the certificate harvest of
-    # etny-nodenithy's .gitlab/run.sh (ETNY_MODE, VERSION). load_node_env logs
+    # The keys the writers of a bucket .env write: the node agent's releases
+    # (utils.order_env, utils.integration_env, ETNY_NGROK_AUTHTOKEN), the
+    # agent's probe (probe_run.probe_env) and the certificate harvest of the
+    # trustedzone's pipeline (ETNY_MODE, VERSION). load_node_env logs
     # the key of a line it does not take by name where it is one of these, and
     # counts the others.
     WRITTEN_ENV_KEYS = frozenset({
@@ -803,11 +787,6 @@ class EtnySecureLock:
             data = self.__back(object_name, text_bytes(text))
         return lambda: self.__put(object_name, data)
 
-    def put_output(self, text: str):
-        """`text` sealed as the run's next session.output.<n> and put until
-        the store takes it (seal_output)."""
-        self.seal_output(text)()
-
     def start_probe(self):
         """The ready object and the heartbeat of the task. The probe is kept
         only once its ready object is written: a refused put raises with
@@ -858,11 +837,10 @@ class EtnySecureLock:
         """The text the securelock runs of a payload or an input the
         trustedzone handed over as an ECH2 object, which carries the
         plaintext's bytes (spec handover.json stored): the bytes as UTF-8,
-        or None where they are not. The specification leaves the
-        securelock's end for bytes that are not UTF-8 open; validate_client_
-        payload ends such a payload under code 6 and such an input under
-        code 7 with the texts the trustedzones sign where they hand text
-        over (PAYLOAD_NOT_TEXT, INPUT_NOT_TEXT)."""
+        or None where they are not. validate_client_payload ends such a
+        payload under code 6 and such an input under code 7 with the texts
+        of suite2-envelope.json binding.ends.texts (PAYLOAD_NOT_TEXT,
+        INPUT_NOT_TEXT)."""
         try:
             return data.decode('utf-8')
         except UnicodeDecodeError:
@@ -1136,16 +1114,14 @@ class EtnySecureLock:
 
     def challenge_cas(self, cas_address, registered_mrenclave, registered_cert):
         """
-        ENCLAVE-INITIATED CAS attestation: prove the CAS is live NOW.
+        ENCLAVE-INITIATED CAS attestation: the CAS answers now, under a nonce
+        this enclave chose.
 
-        The CAS is remote and the operator sits on the path, so the injected
-        environment alone cannot prove liveness. The CAS minted a RANDOM
-        session id (ECAS_ATTEST_SESSION) it holds OPEN; we resolve its
-        endpoint FROM CHAIN, present that id with a nonce WE choose, and it
-        returns a FRESH quote binding
-        sha256(session || nonce || cas_addr || cert_hash). A captured
-        environment stops working when its session closes; a captured
-        RESPONSE cannot match a different nonce. Returns None on success,
+        The CAS holds open the random session id it minted
+        (ECAS_ATTEST_SESSION); the securelock resolves the CAS's endpoint from
+        the chain, presents that id with a nonce of its own choosing, and the
+        answer is a fresh quote whose report_data[0:32] is
+        sha256(session || nonce || cas_addr || cert_hash). Returns None on success,
         else the reason of a refusing answer. An endpoint that gives no
         answer of the form (_challenge_answer) is passed over for the next;
         with none left that answered, raises CasUnanswered.
@@ -1154,10 +1130,10 @@ class EtnySecureLock:
         if not session_id:
             return 'no ECAS_ATTEST_SESSION in the environment (CAS cannot be challenged)'
         nonce = secrets.token_bytes(32)
-        # Echo back the nonce the CAS injected, so the SAME fresh quote also
-        # re-attests the environment we were handed (report_data[52:64]). The
-        # CAS recomputes the injected commitment from its own address and cert
-        # -- we supply only the nonce -- so this cannot be steered.
+        # The nonce the CAS injected is echoed back, so the same fresh quote
+        # also re-attests the environment the enclave was handed
+        # (report_data[52:64]). The CAS recomputes the injected commitment
+        # from its own address and cert; the enclave supplies only the nonce.
         env_nonce_hex = os.environ.get('ECAS_ENCLAVE_NONCE', '')
         payload = json.dumps({'session': session_id, 'nonce': nonce.hex(),
                               'env_nonce': env_nonce_hex}).encode()
@@ -1183,12 +1159,10 @@ class EtnySecureLock:
             if rd[0:32] != expect:
                 return ('challenge commitment mismatch: the CAS did not sign '
                         'our session+nonce (stale or replayed response)')
-            # ENVIRONMENT RE-ATTESTATION. When we sent env_nonce, the fresh
-            # quote must also carry the head of the commitment that went into
-            # ECAS_CAS_QUOTE. This is what ties the two quotes together: a live
-            # CAS confirming, under a NEW signature, that the environment we
-            # hold is the one it sent. Without it the challenge proved only
-            # that some CAS was alive.
+            # ENVIRONMENT RE-ATTESTATION. Where env_nonce was sent, the fresh
+            # quote also carries the head of the commitment that went into
+            # ECAS_CAS_QUOTE: the CAS confirms, under a new signature, that the
+            # environment the enclave holds is the one it sent.
             if env_nonce_hex:
                 env_expect = hashlib.sha256(
                     session_id.encode() + bytes.fromhex(env_nonce_hex)
@@ -1230,15 +1204,15 @@ class EtnySecureLock:
         refusing answers: CasRefused, before the ready object, nothing
         written. A read of the registry or of the CAS's endpoints no attempt
         answers (__cas_read), or a challenge no endpoint answers, raises
-        CasUnanswered. The quote's ECDSA/PCK signature
-        chain is NOT yet verified in-enclave; what this binds is
-        quote-contents <-> on-chain record, which is the revocation path.
+        CasUnanswered. The quote's ECDSA/PCK signature chain is not verified
+        in the enclave; what this binds is the quote's contents to the
+        on-chain record, the path by which a CAS is revoked.
         """
         registry = self.validator_registry_address
 
         def fault(reason):
-            # A registry is baked: a CAS quote is MANDATORY, so a MISSING
-            # quote is as damning as a wrong one.
+            # A registry is baked: a CAS quote is required, and a missing
+            # quote is refused as a wrong one is.
             logging.error(f'CAS ATTESTATION INVALID: {reason}')
             raise CasRefused(reason)
 
@@ -1311,25 +1285,20 @@ class EtnySecureLock:
             if registered_cert != '00' * 32 and registered_cert != bound_cert:
                 return fault(f'CAS quote cert hash {bound_cert} != registered {registered_cert}')
         else:
-            # FRESH layout: the cert hash is not a readable field -- it is
+            # FRESH layout: the cert hash is not a readable field; it is
             # folded into report_data[0:32] together with the attestation
-            # SESSION ID and this enclave's own nonce. Recomputing that
-            # commitment is what binds the injected ENVIRONMENT AS ONE UNIT:
-            # ECAS_ATTEST_SESSION, ECAS_ENCLAVE_NONCE and ECAS_CAS_QUOTE only
-            # agree if the CAS minted all three together for THIS session. An
-            # operator who strips the session id, swaps in another enclave's
-            # id, or pairs a captured quote with a fresh session breaks the
-            # hash -- and cannot repair it, because the commitment is inside
+            # session id and this enclave's own nonce. Recomputing that
+            # commitment holds ECAS_ATTEST_SESSION, ECAS_ENCLAVE_NONCE and
+            # ECAS_CAS_QUOTE as one unit: they agree only where the CAS minted
+            # the three together for this session, and the commitment is inside
             # an SGX signature.
             #
-            # The nonce is echoed by the CAS because SCONE gives the enclave
-            # no way to read its own attestation report_data. Echoing costs
-            # nothing: a tampered nonce simply fails to reproduce [0:32].
+            # The CAS echoes the nonce: SCONE gives the enclave no way to read
+            # its own attestation report_data. A nonce other than the committed
+            # one does not reproduce [0:32].
             if registered_cert == '00' * 32:
-                # Without a registered cert there is nothing to recompute
-                # against, so the binding cannot be proven. Tolerating that
-                # would hand every CAS an opt-out: leave certHash unset and
-                # the strongest check silently disappears.
+                # No registered cert: the commitment has nothing to be
+                # recomputed against, and the CAS is refused.
                 return fault(f'CAS {cas_address} has no certHash registered; '
                              'the fresh quote binding cannot be verified')
             session_id = os.environ.get('ECAS_ATTEST_SESSION', '')
@@ -1357,17 +1326,16 @@ class EtnySecureLock:
                     f'{report_data[0:32].hex()[:16]}...)')
             logging.info('CAS environment binding OK: quote commits to '
                          f'attestation session {session_id[:16]}...')
-        # SGX ATTRIBUTES.FLAGS bit 1 = DEBUG. A debug CAS protects nothing:
-        # its memory is readable from outside the enclave.
+        # SGX ATTRIBUTES.FLAGS bit 1 = DEBUG: a CAS enclave in debug mode is
+        # refused.
         if attributes[0] & 0x02:
             return fault('CAS enclave runs in SGX DEBUG mode')
         logging.info(f'CAS ATTESTATION VERIFIED: validator {cas_address}, '
                      f'MRENCLAVE {quote_mrenclave[:16]}..., certificate bound on-chain')
 
-        # LIVENESS. Everything above proves the injected quote matches an
-        # on-chain record -- but the environment was handed to us by the node.
-        # Challenge the CAS ourselves over an endpoint resolved FROM CHAIN,
-        # with a nonce we pick, so nothing replayed can pass.
+        # LIVENESS. The checks above hold the injected quote to an on-chain
+        # record; the challenge asks the CAS itself, over an endpoint resolved
+        # from the chain, under a nonce this enclave picks.
         challenge_error = self.challenge_cas(
             cas_address, registered_mr, registered_cert)
         if challenge_error is not None:
@@ -1383,9 +1351,7 @@ class EtnySecureLock:
     def __load_env(self):
         # The chain id, PoX contract, Image Registry and Web3 provider are the
         # build constants of __set_initializers and are never read from the
-        # environment: the node supplies the environment, and an override would
-        # let it choose the registry the trustedzone's certificate comes from.
-        # The order id is 1 to 20 decimal digits (load_node_env), read as the
+        # environment. The order id is 1 to 20 decimal digits (load_node_env), read as the
         # int of that decimal number.
         self.order_id = int(os.getenv('ETNY_ORDER_ID'))
 
@@ -1664,16 +1630,10 @@ if __name__ == '__main__':
         logging.error(f"Invalid encalve session or network type")
         exit(0)
 
-    # Emit the enclave public certificate IMMEDIATELY, before touching
-    # SwiftStream. The public-key extraction service runs securelock in an
-    # environment with NO etny-swift-stream (MinIO) container; the first
-    # SwiftStream call below (get_file_content for .env) then blocks on a TCP
-    # connect to a non-existent host with no timeout, so the enclave hangs and
-    # the extractor's getPublicKey times out WITHOUT ever receiving the cert.
-    # The cert is already in hand (generated from MR_ENCLAVE above / loaded from
-    # the CAS session) and needs nothing from SwiftStream, so print it first.
-    # Real task runs also benefit: the cert is available up-front and the same
-    # PUBLIC_CERT line is still printed in the except handler for compatibility.
+    # The enclave's certificate (generated from MR_ENCLAVE above or loaded
+    # from the CAS session) is printed before the first read of the store:
+    # the certificate harvest runs the securelock with no store on its
+    # network. The except handler below prints the same PUBLIC_CERT line.
     logging.info(f"PUBLIC_CERT: {cert_pem.decode('utf-8')}")
     # The harvest's line beside PUBLIC_CERT: (spec key-set.json harvest):
     # SUITE2_KEY:0051: and the 3,330 lower-case hex digits of the suite-2
@@ -1687,12 +1647,11 @@ if __name__ == '__main__':
     else:
         logging.info(suite2_key_set.harvest_line(suite2_public_key))
 
-    # ESR (RFC §5.2): emit the enclave's ESR wallet ADDRESS on the same channel
-    # as the cert, so publish can capture it locally or via the remote
-    # extraction service. It MUST be derived here rather than by the extraction
-    # service: on a CAS-attested network the identity key is CAS-provisioned
-    # and exists only inside this enclave, so nobody outside can compute the
-    # address. Only the address is emitted — the private key never leaves.
+    # A build with saved state prints the enclave's wallet address on the
+    # certificate's channel, where the publish's local run or the extraction
+    # service captures it. The address is derived here from the identity key,
+    # which on a CAS-provisioned build the enclave alone holds; the address
+    # alone is printed.
     if named_state_registry():
         try:
             esr_address = esr_wallet.derive_wallet_address(private_key_pem)
@@ -1700,9 +1659,8 @@ if __name__ == '__main__':
             if road == ROAD_SELF_SIGNED:
                 logging.warning(esr_wallet.INSECURE_IDENTITY_WARNING)
         except Exception as e:
-            # Never let ESR derivation break a task: report it, by its
-            # class, the way every other enclave-side config problem is
-            # reported.
+            # A derivation that fails is logged by its class and the start
+            # goes on.
             logging.error(f"ESR_WALLET_ERROR: {error_class(e)}")
 
     # The bucket's .env, read until the store answers (answered.stored). The

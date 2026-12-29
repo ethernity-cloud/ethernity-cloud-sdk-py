@@ -83,9 +83,3 @@ def key_schedule(kem_id: int, mode: int, shared_secret: bytes, info: bytes,
 def export(context: Context, exporter_context: bytes, length: int) -> bytes:
     """Export(exporter_context, length) of `context`."""
     return labeled_expand(context.kem_id, context.exporter_secret, b"sec", exporter_context, length)
-
-
-def message_nonce(base_nonce: bytes, seq: int) -> bytes:
-    """The nonce of message `seq` of a context: base_nonce XOR seq, as 12
-    bytes big-endian."""
-    return bytes(a ^ b for a, b in zip(base_nonce, seq.to_bytes(NN, "big")))

@@ -1,5 +1,5 @@
-# Acceptance test for the unattended CLI (ESR RFC §9 / implementation plan
-# Phase 2): every step below runs with no TTY and must either succeed or fail
+# Acceptance test for the unattended CLI: every step below runs with no TTY
+# and must either succeed or fail
 # with an actionable error — never hang on a prompt.
 name: unattended-cli
 

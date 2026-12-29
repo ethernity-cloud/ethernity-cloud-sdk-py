@@ -301,11 +301,6 @@ def task_caller():
     return _task_caller
 
 
-def configured():
-    """True once configure() wired a registry."""
-    return _run is not None
-
-
 def _norm_addr(addr):
     return addr.lower() if isinstance(addr, str) and addr else None
 

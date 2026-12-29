@@ -263,12 +263,12 @@ def test_a_data_beyond_ascii_is_written_as_utf8_and_a_lone_surrogate_as_its_back
 
 
 def _sealing_app(m):
-    """EtnySecureLock with seal_output, put_output, __back and __put of the
-    template over a Directions of fresh keys and esr_local's MemSwift."""
+    """EtnySecureLock with seal_output, __back and __put of the template over
+    a Directions of fresh keys and esr_local's MemSwift."""
     tree = ast.parse(TEMPLATE.read_text(encoding="utf-8"))
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "EtnySecureLock")
     body = [n for n in cls.body if isinstance(n, ast.FunctionDef)
-            and n.name in ("seal_output", "put_output", "__back", "__put")]
+            and n.name in ("seal_output", "__back", "__put")]
     module = ast.Module(body=[ast.ClassDef(name="EtnySecureLock", bases=[], keywords=[], body=body, decorator_list=[],
                                            type_params=[])], type_ignores=[])
     namespace = {"NAMES": m["suite2_handover"].NAMES, "text_bytes": m["etny_exec"].text_bytes,
@@ -285,7 +285,7 @@ def test_a_run_of_many_outputs_holds_the_sealed_bytes_of_none_whose_put_the_stor
     m = load_modules(monkeypatch)
     app = _sealing_app(m)
     for n in range(64):
-        app.put_output(f"{n}:" + "x" * 65536)
+        app.seal_output(f"{n}:" + "x" * 65536)()
     assert app.sealed_back == {} and app.taken_back == {f"session.output.{n}" for n in range(64)}
     assert app.outputs == 64 and app.directions._counter == 64
 
@@ -320,7 +320,7 @@ def test_a_handler_s_thread_and_the_loop_sealing_at_once_use_each_back_counter_o
     def seal(n):
         start.wait(5)
         for i in range(25):
-            app.put_output(f"{n}-{i}")
+            app.seal_output(f"{n}-{i}")()
     threads = [threading.Thread(target=seal, args=(n,)) for n in range(4)]
     for thread in threads:
         thread.start()

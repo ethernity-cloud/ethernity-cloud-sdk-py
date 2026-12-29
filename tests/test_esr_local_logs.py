@@ -1,4 +1,5 @@
-"""esr_local's registry in the interface of pox-smart-contract-litvm's
+"""esr_local's registry, its logs read through the tests' log side
+(tests/esr_local_logs.py), in the interface of pox-smart-contract-litvm's
 EnclaveStateRegistry at SOURCE_COMMIT (abi/EnclaveStateRegistry.json,
 esr.abi): commitFor testing the version (VersionMismatch), then the kind
 (UnknownKind), then the signature over commitDigest with the digest of the
@@ -26,6 +27,7 @@ from eth_account import Account
 from eth_account.messages import encode_defunct
 from eth_utils import keccak
 
+from tests.esr_local_logs import logging_side
 from tests.f_session_support import LOCAL, SRC
 from tests.litvm_checkout import suite2_spec
 
@@ -46,7 +48,8 @@ def esr(monkeypatch):
     monkeypatch.syspath_prepend(str(SRC))
     for name in ("ecld_state", "esr_local", "answered"):
         sys.modules.pop(name, None)
-    return importlib.import_module("ecld_state"), importlib.import_module("esr_local")
+    esr_local = importlib.import_module("esr_local")
+    return importlib.import_module("ecld_state"), esr_local, logging_side(esr_local)
 
 
 def cid_of(ecld_state, label):
@@ -82,8 +85,8 @@ def landed(ecld_state, esr_local, reg, wallet, key_hash, cids):
 
 
 def test_a_landed_commit_is_one_log_at_the_head_block_with_the_pointer_and_the_blocks_before_it(esr):
-    ecld_state, esr_local = esr
-    reg = esr_local.MemRegistry()
+    ecld_state, esr_local, side = esr
+    reg = side.Registry()
     a, b, c = (cid_of(ecld_state, label) for label in "abc")
     reg.land_at(10)
     landed(ecld_state, esr_local, reg, SIGNER, K1, [a, b])
@@ -100,14 +103,14 @@ def test_a_landed_commit_is_one_log_at_the_head_block_with_the_pointer_and_the_b
     assert [(log.blockNumber, log.args.sequence, log.args.previousKeyBlock, log.args.previousCommitBlock)
             for log in reg.logs(from_block=0)] == [(10, 1, 0, 0), (10, 2, 10, 10), (25, 3, 0, 10)]
     assert reg.commit_seq() == 3 and reg.last_commit_block() == 25
-    contract = esr_local.MemWeb3(reg).eth.contract()
+    contract = side.Web3(reg).eth.contract()
     assert contract.functions.commitSeq().call() == 3 and contract.functions.lastCommitBlock().call() == 25
 
 
 def test_get_state_answers_the_pointer_the_version_and_the_committed_block_zeros_for_a_key_never_committed(esr):
-    ecld_state, esr_local = esr
-    reg = esr_local.MemRegistry()
-    contract = esr_local.MemWeb3(reg).eth.contract()
+    ecld_state, esr_local, side = esr
+    reg = side.Registry()
+    contract = side.Web3(reg).eth.contract()
     assert contract.functions.getState(ENCLAVE, K1).call() == [0, bytes(32), 0, 0]
     assert contract.functions.exists(ENCLAVE, K1).call() is False
     reg.land_at(4)
@@ -121,8 +124,8 @@ def test_get_state_answers_the_pointer_the_version_and_the_committed_block_zeros
 
 def test_commit_for_refuses_a_version_that_is_not_the_key_s_before_an_unknown_kind_and_a_bad_signature_each_changing_nothing(  # noqa: E501
         esr):
-    ecld_state, esr_local = esr
-    reg = esr_local.MemRegistry()
+    ecld_state, esr_local, side = esr
+    reg = side.Registry()
     order = esr_local.LOCAL_ORDER_ID
     a, b = cid_of(ecld_state, "a"), cid_of(ecld_state, "b")
     first = signed(ecld_state, reg, SIGNER, K1, a, 0, "", order)
@@ -149,10 +152,10 @@ def test_commit_for_refuses_a_version_that_is_not_the_key_s_before_an_unknown_ki
 
 
 def test_commit_digest_is_the_registry_s_the_digests_of_record_digests_for_its_chain_registry_and_order(esr):
-    ecld_state, esr_local = esr
+    ecld_state, esr_local, side = esr
     spec = suite2_spec("session-commits.json")
-    reg = esr_local.MemRegistry(address=spec["registry"], chain_id=spec["chainId"])
-    contract = esr_local.MemWeb3(reg).eth.contract()
+    reg = side.Registry(address=spec["registry"], chain_id=spec["chainId"])
+    contract = side.Web3(reg).eth.contract()
     records = spec["steps"]["withCommits"]["envelope"]["esr"]["commits"]
     assert len(records) == len(spec["record"]["digests"])
     for record, want in zip(records, spec["record"]["digests"]):
@@ -169,9 +172,9 @@ def test_commit_digest_is_the_registry_s_the_digests_of_record_digests_for_its_c
 
 
 def test_refused_sequence_on_the_emulator_each_record_s_answer_and_the_key_s_state_after_it(esr):
-    ecld_state, esr_local = esr
+    ecld_state, esr_local, side = esr
     spec = suite2_spec("session-commits.json")
-    reg = esr_local.MemRegistry(address=spec["registry"], chain_id=spec["chainId"])
+    reg = side.Registry(address=spec["registry"], chain_id=spec["chainId"])
     wallet = Account.from_key(spec["esr"]["enclaveWalletPrivateKey"])
     steps = spec["refused"]["sequence"]["steps"]
     key_hash = bytes.fromhex(steps[0]["record"]["keyHash"][2:])
@@ -198,13 +201,13 @@ def test_refused_sequence_on_the_emulator_each_record_s_answer_and_the_key_s_sta
 
 
 def test_keys_of_pages_an_enclave_s_keys_in_first_commit_order_without_duplicates_key_count_counts_them(esr):
-    ecld_state, esr_local = esr
-    reg = esr_local.MemRegistry()
+    ecld_state, esr_local, side = esr
+    reg = side.Registry()
     a, b, c, d = (cid_of(ecld_state, label) for label in "abcd")
     landed(ecld_state, esr_local, reg, SIGNER, K1, [a, c])
     landed(ecld_state, esr_local, reg, OTHER_SIGNER, K2, [b])
     landed(ecld_state, esr_local, reg, SIGNER, K2, [d])
-    contract = esr_local.MemWeb3(reg).eth.contract()
+    contract = side.Web3(reg).eth.contract()
     assert contract.functions.keyCount(ENCLAVE).call() == 2 and contract.functions.keyCount(OTHER).call() == 1
     assert contract.functions.keysOf(ENCLAVE, 0, 1).call() == ([K1], 2)
     assert contract.functions.keysOf(ENCLAVE.lower(), 1, 10).call() == ([K2], 2)
@@ -215,8 +218,8 @@ def test_keys_of_pages_an_enclave_s_keys_in_first_commit_order_without_duplicate
 
 
 def test_land_at_places_later_landings_on_later_blocks_and_never_moves_the_chain_back(esr):
-    ecld_state, esr_local = esr
-    reg = esr_local.MemRegistry()
+    ecld_state, esr_local, side = esr
+    reg = side.Registry()
     order = esr_local.LOCAL_ORDER_ID
     a, b, c, d = (cid_of(ecld_state, label) for label in "abcd")
     reg.land_at(5)
@@ -227,7 +230,7 @@ def test_land_at_places_later_landings_on_later_blocks_and_never_moves_the_chain
     reg.land_at(30)
     sent(ecld_state, reg, order, signed(ecld_state, reg, SIGNER, K1, d, 2, b, order))
     cids = lambda logs: [ecld_state.pointer_cid(log.args.kind, log.args.digest) for log in logs]
-    event = esr_local.MemWeb3(reg).eth.contract().events.StateCommitted
+    event = side.Web3(reg).eth.contract().events.StateCommitted
     assert cids(event.get_logs(argument_filters={"enclave": ENCLAVE, "key": K1}, from_block=0, to_block=15)) == [a, b]
     assert cids(event.get_logs(argument_filters={"enclave": ENCLAVE, "key": K1}, fromBlock=15)) == [b, d]
     assert cids(event.get_logs(argument_filters={"key": K1}, from_block=15, to_block=15)) == [b, c]
@@ -241,9 +244,9 @@ def test_land_at_places_later_landings_on_later_blocks_and_never_moves_the_chain
 
 def test_eth_get_logs_answers_the_web3_filter_with_raw_logs_that_process_log_decodes(esr):
     from web3 import Web3
-    ecld_state, esr_local = esr
+    ecld_state, esr_local, side = esr
     address = Web3.to_checksum_address("0x" + "ab" * 20)
-    reg = esr_local.MemRegistry(address=address)
+    reg = side.Registry(address=address)
     order = esr_local.LOCAL_ORDER_ID
     a, b, c = (cid_of(ecld_state, label) for label in "abc")
     reg.land_at(5)
@@ -251,7 +254,7 @@ def test_eth_get_logs_answers_the_web3_filter_with_raw_logs_that_process_log_dec
     reg.land_at(9)
     sent(ecld_state, reg, order, signed(ecld_state, reg, SIGNER, K1, b, 1, a, order))
     landed(ecld_state, esr_local, reg, OTHER_SIGNER, K2, [c])
-    w3 = esr_local.MemWeb3(reg)
+    w3 = side.Web3(reg)
     raw = w3.eth.get_logs({"topics": [TOPIC0, "0x" + "00" * 12 + ENCLAVE[2:].lower(), "0x" + K1.hex()],
                            "address": [address], "fromBlock": 0, "toBlock": 8})
     assert [(log.blockNumber, log.logIndex) for log in raw] == [(5, 0)]
@@ -275,15 +278,15 @@ def test_eth_get_logs_answers_the_web3_filter_with_raw_logs_that_process_log_dec
 
 
 def test_a_block_bound_absent_or_latest_is_the_chain_head(esr):
-    ecld_state, esr_local = esr
-    reg = esr_local.MemRegistry()
+    ecld_state, esr_local, side = esr
+    reg = side.Registry()
     a, b = cid_of(ecld_state, "a"), cid_of(ecld_state, "b")
     landed(ecld_state, esr_local, reg, SIGNER, K1, [a])
     reg.land_at(4)
     sent(ecld_state, reg, esr_local.LOCAL_ORDER_ID,
          signed(ecld_state, reg, SIGNER, K1, b, 1, a, esr_local.LOCAL_ORDER_ID))
     da, db = ecld_state.cid_pointer(a)[1], ecld_state.cid_pointer(b)[1]
-    w3 = esr_local.MemWeb3(reg)
+    w3 = side.Web3(reg)
     event = w3.eth.contract().events.StateCommitted
     assert [event().process_log(log).args.digest for log in w3.eth.get_logs({})] == [db]
     assert [log.args.digest for log in event.get_logs()] == [db]
@@ -294,13 +297,13 @@ def test_a_block_bound_absent_or_latest_is_the_chain_head(esr):
 
 
 def test_the_registry_file_keeps_the_logs_the_entries_and_the_head(esr, tmp_path):
-    ecld_state, esr_local = esr
+    ecld_state, esr_local, side = esr
     path = str(tmp_path / "registry.json")
     a, b, c = (cid_of(ecld_state, label) for label in "abc")
-    persisted = esr_local.MemRegistry(file=path)
+    persisted = side.Registry(file=path)
     persisted.land_at(7)
     landed(ecld_state, esr_local, persisted, SIGNER, K1, [a, b])
-    reloaded = esr_local.MemRegistry(file=path)
+    reloaded = side.Registry(file=path)
     assert reloaded.block_number == 7 and reloaded.commit_seq() == 2 and reloaded.last_commit_block() == 7
     assert reloaded.keys_of(ENCLAVE, 0, 10) == ([K1], 1)
     assert reloaded.state(ENCLAVE, K1) == (b, 2, 7)
@@ -317,25 +320,25 @@ def test_the_registry_file_keeps_the_logs_the_entries_and_the_head(esr, tmp_path
       "blockNumber": 1, "transactionHash": "00" * 32, "logIndex": 0}],
 ], ids=["no logs", "no pointer", "a nonce"])
 def test_a_registry_file_of_another_form_is_not_loaded(esr, tmp_path, logs):
-    ecld_state, esr_local = esr
+    ecld_state, esr_local, side = esr
     path = tmp_path / "registry.json"
     key = "%s|%s" % (ENCLAVE.lower(), K1.hex())
     written = {"entries": {key: {"cid": "bafy9", "version": 3, "updatedAt": 0, "nonce": 3}}, "nonce": {key: 3}}
     if logs is not None:
         written.update(refs=[[ENCLAVE, K1.hex()]], logs=logs, seq=3, block=1)
     path.write_text(json.dumps(written))
-    reg = esr_local.MemRegistry(file=str(path))
+    reg = side.Registry(file=str(path))
     assert reg.commit_seq() == 0 and reg.last_commit_block() == 0 and reg.block_number == 1
     assert reg.state(ENCLAVE, K1) == ("", 0, 0) and reg.logs() == [] and reg.keys_of(ENCLAVE, 0, 10) == ([], 0)
     a = cid_of(ecld_state, "a")
     landed(ecld_state, esr_local, reg, SIGNER, K1, [a])
     assert json.loads(path.read_text())["seq"] == 1
-    assert esr_local.MemRegistry(file=str(path)).state(ENCLAVE, K1) == (a, 1, 1)
+    assert side.Registry(file=str(path)).state(ENCLAVE, K1) == (a, 1, 1)
 
 
 def test_install_s_runs_land_each_record_of_their_envelopes_and_a_later_run_reads_the_state_by_its_want(esr):
-    ecld_state, esr_local = esr
-    wired = esr_local.install(ecld_state, caller=CALLER, file_prefix=None)
+    ecld_state, esr_local, side = esr
+    wired = esr_local.install(ecld_state, caller=CALLER, file_prefix=None, registry=side.Registry())
     registry = ecld_state.StateRegistry()
     registry.commit("counter", lambda s: {"n": (s or {}).get("n", 0) + 1})
     registry.commit("counter", lambda s: {"n": (s or {}).get("n", 0) + 1})
@@ -354,8 +357,8 @@ def test_install_s_runs_land_each_record_of_their_envelopes_and_a_later_run_read
 
 
 def test_a_cid_of_no_pointer_kind_is_refused_by_the_land_and_changes_nothing(esr):
-    ecld_state, esr_local = esr
-    reg = esr_local.MemRegistry()
+    ecld_state, esr_local, side = esr
+    reg = side.Registry()
     a = cid_of(ecld_state, "a")
     record = signed(ecld_state, reg, SIGNER, K1, a, 0, "", esr_local.LOCAL_ORDER_ID)
     for cid in ("bafy1", "", a.upper(), a[:-1] + "j", "Qm" + "1" * 44):

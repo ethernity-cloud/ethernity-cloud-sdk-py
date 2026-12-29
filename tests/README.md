@@ -71,7 +71,10 @@ the environment nor the bucket's `.env` moves the road, and an executor
 loaded alone and told nothing holds the form. `test_esr_local_logs.py` holds the
 emulated registry's `commitFor`, `commitDigest`, views and logs against
 `session-commits.json`, `refused.sequence` among them, and
-`test_info_recent_commits.py` `ecld-info`'s reads of it.
+`test_info_recent_commits.py` `ecld-info`'s reads of it. The registry's logs
+are read through `esr_local_logs.py`, the tests' subclasses of the emulation's
+registry and web3 (`land_at`, `eth_getLogs`, `events.StateCommitted`), which
+no command holds.
 `test_local_api_origins.py` serves the local API on a port the system gives
 and holds its rule of the peer's address, `Host` and `Origin` (a peer that is
 not a loopback address refused with a loopback `Host` and `Origin`, the peer

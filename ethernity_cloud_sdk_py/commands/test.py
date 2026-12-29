@@ -145,9 +145,9 @@ def _load_enclave_executor(project_src):
     """Import the vendored etny_exec with the project's backend on sys.path.
 
     The vendored module does `import serverless.backend` at import time, so the
-    project's src/ directory must be first on sys.path before loading it. Any
-    previously imported serverless module is dropped so repeated calls (tests)
-    pick up the right project.
+    project's src/ directory must be first on sys.path before loading it. A
+    serverless module imported before is dropped, so that the executor loads
+    the backend of `project_src`.
     """
     for mod in ("serverless", "serverless.backend"):
         sys.modules.pop(mod, None)
@@ -296,7 +296,7 @@ def main(argv=None):
     if args.code and args.code[0] == "serve":
         return _serve(os.path.abspath(args.src), args.host, args.port, caller=caller)
 
-    # RFC §9 env equivalents: flag -> env -> error/prompt-free default.
+    # The flags' variables of the environment: flag -> env -> error/prompt-free default.
     env = os.environ.get
     if args.file:
         with open(args.file, encoding="utf-8") as fh:

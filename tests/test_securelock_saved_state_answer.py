@@ -61,7 +61,7 @@ def test_a_state_registry_named_at_the_first_ask_and_taken_away_after_it_configu
     run = run_main(monkeypatch, capsys, tmp_path, '___etny_result___("ok")', "", environment={VARIABLE: ESR},
                    before_start=before_start)
     assert seen["answer"] == ESR and run.code == "0"
-    assert seen["mods"]["ecld_state"].configured() and seen["mods"]["ecld_state"]._run.address == ESR
+    assert seen["mods"]["ecld_state"]._run is not None and seen["mods"]["ecld_state"]._run.address == ESR
     assert f"StateRegistry ready (ESR {ESR})" in run.messages
     assert any(message.startswith("ESR_WALLET_ADDRESS: 0x") for message in run.messages)
 
@@ -70,7 +70,7 @@ def test_no_state_registry_at_the_first_ask_and_one_set_after_it_configures_noth
     before_start, seen = _asked_then(monkeypatch, lambda: monkeypatch.setenv(VARIABLE, ESR))
     run = run_main(monkeypatch, capsys, tmp_path, '___etny_result___("ok")', "", before_start=before_start)
     assert seen["answer"] == "" and run.code == "0"
-    assert not seen["mods"]["ecld_state"].configured()
+    assert seen["mods"]["ecld_state"]._run is None
     assert not [message for message in run.messages if "ESR_WALLET_ADDRESS" in message or "StateRegistry" in message]
 
 

@@ -370,14 +370,8 @@ def _sources():
 
 
 # The print() calls of the template and its modules, by file, in source
-# order: SwiftStreamService's bucket listing and delete error.
-KNOWN_PRINTS = {
-    "swift_stream_service.py": [
-        "print(f'[Error] Error occurred when deleting file: {error}!')",
-        "print(bucket.name, bucket.creation_date)",
-        "print('-> ', obj.object_name, obj.owner_name)",
-    ],
-}
+# order: none.
+KNOWN_PRINTS = {}
 
 # Calls that write to stdout or stderr other than through print() and the
 # logging module's records, or that hand the logging module a traceback.

@@ -3,16 +3,9 @@ from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.primitives import padding
-from web3 import Web3
 from eth_account import Account
 import os
 import base64
-
-from pathlib import Path
-from ethernity_cloud_sdk_py.commands.config import Config, config
-
-config = Config(Path(".config.json").resolve())
-config.load()
 
 
 # Constants for key derivation
@@ -81,7 +74,7 @@ class PrivateKeyManager:
         private_key = unpadder.update(decrypted_data) + unpadder.finalize()
 
         return private_key.decode()
-    
+
     def extract_address_from_private_key(self, private_key: str) -> str:
         """
         Extract the Ethereum address from a given private key.
@@ -92,9 +85,6 @@ class PrivateKeyManager:
         Returns:
             str: The Ethereum address derived from the private key.
         """
-        #w3 = Web3(Web3.HTTPProvider(config.read("NETWORK_RPC")))
-
-
         # Ensure the private key is in the correct format
         if not private_key.startswith('0x'):
             private_key = '0x' + private_key
@@ -103,18 +93,3 @@ class PrivateKeyManager:
         account = Account().from_key(private_key)
 
         return account.address
-
-# Example usage
-#password = "mySecurePassword123"
-#private_key = "77d6DDD127fe3a2bb79df2a02f0f408339"
-
-# Create an instance of PrivateKeyManager
-#key_manager = PrivateKeyManager(password)
-
-# Encrypt the private key
-#encrypted_key = key_manager.encrypt_private_key(private_key)
-#print(f"Encrypted Private Key: {encrypted_key}")
-
-# Decrypt the private key (this will prompt for the password)
-#decrypted_key = key_manager.decrypt_private_key(encrypted_key)
-#print(f"Decrypted Private Key: {decrypted_key}")

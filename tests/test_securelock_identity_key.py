@@ -105,14 +105,14 @@ def test_a_variable_set_after_the_first_ask_holds_no_key_configures_nothing_and_
     run = run_main(monkeypatch, capsys, tmp_path, SCRIPT, "", watch_key=True, before_start=before_start,
                    self_signing=True)
     assert seen["answer"] == "" and run.code == "0" and run.program_starts
-    assert not seen["mods"]["ecld_state"].configured()
+    assert seen["mods"]["ecld_state"]._run is None
     assert all(_none(names) == [] for _, names, _ in run.held)
     before_start, seen = _asked_then(lambda: monkeypatch.setenv("ESR_CONTRACT_ADDRESS", ESR))
     (tmp_path / "session").mkdir()
     run = run_main(monkeypatch, capsys, tmp_path / "session", SCRIPT, "", watch_key=True, before_start=before_start,
                    backend=BACKEND)
     assert seen["answer"] == "" and (run.code, run.result) == ("5", REFUSED) and run.program_starts == []
-    assert _opens(run, KEY_FILE)[0].reads == [] and not seen["mods"]["ecld_state"].configured()
+    assert _opens(run, KEY_FILE)[0].reads == [] and seen["mods"]["ecld_state"]._run is None
     assert all(_none(names) == [] for _, names, _ in run.held)
 
 
@@ -134,7 +134,7 @@ def test_a_value_that_is_no_address_enforces_the_form_with_no_state_module_and_n
     run = run_main(monkeypatch, capsys, tmp_path, SCRIPT, "", watch_key=True, before_start=before_start,
                    environment={"ESR_CONTRACT_ADDRESS": "not-an-address"}, backend=BACKEND)
     assert (run.code, run.result) == ("5", REFUSED)
-    assert not seen["mods"]["ecld_state"].configured() and run.namespace["app"].private_key_pem is None
+    assert seen["mods"]["ecld_state"]._run is None and run.namespace["app"].private_key_pem is None
     (_, at_result, _), = [entry for entry in run.held if entry[0] == "result"]
     assert _none(at_result) == []
 

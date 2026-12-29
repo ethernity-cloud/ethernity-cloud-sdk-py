@@ -1,4 +1,4 @@
-"""Shared unattended-CLI resolution helpers (ESR RFC §9).
+"""Shared unattended-CLI resolution helpers.
 
 Resolution precedence everywhere: CLI flag -> env var -> .config.json ->
 interactive prompt. Prompts fire only when a real TTY is attached and

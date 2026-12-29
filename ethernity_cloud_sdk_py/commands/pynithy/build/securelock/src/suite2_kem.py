@@ -2,7 +2,7 @@
 of draft-ietf-hpke-pq-05, by the CG framework of draft-irtf-cfrg-hybrid-kems-12
 with draft-irtf-cfrg-concrete-hybrid-kems (pox-smart-contract-litvm spec
 key-set.json, suite2-envelope.json, handover.json), held as the Python
-trustedzone holds it (etny-pynithy v3/build/trustedzone/src/suite2_kem.py).
+trustedzone holds it.
 
 The securelock's key is the 32-byte seed of its session's secret of kind
 hybrid-kem-seed and key type MLKEM1024-P384, taken as the decapsulation key

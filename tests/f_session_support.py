@@ -285,9 +285,6 @@ class FakeApp:
             self.sealed.append((name, text))
         return lambda: self._write(name, text)
 
-    def put_output(self, text):
-        self.seal_output(text)()
-
     def output_texts(self):
         """The texts of the outputs put, in their numbers."""
         put = dict(self.pushed)

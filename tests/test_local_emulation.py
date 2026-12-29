@@ -19,6 +19,7 @@ import pytest
 
 from ethernity_cloud_sdk_py.commands import info
 from ethernity_cloud_sdk_py.commands import test as ecld_test
+from tests.esr_local_logs import logging_side
 from tests.f_session_support import LOCAL, SRC, load_modules
 
 CALLER = "0x" + "11" * 20
@@ -84,7 +85,10 @@ def test_two_tasks_through_the_local_api_each_a_run_of_its_own_the_second_with_a
 
 
 def test_the_local_api_runs_one_task_at_a_time_each_task_s_records_its_own(monkeypatch):
-    local_api = load_modules(monkeypatch, scripts=True)["local_api"]
+    mods = load_modules(monkeypatch, scripts=True)
+    local_api, esr_local = mods["local_api"], mods["esr_local"]
+    # The registry the local API makes reads its logs (tests/esr_local_logs.py).
+    monkeypatch.setattr(esr_local, "MemRegistry", logging_side(esr_local).Registry)
     assert local_api._install_esr(default_caller=CALLER, persist=False)
     ecld_state = sys.modules["ecld_state"]
     registry = local_api._ESR["handles"]["registry"]

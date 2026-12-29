@@ -21,13 +21,9 @@ import traceback
 import payload_form
 from log_text import error_class
 
-# If the serverless backend fails to import, remember WHY. Previously any
-# import failure was silently swallowed (backend = None), so every task then
-# died later with a misleading "name 'X' is not defined" — a missing module in
-# requirements.txt or a top-level-style import inside backend.py (the enclave
-# loads it as the package `serverless.backend`) took many builds to diagnose.
-# Only a genuinely absent backend (no serverless module at all) stays silent:
-# that is the stock-enclave configuration, where payloads are self-contained.
+# The reason the serverless backend did not import (the enclave loads it as
+# the package `serverless.backend`), kept for the task's error. A backend
+# that is absent (no serverless module at all) records none.
 _backend_import_error = None
 try:
     import serverless.backend as backend
@@ -136,7 +132,7 @@ def ecld_result(data=None, *, state=True, keys=None):
 
 
 def ___etny_result___(data):
-    """Legacy alias: same builder, ESR attachment off -- today's behavior."""
+    """The result's other name: ecld_result with no state attached."""
     return ecld_result(data, state=False)
 
 

@@ -1,13 +1,9 @@
 import hashlib
-import os
-import sys
 import json
 import pathlib
 import time
-from dotenv import load_dotenv
 from eth_utils.address import to_checksum_address
 from web3 import Web3
-#from web3.middleware.geth_poa import geth_poa_middleware
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError, TimeExhausted
 from web3.middleware import ExtraDataToPOAMiddleware
 from eth_account import Account
@@ -180,11 +176,10 @@ class ImageRegistry:
             # <project>-unsafe on an -unsafe network (enums.securelock_name).
             self.enclave_name_securelock = self.blockchain_config.securelock_name(self.project_name or "")
             self.securelock_session = config.read("SECURELOCK_SESSION")
-            # This is the PROTOCOL version used as the Image Registry key (what
-            # the runner queries with getLatestImageVersionPublicKey(name, "v3")),
-            # NOT the enclave/template VERSION. It must be "v3" to match the read
-            # side (check_image_permissions) and the runner; config VERSION (e.g.
-            # "21") wrote/read the "latest" pointer under the wrong key.
+            # The PROTOCOL version the Image Registry keys an image under (the
+            # runner reads getLatestImageVersionPublicKey(name, "v3")), not the
+            # project's VERSION: "v3" on the read side (check_image_permissions)
+            # and the runner's alike.
             self.securelock_version = "v3"
             self.enclave_name_trustedzone = config.read("TRUSTED_ZONE_IMAGE")
             self.trustedzone_version = "v3"
@@ -200,12 +195,6 @@ class ImageRegistry:
             if not self.image_registry_address:
                 return
             self.provider = self.new_provider(self.network_rpc)
-
-            
-            # # Inject middleware if needed
-            # if "Bloxberg" in BLOCKCHAIN_NETWORK or "Polygon" in BLOCKCHAIN_NETWORK:
-            #     self.provider.middleware_onion.inject(geth_poa_middleware, layer=0)
-
             self.image_registry_contract = self.provider.eth.contract(
                 address=to_checksum_address(self.image_registry_address),
                 abi=self.image_registry_abi,
@@ -252,15 +241,12 @@ class ImageRegistry:
             return False
 
         if not image_hash[0] or image_hash[0] == "":
-            #print(f"\t\u2714  Project is available on the {self.blockchain_network}")
             return True
             
         try:
             # image_hash is the (ipfs_hash, cert, docker_compose_hash) tuple
             # getLatestImageVersionPublicKey returns; imageDetails is keyed by
-            # the ipfs hash alone. Passing the tuple raises MismatchedABI, which
-            # was swallowed here and reported as an ownership failure, so every
-            # republish by the rightful owner was refused.
+            # the ipfs hash alone.
             image_owner = self.get_image_details(image_hash[0]).owner
         except Exception as e:
             print(f"Error recovering image owner for image hash {image_hash[0]}: {e}")
@@ -278,7 +264,6 @@ class ImageRegistry:
 
     def new_provider(self, url: str) -> Web3:
         w3 = Web3(Web3.HTTPProvider(url))
-        #_w3.enable_unstable_package_management_api()
         w3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
         return w3
 
@@ -405,8 +390,7 @@ class ImageRegistry:
             details.docker_compose_hash = result[9]
 
             return details
-        except Exception as e:
-            # print(f"Error: {str(e)}")
+        except Exception:
             return None
 
     def _get_latest_image_version_public_key(self, project_name, version):
@@ -416,11 +400,8 @@ class ImageRegistry:
                     project_name, version
                 ).call()
             )
-            # The function returns a tuple, extract the fields as needed
             return public_key_tuple
-        except Exception as e:
-            # Uncomment to see the actual error
-            # print(f"Error: {str(e)}")
+        except Exception:
             return ("", "", "")
         
     def get_trusted_zone_public_key(self):

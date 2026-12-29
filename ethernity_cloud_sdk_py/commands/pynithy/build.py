@@ -35,13 +35,6 @@ from ethernity_cloud_sdk_py.commands.pynithy.local_registry import LocalRegistry
 config = Config(Path(".config.json").resolve())
 config.load()
 
-# For accessing package resources
-try:
-    from importlib.resources import path as resources_path
-except ImportError:
-    # For Python versions < 3.7
-    from importlib_resources import path as resources_path  # type: ignore
-
 
 class BuildError(Exception):
     """A step of the build that failed; str() names it and its reason."""
@@ -438,8 +431,8 @@ def copy_from_module_to_build_dir(build_dir):
     if not so_path.is_file():
         print(f"ERROR: {so_path} not found.")
         print("       The SDK ships the SGX key-gen module as a prebuilt .so, not source.")
-        print("       It is a build artifact of the etny-pynithy / etny-nodenithy")
-        print("       pipelines. Copy it in with scripts/get_keygen_so.sh and commit")
+        print("       It is a build artifact of the trustedzone's pipelines.")
+        print("       Copy it in with scripts/get_keygen_so.sh and commit")
         print("       src/get_sgx_report.so (see scripts/README-keygen.md).")
         sys.exit(1)
     # The enclave's files: src/ less the template and the bytecode of the
@@ -528,15 +521,12 @@ def render_securelock_dockerfile(template, blockchain_network, securelock_sessio
         .replace("__MEMORY_TO_ALLOCATE__", memory)
     )
 
-    # ESR env injection (RFC §5.4). Disabled projects get the placeholder line
-    # removed entirely, so the rendered Dockerfile is byte-identical to a
-    # pre-ESR render and existing MRENCLAVEs are unaffected. Enabled projects
-    # get the address(es) baked as runtime env in the final (signed) stage.
+    # The state registry of a project with saved state, baked as the runtime
+    # environment's ESR_CONTRACT_ADDRESS in the final (signed) stage; the
+    # placeholder line is removed where saved state is off.
     esr_env_block = ""
     if esr.get("enabled"):
         esr_env_block = f"ENV ESR_CONTRACT_ADDRESS={esr['contract_address']}\n"
-        if (esr.get("wallet_address") or "").strip():
-            esr_env_block += f"ENV ESR_WALLET_ADDRESS={esr['wallet_address']}\n"
     content = content.replace("__ESR_ENV__\n", esr_env_block)
 
     # The signed binary is /usr/local/bin/python, the one the ENTRYPOINT runs
@@ -700,7 +690,7 @@ def push_las_image(network, registry):
 
 
 def validate_esr_config():
-    """ESR fail-fast gate (RFC §5.4): never build an ESR-enabled enclave with
+    """ESR fail-fast gate: never build an ESR-enabled enclave with
     an unresolved registry address — inside the sealed image it would read as
     empty and every task would fail after gas is spent.
 
@@ -785,14 +775,10 @@ def main():
     TRUSTED_ZONE_IMAGE = TEMPLATE_CONFIG.trusted_zone_image
     DOCKER_REPO_URL = TEMPLATE_CONFIG.docker_repo_url
     BASE_IMAGE_TAG = TEMPLATE_CONFIG.base_image_tag
-    DOCKER_LOGIN = TEMPLATE_CONFIG.docker_login
-    DOCKER_PASSWORD = TEMPLATE_CONFIG.docker_password
 
     config.write("TRUSTED_ZONE_IMAGE", TRUSTED_ZONE_IMAGE)
     config.write("BASE_IMAGE_TAG",BASE_IMAGE_TAG)
     config.write("DOCKER_REPO_URL", DOCKER_REPO_URL)
-    config.write("DOCKER_LOGIN", DOCKER_LOGIN)
-    config.write("DOCKER_PASSWORD", DOCKER_PASSWORD)
 
 
 

@@ -2,8 +2,8 @@ import json
 
 from ethernity_cloud_sdk_py.commands import execution
 
-# Default (disabled) Enclave State Registry block. Additive and optional: a
-# .config.json without an "ESR" key behaves exactly as before ESR existed.
+# The Enclave State Registry block of a .config.json that holds none: saved
+# state off.
 ESR_DEFAULTS = {
     "enabled": False,
     "contract_address": "",

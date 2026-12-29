@@ -370,7 +370,7 @@ def test_on_a_start_that_names_a_state_registry_a_script_ends_5_after_the_mark(m
                    backend=RECORDING, before_start=before_start)
     assert run.back("run.started")[1] == 0, "the mark is the first back object"
     assert (run.code, run.result) == ("5", REFUSED) and run.back("result.trustedzone")[1] == 1
-    assert seen["mods"]["ecld_state"].configured() and run.program_starts == [] and _calls() == []
+    assert seen["mods"]["ecld_state"]._run is not None and run.program_starts == [] and _calls() == []
 
 
 def test_the_form_follows_the_first_answer_in_both_directions(monkeypatch, capsys, tmp_path):
@@ -387,7 +387,7 @@ def test_the_form_follows_the_first_answer_in_both_directions(monkeypatch, capsy
     (tmp_path / "session").mkdir()
     run = run_main(monkeypatch, capsys, tmp_path / "session", SCRIPT, "", backend=RECORDING, before_start=before_start)
     assert seen["answer"] == "" and (run.code, run.result) == ("5", REFUSED) and _calls() == []
-    assert not seen["mods"]["ecld_state"].configured()
+    assert seen["mods"]["ecld_state"]._run is None
 
 
 def test_a_start_that_names_a_value_that_is_no_address_enforces_the_form_with_no_state_module_configured(
@@ -396,6 +396,6 @@ def test_a_start_that_names_a_value_that_is_no_address_enforces_the_form_with_no
     run = run_main(monkeypatch, capsys, tmp_path, SCRIPT, "", environment={"ESR_CONTRACT_ADDRESS": "not-an-address"},
                    backend=RECORDING, before_start=before_start)
     assert (run.code, run.result) == ("5", REFUSED) and _calls() == []
-    assert not seen["mods"]["ecld_state"].configured()
+    assert seen["mods"]["ecld_state"]._run is None
     assert "ESR_STATE_ERROR: could not configure StateRegistry: ValueError" in run.messages
     assert run.namespace["app"].private_key_pem is None

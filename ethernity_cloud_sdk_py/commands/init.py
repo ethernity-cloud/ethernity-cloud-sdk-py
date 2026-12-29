@@ -1,15 +1,11 @@
 import os
-import sys
 import shutil
-import subprocess
 import re
-import getpass
 from pathlib import Path
-from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks, dAppTypes, TemplateConfig
+from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks, dAppTypes
 from ethernity_cloud_sdk_py.commands.config import Config, config
 from ethernity_cloud_sdk_py.commands import execution, pox_check
-from ethernity_cloud_sdk_py.commands.cli_env import env_str, env_bool, non_interactive, die, resolve
-from ethernity_cloud_sdk_py.commands.pynithy.run.image_registry import ImageRegistry
+from ethernity_cloud_sdk_py.commands.cli_env import env_str, non_interactive, die
 
 config = Config(Path(".config.json").resolve())
 config.load()
@@ -72,7 +68,7 @@ def get_project_name():
 
 def prompt_options(message, options, default_option, env_name=None):
     """
-    Prompt the user to select an option. An env var (RFC §9) or non-interactive
+    Prompt the user to select an option. An env var or non-interactive
     mode short-circuits the prompt; env values match options case-insensitively.
     """
     if env_name:
@@ -107,8 +103,8 @@ def display_options(options):
 
 
 def configure_esr():
-    """Opt-in Enclave State Registry step (ESR RFC §8). Skippable; defaults to
-    disabled, so existing projects and plain runs are completely unaffected.
+    """Opt-in Enclave State Registry step. Skippable; saved state is off
+    where it is not asked for.
 
     Env equivalents: ECLD_ESR_ENABLE, ECLD_ESR_CONTRACT.
     """
@@ -129,8 +125,7 @@ def configure_esr():
         enabled = answer == "yes"
 
     if not enabled:
-        # Keep whatever was stored (re-running init must not silently disable a
-        # previously configured ESR unless explicitly asked to).
+        # What is stored stands: ESR is turned off by ECLD_ESR_ENABLE alone.
         if enable_env is not None and not enabled:
             esr["enabled"] = False
             config.write_esr(esr)
@@ -374,11 +369,6 @@ def main():
         print("a CAS-attested run.")
         print()
 
-    print(
-        f"Checking if the project named {BLOCKCHAIN_CONFIG.securelock_name(project_name)} is available on the {BLOCKCHAIN_CONFIG.display_name} network and ownership..."
-    )
-
-
     dapp_types_options = [dAppType.value for dAppType in dAppTypes]
     default_dApp_type = "Pynithy"
 
@@ -393,54 +383,6 @@ def main():
         default_dApp_type,
         env_name="ECLD_DAPP_TYPE",
     )
-
-    TEMPLATE_CONFIG = BLOCKCHAIN_CONFIG.template_image.get(selected_dApp_type)
-
-    # Step 7: Handle Docker Variables Based on dApp Type
-    docker_repo_url = docker_login = docker_password = base_image_tag = None
-    if selected_dApp_type == dAppTypes.CUSTOM.value:
-
-        # Prompt for Base Image Tag
-        trusted_zone_image = input("Enter the trusted zone image name: ").strip()
-        while not base_image_tag:
-            print("Trusted zone image name cannot be empty.")
-            trusted_zone_image = input("Enter the trusted zone inmage name: ").strip()
-
-        # Prompt for Docker Repository URL with validation
-        while True:
-            docker_repo_url = input("Enter Docker repository URL: ").strip()
-            if is_valid_url(docker_repo_url):
-                break
-            else:
-                print("Invalid URL format. Please enter a valid Docker repository URL (e.g., https://repo.url).")
-        
-        # Prompt for Base Image Tag
-        base_image_tag = input("Enter the image tag: ").strip()
-        while not base_image_tag:
-            print("Base image tag cannot be empty.")
-            base_image_tag = input("Enter the image tag: ").strip()
-        
-        # Prompt for Docker Login (username)
-        docker_login = input("Enter Docker Login (username): ").strip()
-        while not docker_login:
-            print("Docker Login cannot be empty.")
-            docker_login = input("Enter Docker Login (username): ").strip()
-        
-        # Docker password: ECLD_DOCKER_PASSWORD, else prompt securely.
-        docker_password = env_str("ECLD_DOCKER_PASSWORD")
-        if docker_password is None:
-            if non_interactive():
-                die("Custom dApp type needs ECLD_DOCKER_PASSWORD in non-interactive mode.")
-            docker_password = getpass.getpass("Enter Docker Password: ").strip()
-            while not docker_password:
-                print("Docker Password cannot be empty.")
-                docker_password = getpass.getpass("Enter Docker Password: ").strip()
-
-        config.write("TRUSTED_ZONE_IMAGE", trusted_zone_image)
-        config.write("BASE_IMAGE_TAG", base_image_tag)
-        config.write("DOCKER_REPO_URL", docker_repo_url)
-        config.write("DOCKER_LOGIN", docker_login)
-        config.write("DOCKER_PASSWORD", docker_password)
 
     config.write("DAPP_TYPE", selected_dApp_type)
 
