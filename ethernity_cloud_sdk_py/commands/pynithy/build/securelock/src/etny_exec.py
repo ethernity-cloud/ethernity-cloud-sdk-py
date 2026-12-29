@@ -1,8 +1,9 @@
 """The run of a program in the securelock and its end.
 
-On a start that keeps saved state (named_state_registry) a payload is held
-to the form of payload_form and the executor makes its one call itself; on
-a start that keeps none a payload runs as a script (Exec). program_end
+A payload is held to the form of payload_form and the executor makes its
+one call itself (form_held); on a start that keeps no saved state of a
+securelock that told the executor that a script runs (let_scripts_run) a
+payload runs as a script (Exec). program_end
 turns the end of a run, a task's, a session's first run and a step's, into a
 code and a text. A result is what ecld_result makes alone (ProgramResult);
 every other exit and error is the program's failure under the code of its
@@ -152,9 +153,8 @@ def esr_fetch(*keys):
     _result(None, ecld_state.ledger_snapshot(include_state=True, keys=list(keys) or None))
 
 
-# The SDK's calls of a payload on a start that keeps saved state that this
-# module holds, by the name payload_form gives them; the read calls are
-# ecld_state's.
+# The SDK's calls of a payload held to the form that this module holds, by
+# the name payload_form gives them; the read calls are ecld_state's.
 _OWN_CALLS = {"___etny_result___": ___etny_result___, "ecld_result": ecld_result, "esr_fetch": esr_fetch}
 
 
@@ -212,12 +212,45 @@ def named_state_registry():
     same text, whatever the environment holds then. A start keeps saved state
     where the answer is not empty: the state module is configured with it,
     the identity key is kept past the start's first lines and a payload is
-    held to the form of payload_form."""
+    held to the form of payload_form (form_held)."""
     global _named_state_registry
     with _named_state_registry_lock:
         if _named_state_registry is None:
             _named_state_registry = os.environ.get("ESR_CONTRACT_ADDRESS", "").strip()
         return _named_state_registry
+
+
+# Whether the securelock's own code told the executor that a payload of a
+# start that keeps no saved state runs as a script (let_scripts_run), the
+# answer of form_held, None before its first ask, and the lock both are
+# taken under.
+_scripts_run = False
+_form_held = None
+_form_lock = threading.Lock()
+
+
+def let_scripts_run():
+    """Tells the executor that a payload of a start that keeps no saved
+    state runs as a script. The securelock's main block tells it once,
+    before the program's first run, where its build signs its own
+    certificate (build_road); an executor that was not told holds every
+    payload to the form, and a word given once form_held was first asked
+    changes nothing."""
+    global _scripts_run
+    with _form_lock:
+        _scripts_run = True
+
+
+def form_held():
+    """Whether a payload is held to the form of payload_form: on a start
+    that keeps saved state (named_state_registry), and on a start whose
+    executor was not told that a script runs (let_scripts_run). Answered at
+    the first ask; every later ask of the process answers the same."""
+    global _form_held
+    with _form_lock:
+        if _form_held is None:
+            _form_held = bool(named_state_registry()) or not _scripts_run
+        return _form_held
 
 
 def _empty_required_config():
@@ -236,11 +269,10 @@ def execute_task_v3(payload_data, input_data, globals=None):
     """(code, text) of a run of the payload, a task's or, where `globals`
     is the session's exec globals, a session's first. A required config
     value that is empty ends it under CONFIG_ERROR, and a backend that did
-    not import under IMPORT_ERROR, before the payload is looked at. On a
-    start that keeps saved state (named_state_registry) the payload is held
-    to the form of payload_form (_formed_run); on one that keeps none it runs
-    as a script (Exec) in `globals`, or in a task's own (session_base_globals)
-    where None."""
+    not import under IMPORT_ERROR, before the payload is looked at. Where
+    form_held the payload is held to the form of payload_form (_formed_run);
+    elsewhere it runs as a script (Exec) in `globals`, or in a task's own
+    (session_base_globals) where None."""
     missing = _empty_required_config()
     if missing:
         return (
@@ -261,7 +293,7 @@ def execute_task_v3(payload_data, input_data, globals=None):
             + " import inside backend.py (the enclave loads it as the package"
             + " 'serverless.backend' - use relative imports for sibling modules).",
         )
-    if named_state_registry():
+    if form_held():
         return _formed_run(payload_data, input_data, globals)
     return Exec(payload_data, input_data, globals=session_base_globals() if globals is None else globals)
 
@@ -317,7 +349,7 @@ def _run_call(call):
 
 
 def _formed_run(payload_data, input_data, globals):
-    """(code, text) of a run of a payload on a start that keeps saved state.
+    """(code, text) of a run of a payload held to the form (form_held).
     The payload is held to the form of payload_form, a session's where
     `globals` is the session's exec globals, with the backend's table and
     `input_data` as the input's value. A payload outside the form ends under
@@ -327,7 +359,7 @@ def _formed_run(payload_data, input_data, globals):
     made by the executor (_run_call), its end that of program_end."""
     held = payload_form.held(payload_data, _backend_table(), input_data, session=globals is not None)
     if held is None:
-        logging.error("payload refused: it is not of the form a dApp that keeps saved state takes")
+        logging.error("payload refused: it is not of the form this securelock takes")
         return TaskStatus.PAYLOAD_NOT_DEFINED, payload_form.PAYLOAD_REFUSED_TEXT
     if isinstance(held, payload_form.Slot):
         if held.slot == payload_form.SLOT_NAME:
@@ -339,9 +371,8 @@ def _formed_run(payload_data, input_data, globals):
 
 
 class _Ecld:
-    """The handle a payload's globals hold as `ecld` on a start that keeps
-    no saved state (session_base_globals), a namespace over the names a
-    script reaches beside it:
+    """The handle a script's globals hold as `ecld` (session_base_globals),
+    a namespace over the names a script reaches beside it:
 
         ecld.result(value)        # end the task with a result (+ESR state)
         ecld.input                # the request's input (___etny_data_set___)
@@ -352,10 +383,10 @@ class _Ecld:
 
     The names ___etny_result___, ___etny_data_set___, ___etny_on_input___,
     task_caller and esr_* stand beside it. `input` is set per run by the
-    executor. On a start that keeps saved state a payload is one call or one
-    assignment (payload_form): it names ecld.result and ecld.fetch as
-    callees, ecld.input as an argument and ecld.on_input as a session's
-    slot, and the executor sets that slot of a session's handle.
+    executor. A payload held to the form is one call or one assignment
+    (payload_form): it names ecld.result and ecld.fetch as callees,
+    ecld.input as an argument and ecld.on_input as a session's slot, and the
+    executor sets that slot of a session's handle.
     """
 
     def __init__(self):
@@ -379,11 +410,11 @@ class _Ecld:
 
 
 def session_base_globals():
-    """The exec globals of a payload's run on a start that keeps no saved
-    state. Public so the session executor (etny_session_exec) builds ONE
-    persistent dict for a session: on a start that keeps no saved state the
-    payload's state lives in it across streamed inputs; on one that keeps
-    saved state the executor sets its handler slot alone (_formed_run)."""
+    """The exec globals of a script's run (Exec). Public so the session
+    executor (etny_session_exec) builds ONE persistent dict for a session:
+    a script's state lives in it across streamed inputs; where the payload
+    is held to the form the executor sets its handler slot alone
+    (_formed_run)."""
     ecld = _Ecld()
     base_globals = {
         "___etny_result___": ___etny_result___,   # legacy alias (no ESR)

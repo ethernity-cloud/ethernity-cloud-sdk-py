@@ -46,14 +46,19 @@ MARK = "run.started"
 CLOCK_END = (20, "INVALID CLOCK SIGNATURE")
 
 
-def load_modules(monkeypatch):
+def load_modules(monkeypatch, scripts=False):
     """The securelock modules and the local emulation's imported anew, as a
-    dict by name."""
+    dict by name; where `scripts`, the executor told that a script runs by
+    the securelock's own call (etny_exec.let_scripts_run), as the template's
+    main block tells it on a build that signs its own certificate."""
     monkeypatch.syspath_prepend(str(LOCAL))
     monkeypatch.syspath_prepend(str(SRC))
     for name in MODULES:
         sys.modules.pop(name, None)
-    return {name: importlib.import_module(name) for name in MODULES}
+    modules = {name: importlib.import_module(name) for name in MODULES}
+    if scripts:
+        modules["etny_exec"].let_scripts_run()
+    return modules
 
 
 def stage_backend(monkeypatch, directory, source):
@@ -87,15 +92,15 @@ def decode_beat(body_base64, key, aad):
     return {"seq": seq, "busy": int(text[22]), "runs": int(text[24:30]), "phase": text[31], "text": text}
 
 
-def session_env(monkeypatch, tick=0.02, period=0.02, tail=0.04, **options):
+def session_env(monkeypatch, tick=0.02, period=0.02, tail=0.04, scripts=True, **options):
     """The securelock modules with the session tick, the heartbeat period
-    and the idle tail shortened, a recording MemSwift, esr_local's registry
-    and web3, and ecld_state configured for a session of ORDER_ID on
-    CHAIN_ID and REGISTRY for CALLER (`options` beside), its save envelopes
-    sealed by the newest app `app(**kwargs)` gave (a FakeApp over the
-    store); config(close_after_seconds, max_messages) gives a session's
-    config."""
-    m = load_modules(monkeypatch)
+    and the idle tail shortened, the executor told that a script runs where
+    `scripts` (load_modules), a recording MemSwift, esr_local's registry and
+    web3, and ecld_state configured for a session of ORDER_ID on CHAIN_ID and
+    REGISTRY for CALLER (`options` beside), its save envelopes sealed by the
+    newest app `app(**kwargs)` gave (a FakeApp over the store);
+    config(close_after_seconds, max_messages) gives a session's config."""
+    m = load_modules(monkeypatch, scripts=scripts)
     ecld_state, esr_local = m["ecld_state"], m["esr_local"]
     monkeypatch.setattr(m["etny_session_exec"], "TICK_SECONDS", tick)
     monkeypatch.setattr(m["securelock_probe"], "HEARTBEAT_PERIOD_SECONDS", period)

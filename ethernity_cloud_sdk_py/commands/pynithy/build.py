@@ -230,17 +230,19 @@ def baked_files(src_dir, exceptions):
 
 
 def print_payload_form(backend_source):
-    """On a project that keeps saved state: the names of the backend's
-    text a payload may call (payload_form.backend_names, the file's text
-    alone: the load's test is the securelock's), the SDK's calls and the
-    form, or a warning where the text gives none; and a warning where the
-    process's environment holds an ECLD_TEST_CODE, stripped, outside a plain
-    task's form with those names. The build goes on in every case."""
+    """On a project whose payload is held to the form (every project but
+    one that runs scripts, BlockchainNetworks.runs_scripts): the names of
+    the backend's text a payload may call (payload_form.backend_names, the
+    file's text alone: the load's test is the securelock's), the SDK's calls
+    and the form, or a warning where the text gives none; and a warning
+    where the process's environment holds an ECLD_TEST_CODE, stripped,
+    outside a plain task's form with those names. The build goes on in every
+    case."""
     from ethernity_cloud_sdk_py.commands.test import load_payload_form
 
     form = load_payload_form()
     names = form.backend_names(backend_source)
-    print("Saved state is on: a payload of this dApp is one call of one of these functions, with literal values.")
+    print("A payload of this dApp is one call of one of these functions, with literal values.")
     print(f"  of src/serverless/backend.py: {', '.join(names) if names else 'none'}")
     print(f"  of the SDK: {', '.join(form.SDK_CALL_NAMES)}")
     print("Any other payload ends with task code 5 (PAYLOAD_NOT_DEFINED).")
@@ -255,10 +257,10 @@ def print_payload_form(backend_source):
               'The build goes on.')
 
 
-def copy_backend_to_build_dir(build_dir, saved_state=False):
+def copy_backend_to_build_dir(build_dir, held=False):
     # Copy serverless source code (including subdirectories) to the build
-    # directory; where `saved_state`, print_payload_form once the backend's
-    # text parsed.
+    # directory; where `held`, the project's payload held to the form,
+    # print_payload_form once the backend's text parsed.
 
     src_dir = Path.cwd() / "src" / "serverless"
     dest_dir = Path(build_dir) / "securelock" / "src" / "serverless"
@@ -283,7 +285,7 @@ def copy_backend_to_build_dir(build_dir, saved_state=False):
         print(f"ERROR: src/serverless/backend.py has a syntax error and cannot be imported")
         print(f"       inside the enclave: line {e.lineno}: {e.msg}")
         sys.exit(1)
-    if saved_state:
+    if held:
         print_payload_form(backend_source)
 
     # Safety lint: flag dynamic code execution -- especially of task input --
@@ -814,7 +816,7 @@ def main():
     # The tree of a build before.
     shutil.rmtree("./build/registry", ignore_errors=True)
 
-    copy_backend_to_build_dir(build_dir, saved_state=bool(ESR.get("enabled")))
+    copy_backend_to_build_dir(build_dir, held=not BLOCKCHAIN_CONFIG.runs_scripts(bool(ESR.get("enabled"))))
 
     project_services.svc_notice(current_dir, "ecld-build")
 

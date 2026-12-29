@@ -32,10 +32,11 @@ class _PeerServer(ThreadingHTTPServer):
 
 @pytest.fixture
 def served(monkeypatch, tmp_path):
-    """The local API's Handler on 127.0.0.1 at a port the system gives;
-    answers (port, the file a payload writes). The fixture's server is
-    `served.server`, whose peer the test may set."""
-    local_api = load_modules(monkeypatch)["local_api"]
+    """The local API's Handler on 127.0.0.1 at a port the system gives, its
+    executor told that a script runs (load_modules); answers (port, the
+    file a payload writes). The fixture's server is `served.server`, whose
+    peer the test may set."""
+    local_api = load_modules(monkeypatch, scripts=True)["local_api"]
     server = _PeerServer(("127.0.0.1", 0), local_api.Handler)
     monkeypatch.setattr(local_api.Handler, "log_message", lambda self, fmt, *args: None)
     threading.Thread(target=server.serve_forever, daemon=True).start()

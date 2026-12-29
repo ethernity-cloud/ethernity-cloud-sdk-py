@@ -344,7 +344,7 @@ def test_a_session_through_the_template_every_output_taken_before_result_trusted
         monkeypatch, capsys, tmp_path):
     session = {"order_id": ORDER_ID, "close_after_seconds": 30, "max_messages": 8}
     run = run_main(monkeypatch, capsys, tmp_path, "ecld.on_input = lambda data: 'done ' + data\n", "",
-                   session=session, inputs=["a", "b"],
+                   session=session, inputs=["a", "b"], self_signing=True,
                    later={"session.output.1": [("session.control.securelock", "close")]})
     summary = json.loads(run.result)
     assert (run.code, summary["reason"], summary["emitted"]) == ("0", "CLOSED", 2)

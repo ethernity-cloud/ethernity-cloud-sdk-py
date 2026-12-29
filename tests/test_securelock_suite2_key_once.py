@@ -34,7 +34,10 @@ from tests.securelock_main import (CLOCK_OBJECT, CONFIG, INPUT, ORDER_ID, PAYLOA
 
 TEMPLATE = SRC / "securelock.py.tmpl"
 SEED_NAMES = ("SEED_DIGITS", "wipe", "suite2_seed_of", "suite2_seed_read", "unsafe_suite2_seed", "suite2_key_pair")
-RECORDING = "record_program_start()\necld.result('done')\n"
+# The payload of a run, one call of a function of the backend staged for it
+# (RECORDING_BACKEND), which records the program's start.
+RECORDING = "ecld.result(done())"
+RECORDING_BACKEND = "def done():\n    record_program_start()\n    return 'done'\n"
 
 
 def _named(node):
@@ -255,7 +258,7 @@ def _names_none(names, but=()):
 
 
 def test_after_a_hand_over_that_opens_no_name_and_no_frame_holds_the_seed_or_the_key(monkeypatch, capsys, tmp_path):
-    run = run_main(monkeypatch, capsys, tmp_path, RECORDING, "", watch_key=True)
+    run = run_main(monkeypatch, capsys, tmp_path, RECORDING, "", watch_key=True, backend=RECORDING_BACKEND)
     assert run.code == "0" and run.messages.count(run.harvest_line) == 1
     assert len(run.key_pairs) == 1 and len(run.seeds) == 1 and _zero(run.seeds[0]) and len(run.seeds[0]) == 32
     (opened,) = run.seed_opens
@@ -280,7 +283,7 @@ def test_after_a_hand_over_refused_or_whose_opening_raises_no_name_and_no_frame_
         raise RuntimeError("the decapsulation did not answer")
     options = (dict(task_order=ORDER_ID + 1) if road == "refused" else
                dict(before_start=lambda mods: monkeypatch.setattr(mods["suite2_kem"].KEM, "decapsulate", failing)))
-    run = run_main(monkeypatch, capsys, tmp_path, RECORDING, "", watch_key=True, **options)
+    run = run_main(monkeypatch, capsys, tmp_path, RECORDING, "", watch_key=True, backend=RECORDING_BACKEND, **options)
     assert run.exit_code == 0 and run.messages.count(run.harvest_line) == 1
     assert ("Error: EnvelopeRefused" if road == "refused" else "Error: RuntimeError") in run.messages
     assert "securelock.ready" not in [name for name, _, _ in run.store.puts]
@@ -293,7 +296,8 @@ def test_after_a_hand_over_refused_or_whose_opening_raises_no_name_and_no_frame_
 
 
 def test_the_build_that_signs_its_own_certificate_takes_the_same_road(monkeypatch, capsys, tmp_path):
-    run = run_main(monkeypatch, capsys, tmp_path, RECORDING, "", self_signing=True, watch_key=True)
+    run = run_main(monkeypatch, capsys, tmp_path, RECORDING, "", self_signing=True, watch_key=True,
+                   backend=RECORDING_BACKEND)
     assert run.code == "0" and run.messages.count(run.harvest_line) == 1
     assert any(message.startswith("PUBLIC_CERT: -----BEGIN CERTIFICATE-----") for message in run.messages)
     module = run.key_module
@@ -405,7 +409,7 @@ CHECKED = {
 def test_after_the_check_whatever_it_answered_the_securelock_holds_no_request_digest_key(
         monkeypatch, capsys, tmp_path, case):
     given, code, text = CHECKED[case]
-    options = dict({"payload": RECORDING, "input_data": ""}, **given(monkeypatch))
+    options = dict({"payload": RECORDING, "input_data": "", "backend": RECORDING_BACKEND}, **given(monkeypatch))
     run = run_main(monkeypatch, capsys, tmp_path, seek=lambda namespace: places_of(namespace, _secrets()), **options)
     assert run.code == code and (text is None or run.result == text)
     assert ("get", INPUT, True) in run.request_key_held
@@ -507,7 +511,7 @@ def test_while_the_securelock_waits_one_member_of_the_app_holds_the_key_and_noth
             return method(self)
         return wait
     run = run_main(monkeypatch, capsys, tmp_path, RECORDING, "", vector=vector, clock=vector.clock,
-                   with_class=_in_place_of("wait_for_payload_and_input", seeking))
+                   with_class=_in_place_of("wait_for_payload_and_input", seeking), backend=RECORDING_BACKEND)
     assert run.code == "0" and seen == [["securelock['app'].request_digest_key: the key"]]
 
 
@@ -517,9 +521,13 @@ def test_at_the_program_s_first_line_nothing_holds_the_request_digest_key_its_di
     payload, options, secrets = RECORDING, {}, _secrets()
     if road == "the file's order":
         vector = handover_vector()
-        options, secrets = dict(vector=vector, clock=vector.clock), _secrets(vector.request_key, vector.plaintext)
+        options = dict(vector=vector, clock=vector.clock, backend=RECORDING_BACKEND)
+        secrets = _secrets(vector.request_key, vector.plaintext)
     elif road == "a session":
-        payload, options = "record_program_start()\necld.on_input = lambda data: data\n", dict(session=SESSION)
+        # A session's first run of a script, on a build that signs its own
+        # certificate.
+        payload = "record_program_start()\necld.on_input = lambda data: data\n"
+        options = dict(session=SESSION, self_signing=True)
     else:
         payload = "ecld.result(first())"
         options = dict(environment={"ESR_CONTRACT_ADDRESS": "0x" + "e5" * 20},

@@ -4,8 +4,31 @@ A payload names the SDK's calls through one namespaced handle, **`ecld`**,
 that reads like a contract object, beside the triple-underscore names
 `___etny_result___`, `___etny_data_set___` and `___etny_on_input___`.
 
-On a dApp without saved state a payload is a script, and its globals hold the
-handle and the triple-underscore names:
+The Python securelock takes a payload of one call or, on a session, one
+assignment (README "Test"), whose names stand in these places alone:
+
+```python
+# Python
+hello("World")                   # a function of src/serverless/backend.py
+ecld.result(hello("World"))      # a result function over one call
+___etny_result___(ecld.input)    # the input as an argument
+ecld.fetch('k1', 'k2')           # the fetch
+esr_owner('k')                   # a read call: task_caller, esr_owner, esr_acl, esr_nonce
+ecld.on_input = handler          # a session: a function of the backend as its handler
+```
+
+Of the handle such a payload uses `ecld.result` and `ecld.fetch` as callees,
+`ecld.input` as an argument and, on a session, `ecld.on_input` as the left
+side of its one assignment, whose right side names a function of the
+backend; `___etny_result___`, `___etny_data_set___` and `___etny_on_input___`
+stand in the same places. A handler is not written into such a payload, and
+`ecld.caller` and `ecld.state.*` are no part of it: the backend's code reaches
+the state through `StateRegistry` of `ecld_state` and the caller through
+`task_caller`.
+
+A dApp of an unsafe network that keeps no saved state (README "Blockchain
+compatibility") runs its payload as a script, and the script's globals hold
+the handle and the triple-underscore names:
 
 ```js
 // JavaScript
@@ -27,29 +50,6 @@ ecld.state                  # None: the securelock configures no state module
 ecld.fetch('k1', 'k2')
 ```
 
-On a dApp with saved state the Python securelock takes a payload of one call
-or, on a session, one assignment (README "Test"), whose names stand in these
-places alone:
-
-```python
-# Python, a dApp with saved state
-hello("World")                   # a function of src/serverless/backend.py
-ecld.result(hello("World"))      # a result function over one call
-___etny_result___(ecld.input)    # the input as an argument
-ecld.fetch('k1', 'k2')           # the fetch
-esr_owner('k')                   # a read call: task_caller, esr_owner, esr_acl, esr_nonce
-ecld.on_input = handler          # a session: a function of the backend as its handler
-```
-
-Of the handle such a payload uses `ecld.result` and `ecld.fetch` as callees,
-`ecld.input` as an argument and, on a session, `ecld.on_input` as the left
-side of its one assignment, whose right side names a function of the
-backend; `___etny_result___`, `___etny_data_set___` and `___etny_on_input___`
-stand in the same places. A handler is not written into such a payload, and
-`ecld.caller` and `ecld.state.*` are no part of it: the backend's code reaches
-the state through `StateRegistry` of `ecld_state` and the caller through
-`task_caller`.
-
 ## Mapping
 
 | Legacy name | New name (JS) | New name (Python) | Meaning |
@@ -61,11 +61,11 @@ the state through `StateRegistry` of `ecld_state` and the caller through
 | `StateRegistry()` / `esr_*` | `ecld.state.*` | `ecld.state.*` | ESR state + ACL |
 | `esr_fetch()` / `esrFetch()` | `ecld.fetch(…)` | `ecld.fetch(…)` | state-fetch task |
 
-The table's rows are the names of a script. On a dApp with saved state the
-rows of `ecld.caller` and `ecld.state.*` name nothing a payload writes (the
-backend's code calls `task_caller` and `StateRegistry`), and the rows of
-`___etny_on_input___` and `ecld.on_input` name the left side of a session's
-one assignment.
+The table's rows are the names of a script. In a payload of one call or one
+assignment the rows of `ecld.caller` and `ecld.state.*` name nothing a
+payload writes (the backend's code calls `task_caller` and `StateRegistry`),
+and the rows of `___etny_on_input___` and `ecld.on_input` name the left side
+of a session's one assignment.
 
 `ecld.caller` is a **live** accessor: it reads the trustedzone-attested
 submitter at access time, so it is correct inside a long-lived session handler
@@ -75,18 +75,18 @@ registry).
 
 ## Compatibility
 
-On a dApp without saved state the handle stands *alongside*
-`___etny_result___`, `___etny_data_set___` and `___etny_on_input___`, not in
-place of them, and a payload runs as a script. Precedence for the session
-handler: if a script sets **both** `ecld.onInput` (`ecld.on_input`) and the
-legacy `___etny_on_input___`, the namespaced name wins.
+In a script the handle stands *alongside* `___etny_result___`,
+`___etny_data_set___` and `___etny_on_input___`, not in place of them.
+Precedence for the session handler: if a script sets **both** `ecld.onInput`
+(`ecld.on_input`) and the legacy `___etny_on_input___`, the namespaced name
+wins.
 
-On a dApp with saved state the Python securelock takes the one call or the
-one assignment above: a script, a function written into the payload and a
-call of `esr_grant`, `esr_revoke`, `esr_set_public_read` or `esr_transfer` end
-with task code 5 over `PAYLOAD_NOT_DEFINED: the payload is not one call of a
-backend function with literal arguments`. `ecld-build` prints the functions
-of the backend such a payload can call.
+Every other payload is the one call or the one assignment above: a script,
+a function written into the payload and a call of `esr_grant`, `esr_revoke`,
+`esr_set_public_read` or `esr_transfer` end with task code 5 over
+`PAYLOAD_NOT_DEFINED: the payload is not one call of a backend function with
+literal arguments`. `ecld-build` prints the functions of the backend such a
+payload can call.
 
 There is no removal date for the triple-underscore names. They are documented
 as aliases; the examples, the developer guide and the build lint use the
@@ -94,11 +94,11 @@ as aliases; the examples, the developer guide and the build lint use the
 
 ## Where the names are read
 
-- **securelock exec** (`etny_exec.py` / `etny_exec.js`): on a dApp without
-  saved state it builds the `ecld` handle in the payload scope and sets
-  `ecld.input` per run; in `etny_exec.py`, on a dApp with saved state, it
+- **securelock exec** (`etny_exec.py` / `etny_exec.js`): `etny_exec.py`
   holds the payload to the form of `payload_form.py`, makes its one call with
-  the values the payload's tree gives, and sets a session's handler slot.
+  the values the payload's tree gives, and sets a session's handler slot;
+  for a script it builds the `ecld` handle in the script's globals and sets
+  `ecld.input` per run.
 - **session exec** resolves the handler from `ecld.onInput` (JS) /
   `ecld.on_input` (Python) or the legacy name.
 - **trustedzone** `SESSION_HANDLER_NOT_DEFINED` (on-chain code-5 error row)

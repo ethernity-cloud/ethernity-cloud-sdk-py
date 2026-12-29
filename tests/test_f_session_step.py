@@ -238,7 +238,7 @@ def test_a_plain_task_s_program_starts_once_the_bound_passed_where_the_store_tak
                                                                                           tmp_path):
     started = time.monotonic()
     run = run_main(monkeypatch, capsys, tmp_path, "record_program_start()\necld.result('done')\n", "",
-                   hold_beats=True, busy_wait=0.2)
+                   hold_beats=True, busy_wait=0.2, self_signing=True)
     assert run.code == "0" and len(run.program_starts) == 1
     assert "the beat of the run's start was not answered within 0.2 s; the program starts" in run.text
     assert time.monotonic() - started >= 0.2

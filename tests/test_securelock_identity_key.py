@@ -7,7 +7,9 @@ that signs its own certificate binds the derived key to no name, the app is
 made with none and the state module is not configured; on a start that names
 one the key is read, held by the app until configure_state_registry and then
 by the state module's run. The key's holding, the state module's
-configuration and the payload's form follow one answer, asked first.
+configuration and the payload's form follow one answer, asked first; on a
+start that names none a payload is held to the form but where the build
+signs its own certificate (build_road), where a script runs.
 A file of a secret that cannot be emptied ends the start before anything is
 read from the store, with and without saved state. The template runs as its
 __main__ block over one order (tests/securelock_main.py)."""
@@ -30,16 +32,25 @@ def _none(names):
     return [name for name, value in names.items() if value is not None]
 
 
-def test_on_a_start_that_names_no_state_registry_a_script_runs_and_nothing_holds_the_identity_key(
+def test_on_a_start_that_names_no_state_registry_nothing_holds_the_identity_key_and_a_script_runs_where_the_build_signs_its_own_certificate_alone(
         monkeypatch, capsys, tmp_path):
-    run = run_main(monkeypatch, capsys, tmp_path, SCRIPT, "", watch_key=True)
+    run = run_main(monkeypatch, capsys, tmp_path, SCRIPT, "", watch_key=True, self_signing=True)
+    assert run.code == "0" and run.program_starts and _opens(run, KEY_FILE) == []
+    assert [when for when, _, _ in run.held] == ["payload", "program", "result"]
+    for when, names, _ in run.held:
+        assert _none(names) == [], when
+    (tmp_path / "script").mkdir()
+    run = run_main(monkeypatch, capsys, tmp_path / "script", SCRIPT, "", watch_key=True)
+    assert (run.code, run.result) == ("5", REFUSED) and run.program_starts == []
+    (tmp_path / "call").mkdir()
+    run = run_main(monkeypatch, capsys, tmp_path / "call", "save()", "", watch_key=True, backend=BACKEND)
     assert run.code == "0" and run.program_starts
     assert [when for when, _, _ in run.held] == ["payload", "program", "result"]
     for when, names, _ in run.held:
         assert _none(names) == [], when
     (opened,) = _opens(run, KEY_FILE)
     assert (opened.args, opened.reads, opened.truncates) == (("r+b",), [], [0]), "emptied, never read"
-    assert (tmp_path / "key.pem").read_bytes() == b""
+    assert (tmp_path / "call" / "key.pem").read_bytes() == b""
     assert not [message for message in run.messages if "ESR_WALLET_ADDRESS" in message]
 
 
@@ -82,11 +93,19 @@ def _asked_then(change):
     return before_start, seen
 
 
-def test_a_variable_set_after_the_first_ask_holds_no_key_configures_nothing_and_runs_the_script(
+def test_a_variable_set_after_the_first_ask_holds_no_key_configures_nothing_and_runs_the_script_where_the_build_signs_its_own_certificate(
         monkeypatch, capsys, tmp_path):
     before_start, seen = _asked_then(lambda: monkeypatch.setenv("ESR_CONTRACT_ADDRESS", ESR))
-    run = run_main(monkeypatch, capsys, tmp_path, SCRIPT, "", watch_key=True, before_start=before_start)
+    run = run_main(monkeypatch, capsys, tmp_path, SCRIPT, "", watch_key=True, before_start=before_start,
+                   self_signing=True)
     assert seen["answer"] == "" and run.code == "0" and run.program_starts
+    assert not seen["mods"]["ecld_state"].configured()
+    assert all(_none(names) == [] for _, names, _ in run.held)
+    before_start, seen = _asked_then(lambda: monkeypatch.setenv("ESR_CONTRACT_ADDRESS", ESR))
+    (tmp_path / "session").mkdir()
+    run = run_main(monkeypatch, capsys, tmp_path / "session", SCRIPT, "", watch_key=True, before_start=before_start,
+                   backend=BACKEND)
+    assert seen["answer"] == "" and (run.code, run.result) == ("5", REFUSED) and run.program_starts == []
     assert _opens(run, KEY_FILE)[0].reads == [] and not seen["mods"]["ecld_state"].configured()
     assert all(_none(names) == [] for _, names, _ in run.held)
 

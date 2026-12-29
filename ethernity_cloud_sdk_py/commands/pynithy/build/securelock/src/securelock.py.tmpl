@@ -34,7 +34,7 @@ from cryptography.x509.extensions import UnrecognizedExtension
 from web3 import Web3
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 from web3.middleware import ExtraDataToPOAMiddleware
-from etny_exec import execute_task_v3, named_state_registry, TaskStatus, text_bytes
+from etny_exec import execute_task_v3, let_scripts_run, named_state_registry, TaskStatus, text_bytes
 from models import *
 from swift_stream_service import SwiftStreamService
 # Imported at load, not inside a function: a module that does not import
@@ -72,6 +72,32 @@ def _log_uncaught_thread_exception(args):
 
 sys.excepthook = _log_uncaught_exception
 threading.excepthook = _log_uncaught_thread_exception
+
+
+# The two values the build bakes into this file (scripts/pyfreeze.sh): the
+# network's type and its ethernity-cas ValidatorRegistry, empty where the
+# network has none. Neither is read from the environment.
+NETWORK_TYPE = '__NETWORK_TYPE__'
+VALIDATOR_REGISTRY_ADDRESS = '__VALIDATOR_REGISTRY_ADDRESS__'
+# The roads of a build (build_road): the key, the certificate and the
+# suite-2 seed from the CAS session, or a certificate the build signs
+# itself and a seed derived from its measurement.
+ROAD_SESSION = 'session'
+ROAD_SELF_SIGNED = 'self-signed'
+
+
+def build_road():
+    """The road of this build, from NETWORK_TYPE and
+    VALIDATOR_REGISTRY_ADDRESS alone: ROAD_SESSION where a ValidatorRegistry
+    is baked, ROAD_SELF_SIGNED where none is and the network type is
+    testnet, None for any other build, whose start ends before the store is
+    read. A payload runs as a script on ROAD_SELF_SIGNED alone, on a start
+    that keeps no saved state (etny_exec.let_scripts_run)."""
+    if VALIDATOR_REGISTRY_ADDRESS and not VALIDATOR_REGISTRY_ADDRESS.startswith('__'):
+        return ROAD_SESSION
+    if NETWORK_TYPE == 'testnet':
+        return ROAD_SELF_SIGNED
+    return None
 
 
 class CasRefused(ValueError):
@@ -138,10 +164,10 @@ class EtnySecureLock:
         # ("Could not transact with/call contract function").
         self.smart_contract_address = '__SMART_CONTRACT_ADDRESS__'
         self.image_registry_address = '__IMAGE_REGISTRY_ADDRESS__'
-        # ethernity-cas ValidatorRegistry, substituted at BUILD by pyfreeze.sh
-        # (never CAS- or session-supplied: a rogue CAS must not choose the
-        # registry that judges it). Empty = skip CAS self-attestation.
-        self.validator_registry_address = '__VALIDATOR_REGISTRY_ADDRESS__'
+        # The ethernity-cas ValidatorRegistry the build bakes
+        # (VALIDATOR_REGISTRY_ADDRESS); empty where the network has none, and
+        # the CAS check is then not made.
+        self.validator_registry_address = VALIDATOR_REGISTRY_ADDRESS
         self.chain_id = __CHAIN_ID__
         self.web3_provider = '__RPC_URL__'
         self.etny_bucket = "__BUCKET_NAME__"
@@ -1527,8 +1553,7 @@ def _report_failure(app, exc):
 
 
 if __name__ == '__main__':
-    network_type = '__NETWORK_TYPE__'
-    logging.info(f'[SecureLock] Initializing enclave for {network_type}')
+    logging.info(f'[SecureLock] Initializing enclave for {NETWORK_TYPE}')
 
     # The files the CAS session places.
     key_file = "/private/__SECURELOCK_SESSION__/key.pem"
@@ -1538,13 +1563,12 @@ if __name__ == '__main__':
     # (run/etny-securelock-test.yaml.tpl), read unbuffered into a bytearray
     # (suite2_seed_read).
     suite2_seed_file = "/private/__SECURELOCK_SESSION__/SUITE2_KEY"
-    # A CAS-provisioned build loads the key and cert the CAS injected from the
-    # session: a build with a ValidatorRegistry baked in (ethernity-cas --
-    # the same registry verify_cas_attestation checks the CAS against). A
-    # testnet build with no registry self-signs from MR_ENCLAVE.
-    validator_registry = '__VALIDATOR_REGISTRY_ADDRESS__'
-    cas_provisioned = bool(validator_registry) and not validator_registry.startswith('__')
-    if cas_provisioned and os.path.exists(key_file) and os.path.exists(cert_file):
+    # The build's road (build_road): on ROAD_SESSION the key, the certificate
+    # and the suite-2 seed are the files the CAS session places, and the CAS
+    # is checked against the baked ValidatorRegistry (verify_cas_attestation);
+    # on ROAD_SELF_SIGNED the certificate is made from MR_ENCLAVE.
+    road = build_road()
+    if road == ROAD_SESSION and os.path.exists(key_file) and os.path.exists(cert_file):
         logging.info("Loading key and cert from session")
         # The identity key's file is emptied on every start: read as bytes
         # first on a start that names a state registry
@@ -1565,7 +1589,7 @@ if __name__ == '__main__':
             with open(suite2_seed_file, 'r+b', buffering=0) as f:
                 suite2_seed = EtnySecureLock.suite2_seed_read(f)
                 f.truncate(0)
-    elif network_type == 'testnet' and not cas_provisioned:
+    elif road == ROAD_SELF_SIGNED:
         logging.info("No existing key/cert files found")
         # The certificate's key is kept on a start that names a state
         # registry and bound to no name on one that names none.
@@ -1575,10 +1599,10 @@ if __name__ == '__main__':
             private_key_pem, cert_pem = None, EtnySecureLock.generate_cert_from_mrenclave()[1]
         suite2_seed = EtnySecureLock.unsafe_suite2_seed()
     else:
-        # A CAS-provisioned build whose session placed no key or no
-        # certificate, or a network type that signs no certificate of its
-        # own: the start ends here with status 0, nothing read from the
-        # store or the chain and nothing written.
+        # A build of ROAD_SESSION whose session placed no key or no
+        # certificate, or a build of no road: the start ends here with
+        # status 0, nothing read from the store or the chain and nothing
+        # written.
         logging.error(f"Invalid encalve session or network type")
         exit(0)
 
@@ -1615,7 +1639,7 @@ if __name__ == '__main__':
         try:
             esr_address = esr_wallet.derive_wallet_address(private_key_pem)
             logging.info(f"ESR_WALLET_ADDRESS: {esr_address}")
-            if not cas_provisioned:
+            if road == ROAD_SELF_SIGNED:
                 logging.warning(esr_wallet.INSECURE_IDENTITY_WARNING)
         except Exception as e:
             # Never let ESR derivation break a task: report it, by its
@@ -1689,6 +1713,11 @@ if __name__ == '__main__':
             logging.error('Client payload and input are NOT valid')
             raise ValueError(app.task_result)
 
+        # The executor holds every payload to the form (etny_exec.form_held)
+        # unless it is told that a payload of a start that keeps no saved
+        # state runs as a script: on ROAD_SELF_SIGNED alone, here, once.
+        if road == ROAD_SELF_SIGNED:
+            let_scripts_run()
         app.execute()
 
         if app.transferred:

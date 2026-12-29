@@ -10,7 +10,9 @@ what return x answers; NaN and the infinities are null; a text leaves as
 UTF-8 with a lone surrogate as a backslash, u and four lower-case hex
 digits, and a value that is no text as its str(); esr_fetch raises what its
 reads raise. The template runs as its __main__ block over one order
-(securelock_main) and the session executor over FakeApp."""
+(securelock_main), a build that signs its own certificate where the payload
+is a script (build_road, which runs one there alone), and the session
+executor over FakeApp."""
 import json
 from types import SimpleNamespace
 
@@ -63,7 +65,7 @@ ENDS = {
 @pytest.mark.parametrize("case", sorted(ENDS))
 def test_every_end_of_a_task_but_ecld_result_s_is_the_program_s_failure(monkeypatch, capsys, tmp_path, case):
     payload, code, begins = ENDS[case]
-    run = run_main(monkeypatch, capsys, tmp_path, payload, "")
+    run = run_main(monkeypatch, capsys, tmp_path, payload, "", self_signing=True)
     assert (run.code, run.result[:len(begins)]) == (code, begins)
     assert run.back("result.trustedzone")[1] == 1 and run.exit_code is None
 
@@ -76,7 +78,7 @@ def test_a_result_is_what_ecld_result_makes(monkeypatch, capsys, tmp_path):
 
 
 def test_the_task_s_binding_is_attached_to_a_result_alone(monkeypatch, capsys, tmp_path):
-    run = run_main(monkeypatch, capsys, tmp_path, "raise KeyError('{\"ecld\":1}')\n", "")
+    run = run_main(monkeypatch, capsys, tmp_path, "raise KeyError('{\"ecld\":1}')\n", "", self_signing=True)
     assert (run.code, run.result) == ("2", '{"ecld":1}')
 
 
@@ -86,22 +88,22 @@ def test_the_task_s_binding_is_attached_to_a_result_alone(monkeypatch, capsys, t
     ("(1, float('nan'))", [1, None]),
 ])
 def test_nan_and_the_infinities_are_null_in_a_result(monkeypatch, capsys, tmp_path, data, expected):
-    run = run_main(monkeypatch, capsys, tmp_path, f"ecld.result({data})\n", "")
+    run = run_main(monkeypatch, capsys, tmp_path, f"ecld.result({data})\n", "", self_signing=True)
     assert run.code == "0" and _strict(run.result)["data"] == expected
 
 
 def test_a_text_with_a_lone_surrogate_leaves_as_its_backslash_escape(monkeypatch, capsys, tmp_path):
-    run = run_main(monkeypatch, capsys, tmp_path, 'raise KeyError("caf\\udce9")\n', "")
+    run = run_main(monkeypatch, capsys, tmp_path, 'raise KeyError("caf\\udce9")\n', "", self_signing=True)
     assert (run.code, run.result) == ("2", "caf\\udce9")
     for payload in ('raise ValueError("caf\\udce9")\n', 'ecld.result("caf\\udce9")\n'):
-        run = run_main(monkeypatch, capsys, tmp_path, payload, "")
+        run = run_main(monkeypatch, capsys, tmp_path, payload, "", self_signing=True)
         assert "\\udce9" in run.result and "\udce9" not in run.result
 
 
 def test_a_step_s_answer_with_a_lone_surrogate_leaves_as_its_escape(monkeypatch, capsys, tmp_path):
     session = {"order_id": ORDER_ID, "close_after_seconds": 1, "max_messages": 8}
     run = run_main(monkeypatch, capsys, tmp_path, "ecld.on_input = lambda data: 'caf\\udce9'\n", "",
-                   session=session, inputs=["q"])
+                   session=session, inputs=["q"], self_signing=True)
     output = run.opened("session.output.0")
     assert "\\udce9" in output and json.loads(output)["data"] == "caf\udce9" and run.code == "0"
 
@@ -114,15 +116,15 @@ def test_text_bytes_writes_utf8_with_each_lone_surrogate_as_its_escape(monkeypat
 
 def test_a_result_of_a_value_that_is_no_json_is_its_str(monkeypatch, capsys, tmp_path):
     payload = "class Thing:\n    def __str__(self):\n        return 'a thing'\necld.result(Thing())\n"
-    run = run_main(monkeypatch, capsys, tmp_path, payload, "")
+    run = run_main(monkeypatch, capsys, tmp_path, payload, "", self_signing=True)
     assert run.code == "0" and _strict(run.result)["data"] == "a thing"
 
 
 def test_a_system_error_while_a_result_unwinds_leaves_the_result(monkeypatch, capsys, tmp_path):
     payload = "try:\n    ecld.result('kept')\nexcept BaseException:\n    raise SystemError('native fault')\n"
-    run = run_main(monkeypatch, capsys, tmp_path, payload, "")
+    run = run_main(monkeypatch, capsys, tmp_path, payload, "", self_signing=True)
     assert run.code == "0" and _strict(run.result)["data"] == "kept"
-    run = run_main(monkeypatch, capsys, tmp_path, "raise SystemError('native fault')\n", "")
+    run = run_main(monkeypatch, capsys, tmp_path, "raise SystemError('native fault')\n", "", self_signing=True)
     assert run.code == "1" and run.result.startswith("SYSTEM_ERROR: SystemError('native fault')\nTraceback")
 
 

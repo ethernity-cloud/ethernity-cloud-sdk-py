@@ -7,7 +7,7 @@ and, given no keepOpen, ends the session by its close row, or with
 no chain is
 checked before a key is asked for: the flags, the inputs against the rows
 the request buys and the most the schema gives session.expectedInputs, the
-payload's form on a dApp that keeps saved state, and the calls of the runner
+payload's form where the payload is held to it, and the calls of the runner
 the command loaded. A run that ends before the runner answered a handle
 names the request or the order it left, and an interrupt names what it
 leaves. The runner's lines are printed through a handler of the command's
@@ -23,7 +23,7 @@ import pytest
 from ethernity_cloud_sdk_py.commands import execution, run
 from tests.litvm_checkout import not_held, spec_json
 from tests.test_run_task import (IPFS, KEY, QUOTE, STATUS, SUMMARY, _Refused, _Runner, _Session, _output,
-                                 _session_module, ecld_run)
+                                 _session_module, ecld_run, unsafe_row_with_addresses)
 
 TRUSTEDZONE = "etny-pynithy-testnet-pox20"
 
@@ -65,7 +65,7 @@ def _no_handler_left():
 
 def test_the_lines_of_a_session_s_run_stand_letter_for_letter():
     assert run.SESSION_FORM == (
-        "this dApp keeps saved state: a session's payload names its input handler, a function of "
+        "this dApp takes a payload of one form: a session's payload names its input handler, a function of "
         "src/serverless/backend.py: ecld.on_input = handler. Nothing was sent.")
     assert run.ROWS_BOUGHT == (
         "the inputs given and the place kept for the close row need more input rows than this request buys: "
@@ -216,25 +216,26 @@ def test_two_prefixes_name_more_than_one_flag_and_are_the_parser_s_usage_errors(
         assert raised.value.code == 2 and "ambiguous option" in capsys.readouterr().err
 
 
-# ------------------------------------------------------------------ the form on a dApp with saved state
+# ------------------------------------------------------------------ the form of a session's payload
 
 @pytest.fixture
 def saved_state_session(session_run, tmp_path, monkeypatch):
     """ecld-run of mode session in a project named demo whose backend
-    defines hello and whose .config.json keeps saved state (`enabled`)."""
+    defines hello and whose .config.json keeps saved state (`enabled`) and
+    names `network`."""
     (tmp_path / "src" / "serverless").mkdir(parents=True)
     (tmp_path / "src" / "serverless" / "backend.py").write_text('def hello(msg="World"):\n    return "Hello " + msg\n',
                                                                 encoding="utf-8")
 
-    def ecld_run_over(payload, *argv, enabled=True, mode="session"):
+    def ecld_run_over(payload, *argv, enabled=True, mode="session", network="BLOXBERG_TESTNET"):
         (tmp_path / ".config.json").write_text(json.dumps({
-            "PROJECT_NAME": "demo", "BLOCKCHAIN_NETWORK": "BLOXBERG_TESTNET", "ESR": {"enabled": enabled}}),
+            "PROJECT_NAME": "demo", "BLOCKCHAIN_NETWORK": network, "ESR": {"enabled": enabled}}),
             encoding="utf-8")
         _Runner.calls = []
         _Session.plan = {}
         session_run.keys.clear()
         sends = ["--send", "x"] if mode == "session" else []
-        return run.main(["--network", "BLOXBERG_TESTNET", "--ipfs", IPFS, "--mode", mode, *sends, *argv, payload])
+        return run.main(["--network", network, "--ipfs", IPFS, "--mode", mode, *sends, *argv, payload])
     ecld_run_over.keys = session_run.keys
     return ecld_run_over
 
@@ -261,11 +262,17 @@ def test_in_mode_task_a_session_s_assignment_ends_over_the_task_s_form(saved_sta
     assert capsys.readouterr().err == f"ecld-run: {run.NOT_ONE_CALL}\n" and _Runner.calls == []
 
 
-def test_without_saved_state_with_another_securelock_or_without_a_config_a_script_is_sent(saved_state_session,
-                                                                                         tmp_path):
+def test_on_an_unsafe_network_without_saved_state_with_another_securelock_or_without_a_config_a_script_is_sent(
+        saved_state_session, tmp_path, monkeypatch, capsys):
     script = "import os\nhello('x')\n"
-    assert saved_state_session(script, enabled=False) == 0 and _named("run_session")[0][4] == script
+    unsafe_row_with_addresses(monkeypatch)
+    assert saved_state_session(script, enabled=False, network="BLOXBERG_TESTNET_UNSAFE") == 0
+    assert _named("run_session")[0][4] == script
     assert saved_state_session(script, "--securelock", "other") == 0 and _named("run_session")[0][2] == "other"
+    capsys.readouterr()
+    for enabled, network in ((False, "BLOXBERG_TESTNET"), (True, "BLOXBERG_TESTNET_UNSAFE")):
+        assert saved_state_session(script, enabled=enabled, network=network) == 2, network
+        assert capsys.readouterr().err == f"ecld-run: {run.SESSION_FORM}\n" and _Runner.calls == []
     (tmp_path / ".config.json").unlink()
     _Runner.calls = []
     assert run.main(["--network", "BLOXBERG_TESTNET", "--securelock", "demo", "--ipfs", IPFS, "--mode", "session",

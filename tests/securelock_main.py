@@ -2,17 +2,20 @@
 harness of the tests that run the whole securelock
 (test_f_log_confidentiality.py, test_f_securelock_mark.py).
 
-securelock.py.tmpl is rendered for a CAS network with no ValidatorRegistry
-baked and with its key taken as a CAS-provisioned build takes it
-(provisioned_without_registry), so it loads the key, the certificate and its
-suite-2 seed from the session paths, which the harness maps to files of its
-own, runs no CAS check, reads the trustedzone's key set on the -unsafe road
-(K1 to K5); or, for a build that signs its own certificate, rendered as it
-stands, its key-generation module the stand-in KeyModule. It is executed as
-__main__ with stand-ins for web3 (the answers of one order: the release's
-PoX with the order, its request's stamp and the request's DORequestData log
-of suite 2's strings, and the Image Registry with the trustedzone's key
-set), swift_stream_service (esr_local's MemSwift, which plays the
+securelock.py.tmpl is rendered as a build of the road of the CAS session
+(build_road): its ValidatorRegistry cas_answers.VALIDATORS baked, so it
+loads the key, the certificate and its suite-2 seed from the session paths,
+which the harness maps to files of its own, checks the CAS against the
+stand-ins of tests/cas_answers.py (the three variables of the session's
+environment, the ValidatorRegistry's and its key store's calls, the member's
+port) and reads the trustedzone's key set on the attested road (K1 to K7);
+or, for a build that signs its own certificate, rendered with no
+ValidatorRegistry, its key-generation module the stand-in KeyModule. It is
+executed as __main__ with stand-ins for web3 (the answers of one order: the
+release's PoX with the order, its request's stamp and the request's
+DORequestData log of suite 2's strings, and the Image Registry with the
+trustedzone's key set and its session name), swift_stream_service
+(esr_local's MemSwift, which plays the
 trustedzone of the hand-over of suite 2: it holds task.securelock sealed to
 the securelock's key, its seven members with the request digest key
 REQUEST_KEY, opens the ready object the securelock writes and then
@@ -30,6 +33,7 @@ import collections
 import ctypes
 import gc
 import hashlib
+import importlib
 import json
 import logging
 import os
@@ -48,6 +52,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
+from tests import cas_answers
 from tests.f_session_support import SRC, load_modules, stage_backend
 from tests.litvm_checkout import suite2_spec
 from tests.request_digest import request_digest, request_digest_key
@@ -393,28 +398,16 @@ def captured(capsys):
         out.text = "\n".join([written.out, written.err, *records.texts])
 
 
-# The template's line that decides whether the build's key is the CAS
-# session's: a build that bakes a ValidatorRegistry.
-CAS_PROVISIONED = "    cas_provisioned = bool(validator_registry) and not validator_registry.startswith('__')\n"
 # The template's line its main block begins on.
 MAIN_GUARD = "if __name__ == '__main__':\n"
 
 
-def provisioned_without_registry(source):
-    """The rendered template `source` with its key taken from the session
-    paths whether or not a ValidatorRegistry is baked: with none, the main
-    block loads the session's key, certificate and seed and runs no CAS
-    check. The line is the template's once, else AssertionError."""
-    assert source.count(CAS_PROVISIONED) == 1, "the template decides the key's road on one line"
-    return source.replace(CAS_PROVISIONED, "    cas_provisioned = True\n")
-
-
 def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, inputs=(), config_text=None,
              request_session=None, clock=CLOCK, flip=(), checksums=None, later=None, refuse=None,
-             failing_checks=None, chain=None, validator_registry="", environment=None, declared=(0, 0),
-             hold_beats=False, busy_wait=None, task_order=ORDER_ID, self_signing=False, before_start=None,
-             watch_key=False, backend=None, unemptied=(), uncaught=False, vector=None, task=None, with_class=None,
-             seek=None):
+             failing_checks=None, chain=None, validator_registry=None, cas=True, environment=None,
+             declared=(0, 0), hold_beats=False, busy_wait=None, task_order=ORDER_ID, self_signing=False,
+             before_start=None, watch_key=False, backend=None, unemptied=(), uncaught=False, vector=None, task=None,
+             with_class=None, seek=None, network_type="testnet", env_lines=()):
     """The template's securelock run as __main__ over one order: `payload`
     and `input_data` sealed under Kf as the trustedzone hands them over once
     the securelock's ready object opened, the order's metadata their
@@ -433,8 +426,16 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     number of its first presence checks that raise ConnectionError. `chain`
     maps a contract's address to calls (name: function) that stand beside
     or in the place of the order's; `validator_registry` is the
-    ValidatorRegistry the template bakes, none where empty; `environment`
-    holds variables of the process environment of the run; `declared` the
+    ValidatorRegistry the template bakes, none where empty, and where None
+    cas_answers.VALIDATORS, or none where `self_signing`; where `cas` and a
+    ValidatorRegistry is baked the CAS check is answered by the stand-ins of
+    tests/cas_answers.py (the session's three variables in the process
+    environment, the calls of VALIDATORS and of its key
+    store, the member's port, and the session name of the trustedzone's
+    image); `network_type` the network type the template bakes;
+    `env_lines` lines of the bucket's .env after its ETNY_ORDER_ID line;
+    `environment` holds variables of the process environment of the run,
+    over those of the CAS session; `declared` the
     commits and new keys task.securelock declares; where `hold_beats` the
     store answers no put of the heartbeat until the program calls
     record_program_start(); `busy_wait` the probe's BUSY_BEAT_WAIT_SECONDS
@@ -526,6 +527,13 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
         derived_held.append((when, [holders_of(derived, index) for index in range(len(derived))]))
     for name in ("models", "log_text", "answered", "bounded_http", "chain_rpc"):
         monkeypatch.delitem(sys.modules, name, raising=False)
+    registry = validator_registry if validator_registry is not None else (
+        "" if self_signing else cas_answers.VALIDATORS)
+    answers_cas = cas and bool(registry)
+    if answers_cas:
+        # The module the template imports, its member's port the stand-in.
+        monkeypatch.setattr(importlib.import_module("bounded_http"), "exchange",
+                            cas_answers.Member(["quote"] * 4).exchange)
     monkeypatch.setattr(mods["etny_session_exec"], "TICK_SECONDS", 0.02)
     monkeypatch.setattr(mods["securelock_probe"], "HEARTBEAT_PERIOD_SECONDS", 0.02)
     monkeypatch.setattr(mods["securelock_probe"], "IDLE_TAIL_SECONDS", 0.04)
@@ -538,7 +546,7 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     for name in ("ESR_CONTRACT_ADDRESS", "ECAS_CAS_QUOTE", "ECAS_ATTEST_SESSION", "ECAS_ENCLAVE_NONCE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("ETNY_ORDER_ID", str(order_id))
-    for name, value in (environment or {}).items():
+    for name, value in dict(cas_answers.environment() if answers_cas else {}, **(environment or {})).items():
         monkeypatch.setenv(name, value)
 
     if vector is not None:
@@ -632,7 +640,8 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
 
     started = threading.Event()
     store = _Trustedzone()
-    store._store[f"{BUCKET}/.env"] = b"ETNY_ORDER_ID=%d\n" % order_id
+    store._store[f"{BUCKET}/.env"] = b"ETNY_ORDER_ID=%d\n" % order_id + "".join(
+        f"{line}\n" for line in env_lines).encode("utf-8")
     store._store[f"{BUCKET}/task.securelock"] = task_envelope
     program_starts = []
 
@@ -661,8 +670,13 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
             "getLatestTrustedZoneImageCertPublicKey":
                 lambda name, version: ("QmTrustedzone", TZ_CERT.decode("ascii"), "QmCompose"),
             "trustedZoneImageKeySet": lambda image_hash, suite: key_set.build_value(tz_public, 1),
+            "getTrustedZoneImageSession": lambda image_hash: cas_answers.TRUSTEDZONE_SESSION,
         },
     }
+    if answers_cas:
+        answers[registry] = cas_answers.registry_calls()
+        answers[cas_answers.KEY_STORE] = cas_answers.key_store_calls(
+            key_set, lambda: answers[REGISTRY]["trustedZoneImageKeySet"]("QmTrustedzone", key_set.SUITE))
     for address, calls in (chain or {}).items():
         answers[address] = dict(answers.get(address, {}), **calls)
 
@@ -708,11 +722,9 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
         raise SystemExit(code)
 
     source = TEMPLATE.read_text(encoding="utf-8")
-    for token, value in dict(RENDERED, __VALIDATOR_REGISTRY_ADDRESS__=validator_registry,
+    for token, value in dict(RENDERED, __VALIDATOR_REGISTRY_ADDRESS__=registry, __NETWORK_TYPE__=network_type,
                              __SMART_CONTRACT_ADDRESS__=pox, __CHAIN_ID__=str(chain_id)).items():
         source = source.replace(token, value)
-    if not self_signing:
-        source = provisioned_without_registry(source)
     if with_class is not None:
         assert source.count(MAIN_GUARD) == 1, "the template's main block begins on one line"
         source = source.replace(MAIN_GUARD, "with_class(EtnySecureLock)\n" + MAIN_GUARD)

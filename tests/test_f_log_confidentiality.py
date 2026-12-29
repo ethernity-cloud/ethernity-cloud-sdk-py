@@ -23,7 +23,9 @@ while the template's securelock runs as its __main__ block:
   - the uncaught-exception hooks the template installs.
 
 The template runs over one order through tests/securelock_main.py's
-run_main, whose store plays the trustedzone of the hand-over of suite 2. No
+run_main, whose store plays the trustedzone of the hand-over of suite 2; a
+run whose payload is a script on a build that signs its own certificate
+(_run), the identity key it derives held to the rule as the session's is. No
 key of the hand-over (the seed, the PSK, Kf, Kb, the request digest key) is
 written either, nor a digest of the payload, of the input or of the result,
 of which one line tells the code and the length, and of the mark of the
@@ -58,7 +60,9 @@ SECRETS = (PAYLOAD_MARK, INPUT, RESULT, CODE, SESSION_INPUT, SESSION_OUTPUT, CHA
 def _assert_nothing_of(run, secrets, what):
     for secret in secrets:
         assert secret not in run.text, f"{what}: {secret} is written"
-    for line in KEY_TEXT:
+    derived = tuple(line for key in getattr(run, "derived", ()) for line in key.decode("ascii").splitlines()
+                    if not line.startswith("-----"))
+    for line in KEY_TEXT + derived:
         assert line not in run.text, f"{what}: the identity key is written"
 
 
@@ -68,9 +72,11 @@ SESSION_CONFIG = {"order_id": ORDER_ID, "close_after_seconds": 1, "max_messages"
 def _run(monkeypatch, capsys, tmp_path, payload, input_data=INPUT, session=None, inputs=(), config_text=None):
     """run_main over one order of `payload` and `input_data`, with
     `session` (a session.config, or `config_text` as its plain text) a
-    session whose inputs are `inputs`."""
+    session whose inputs are `inputs`, on a build that signs its own
+    certificate, where a payload runs as a script; the identity key it
+    derives is recorded (run.derived)."""
     return run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=session, inputs=inputs,
-                    config_text=config_text)
+                    config_text=config_text, self_signing=True, watch_key=True)
 
 
 def _result_line(code, text):
@@ -290,7 +296,7 @@ def test_a_refused_payload_is_logged_without_its_text_and_without_the_parser_s_m
     _assert_nothing_of(run, _secrets_of(run), "a refused payload")
     assert run.code == "5" and parser.value.msg not in run.text
     assert [m for m in run.messages if m.startswith("payload refused")] == [
-        "payload refused: it is not of the form a dApp that keeps saved state takes"]
+        "payload refused: it is not of the form this securelock takes"]
 
 
 def test_a_payload_with_an_escape_python_does_not_know_writes_no_line_and_raises_no_warning(monkeypatch, capsys,

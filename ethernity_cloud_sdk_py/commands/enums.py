@@ -322,6 +322,23 @@ class BlockchainNetworks(Enum):
         return bool(SESSION_REGISTRY_ADDRESSES.get(self.name, ""))
 
     @property
+    def signs_own_certificate(self):
+        """Whether the securelock of this network signs its own certificate,
+        from the two values the build bakes into it (its network type and
+        its ValidatorRegistry, get_validator_registry_address): type testnet
+        and no ValidatorRegistry, the securelock's build_road
+        ROAD_SELF_SIGNED."""
+        return self.network_type == "testnet" and not VALIDATOR_REGISTRY_ADDRESSES.get(self.name, "")
+
+    def runs_scripts(self, saved_state):
+        """Whether a dApp of this network runs its payload as a script: where
+        its securelock signs its own certificate (signs_own_certificate) and
+        the dApp keeps no saved state (`saved_state` false). Every other
+        dApp's payload is one call of a function of its backend, or a
+        session's one assignment (payload_form)."""
+        return self.signs_own_certificate and not saved_state
+
+    @property
     def is_unsafe(self):
         """Whether this is an -unsafe variant (UNSAFE_NETWORKS): no CAS, the
         securelock registered as <project>-unsafe, and no LAS in its compose."""

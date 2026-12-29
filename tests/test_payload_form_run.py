@@ -54,17 +54,18 @@ def record(*args, **kwargs):
 '''
 
 
-def _executor(monkeypatch, directory, source, registry=ESR, state=True):
+def _executor(monkeypatch, directory, source, registry=ESR, state=True, scripts=False):
     """The securelock's modules loaded anew over a backend of `source`
     staged under `directory`, with ESR_CONTRACT_ADDRESS `registry` (none
-    where None), and with esr_local's emulation of the state module
+    where None), the executor told that a script runs where `scripts`
+    (load_modules), and with esr_local's emulation of the state module
     installed where `state`."""
     stage_backend(monkeypatch, directory, source)
     if registry is None:
         monkeypatch.delenv("ESR_CONTRACT_ADDRESS", raising=False)
     else:
         monkeypatch.setenv("ESR_CONTRACT_ADDRESS", registry)
-    mods = load_modules(monkeypatch)
+    mods = load_modules(monkeypatch, scripts=scripts)
     if state:
         mods["esr_local"].install(mods["ecld_state"], caller=CALLER, file_prefix=None)
     return mods
@@ -102,8 +103,9 @@ DOCUMENTED = [
 def test_a_documented_payload_inside_the_form_runs_as_the_script_of_the_same_text_runs(
         monkeypatch, tmp_path, fixed_nonces, source, payload):
     formed = _ran(_executor(monkeypatch, tmp_path / "form", source), payload)
-    script = _ran(_executor(monkeypatch, tmp_path / "script", source, registry=None), payload)
-    assert formed == script and formed[0] == 0
+    script = _ran(_executor(monkeypatch, tmp_path / "script", source, registry=None, scripts=True), payload)
+    formed_unnamed = _ran(_executor(monkeypatch, tmp_path / "unnamed", source, registry=None), payload)
+    assert formed == script == formed_unnamed and formed[0] == 0
 
 
 def test_the_function_is_called_with_the_literal_values_and_nothing_of_the_payload_is_evaluated(
@@ -378,8 +380,14 @@ def test_the_form_follows_the_first_answer_in_both_directions(monkeypatch, capsy
     assert seen["answer"] == ESR and (run.code, run.result) == ("5", REFUSED) and _calls() == []
     before_start, seen = _asked_then(lambda: monkeypatch.setenv("ESR_CONTRACT_ADDRESS", ESR))
     (tmp_path / "unnamed").mkdir()
-    run = run_main(monkeypatch, capsys, tmp_path / "unnamed", SCRIPT, "", backend=RECORDING, before_start=before_start)
+    run = run_main(monkeypatch, capsys, tmp_path / "unnamed", SCRIPT, "", backend=RECORDING, before_start=before_start,
+                   self_signing=True)
     assert seen["answer"] == "" and run.code == "0" and run.program_starts and _calls() == [("hello", "x")]
+    before_start, seen = _asked_then(lambda: monkeypatch.setenv("ESR_CONTRACT_ADDRESS", ESR))
+    (tmp_path / "session").mkdir()
+    run = run_main(monkeypatch, capsys, tmp_path / "session", SCRIPT, "", backend=RECORDING, before_start=before_start)
+    assert seen["answer"] == "" and (run.code, run.result) == ("5", REFUSED) and _calls() == []
+    assert not seen["mods"]["ecld_state"].configured()
 
 
 def test_a_start_that_names_a_value_that_is_no_address_enforces_the_form_with_no_state_module_configured(

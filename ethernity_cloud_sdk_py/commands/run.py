@@ -8,17 +8,18 @@ runner (ethernity_cloud_runner_py.EthernityCloudRunner) end to end: encrypt
 the payload, add the request on chain, hand its files to the IPFS API --ipfs
 names, wait for a node to process it, download and decrypt the result.
 
-Where the project keeps saved state (.config.json ESR.enabled) and the
-securelock is the project's own (no --securelock, or the name ecld-run takes
-without it), the payload is held to the form of the securelock's
-payload_form with the names the text of src/serverless/backend.py gives: a
-task's is one call of a function of the backend, or of the SDK's result and
-read calls, with literal values; a session's is the one assignment of its
-input handler, ecld.on_input = handler. A payload outside it ends ecld-run
-with status 2 before a key is asked for and before anything is read from the
-chain or sent (NOT_ONE_CALL, SESSION_FORM). The backend is not loaded.
-Without saved state, or with --securelock of another dApp, the payload is
-sent as given.
+Where the securelock is the project's own (no --securelock, or the name
+ecld-run takes without it), the payload is held to the form of the
+securelock's payload_form with the names the text of
+src/serverless/backend.py gives: a task's is one call of a function of the
+backend, or of the SDK's result and read calls, with literal values; a
+session's is the one assignment of its input handler, ecld.on_input =
+handler. A payload outside it ends ecld-run with status 2 before a key is
+asked for and before anything is read from the chain or sent (NOT_ONE_CALL,
+SESSION_FORM). The backend is not loaded. On a project whose .config.json
+keeps no saved state, run on a network whose securelock signs its own
+certificate (BlockchainNetworks.runs_scripts), and with --securelock of
+another dApp, the payload is sent as given.
 
 Where ecld-test answers "does my CALL work?", ecld-run answers "does it work on
 the network, on the enclave I published?" -- it costs gas and needs a funded
@@ -77,7 +78,7 @@ Before a key is asked for a session's run is refused with two of --close,
 where it is to end its session, with more inputs than the schema gives
 session.expectedInputs at the most, with more input rows than the request
 buys (relays/h x durationHours, one kept for the close row), and outside a
-session's form of payload_form on a dApp that keeps saved state. The
+session's form of payload_form where the payload is held to it. The
 runner's lines of INFO and above are printed as a session's run goes
 (_RunnerLines); what an end bills is the runner's to say. Once the handle
 is made the order's line names the order, and the note of a run of mode
@@ -164,11 +165,11 @@ from ethernity_cloud_sdk_py.commands.pynithy.local_kubo import exit_on_interrupt
 SECURELOCK_PROTOCOL_VERSION = "v3"
 
 # The lines of a session's run, each written as `ecld-run: <text>` on the
-# error output. A session's payload outside the form on a dApp that keeps
-# saved state; inputs the rows the request buys do not take, the close row's
+# error output. A session's payload outside the form where the payload is
+# held to it; inputs the rows the request buys do not take, the close row's
 # place kept among them; more inputs than a session takes.
-SESSION_FORM = ("this dApp keeps saved state: a session's payload names its input handler, a function of "
-                "src/serverless/backend.py: ecld.on_input = handler. Nothing was sent.")
+SESSION_FORM = ("this dApp takes a payload of one form: a session's payload names its input handler, a function "
+                "of src/serverless/backend.py: ecld.on_input = handler. Nothing was sent.")
 ROWS_BOUGHT = ("the inputs given and the place kept for the close row need more input rows than this request buys: "
                "{k} + 1 against {r} x {h} = {n} in each direction. Raise --relays-per-hour or, where it is not "
                "given, --expected-inputs. Nothing was sent.")
@@ -272,9 +273,9 @@ ATTACH_HANDLE_CALLS = HANDLE_CALLS + ("handles",)
 # makes no end makes close(wait=True) after one.
 NO_INPUT_REASONS = ("terminated", "closed", "program-ended")
 
-# The end of a run of a dApp that keeps saved state whose payload is outside
-# the form (payload_form).
-NOT_ONE_CALL = ("this dApp keeps saved state: its payload is one call of a function of src/serverless/backend.py, "
+# The end of a run whose payload is held to the form (payload_form) and is
+# outside it.
+NOT_ONE_CALL = ("this dApp takes a payload of one form: one call of a function of src/serverless/backend.py, "
                 "or of the SDK's result and read calls, with literal values, as in hello(\"World\"). "
                 "Nothing was sent.")
 # The backend whose text gives the names a payload may call.
@@ -1033,8 +1034,8 @@ def build_parser():
                     "or list the session requests of this wallet whose order is processing (--sessions). A "
                     "request costs gas and needs a funded key. Local sibling: ecld-test.",
     )
-    parser.add_argument("code", nargs="*", help="payload, e.g. 'hello(\"World\")': on a project that keeps saved "
-                        "state one call of a backend function with literal values, else a script")
+    parser.add_argument("code", nargs="*", help="payload, e.g. 'hello(\"World\")': one call of a backend function "
+                        "with literal values (a script on a project of an unsafe network without saved state)")
     parser.add_argument("--file", "-f", help="read the payload from a file instead")
     parser.add_argument("--input", "-i", dest="input_file",
                         help="file whose content becomes a task's input dataset, ___etny_data_set___ (a session "
@@ -1318,7 +1319,10 @@ def main(argv=None):
     # is to leave it open: keepOpen, and neither --close nor --terminate.
     if session and not sends and (args.close or args.terminate or not run_execution["session"]["keepOpen"]):
         parser.error(NO_SEND)
-    own_form = cfg is not None and cfg.saved_state() and _own_securelock(args.securelock, member, project)
+    # The payload of the project's own securelock is held to the form but on
+    # a project that runs scripts on the run's network (runs_scripts).
+    own_form = _own_securelock(args.securelock, member, project) and not (
+        cfg is not None and member is not None and member.runs_scripts(cfg.saved_state()))
     relays_per_hour = _relays_per_hour(args, run_execution)
     if session:
         refused = _rows_refusal(len(sends), relays_per_hour, run_execution["durationHours"])

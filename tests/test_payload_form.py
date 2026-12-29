@@ -15,6 +15,7 @@ import sys
 import pytest
 
 from tests.f_session_support import SRC
+from tests.litvm_checkout import suite2_spec
 
 ROOT = SRC.parents[5]
 FORM_FILE = SRC / "payload_form.py"
@@ -290,6 +291,15 @@ def test_the_bounds_are_the_module_s_three_constants_each_on_one_line():
     assert "PAYLOAD_TEXT_MAX_BYTES = 65536" in lines
     assert "PAYLOAD_NESTING_MAX = 32" in lines
     assert (form.PAYLOAD_TEXT_MAX_BYTES, form.PAYLOAD_NESTING_MAX) == (65536, 32)
+
+
+def test_the_refusal_s_text_and_the_two_bounds_are_the_rules_members():
+    handover = suite2_spec("handover.json")
+    assert (handover["texts"]["payloadNotCall"]["code"], handover["texts"]["payloadNotCall"]["text"]) == (
+        5, form.PAYLOAD_REFUSED_TEXT)
+    rule = handover["securelock"][6]
+    assert f"more than {form.PAYLOAD_TEXT_MAX_BYTES:,} bytes of UTF-8" in rule
+    assert f"more than {form.PAYLOAD_NESTING_MAX} brackets, braces and parentheses open at once" in rule
 
 
 def test_the_module_imports_no_module_of_the_securelock():

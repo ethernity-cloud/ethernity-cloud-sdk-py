@@ -1,7 +1,8 @@
 """The mark of the program's start at the securelock (pox-smart-contract-litvm
 spec/handover.json at SOURCE_COMMIT: clock, started, securelock; vectors
 sequence), through the template's securelock run as its __main__ block over
-one order (tests/securelock_main.py) and the session executor over FakeApp
+one order (tests/securelock_main.py), a build that signs its own certificate
+whose payload is a script, and the session executor over FakeApp
 (tests/f_session_support.py): no program code runs before the store took
 the mark, a put the store refuses made again with the same bytes; the mark
 the clock's bytes under Kb at counter 0, the result at 1 and its code at 2;
@@ -47,7 +48,9 @@ def sha(data):
 
 
 def _run(monkeypatch, capsys, tmp_path, payload=RECORDING, input_data=INPUT, **options):
-    return run_main(monkeypatch, capsys, tmp_path, payload, input_data, **options)
+    """run_main of `payload`, a script, on a build that signs its own
+    certificate, where a payload runs as a script."""
+    return run_main(monkeypatch, capsys, tmp_path, payload, input_data, self_signing=True, **options)
 
 
 def _puts(run, name):
@@ -271,7 +274,7 @@ COMMITTING = ('from ecld_state import StateRegistry\nStateRegistry().commit("k",
 
 
 def test_an_ecld_test_run_calls_the_program_without_a_mark(monkeypatch):
-    local_api = load_modules(monkeypatch)["local_api"]
+    local_api = load_modules(monkeypatch, scripts=True)["local_api"]
     caller = "0x" + "11" * 20
     assert local_api._install_esr(default_caller=caller, persist=False)
     response = local_api.run_task(COMMITTING, None, caller=caller)

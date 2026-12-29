@@ -2,15 +2,17 @@
 
 Executes the code string against the project's src/serverless/backend.py using
 the SAME vendored executor (etny_exec.py) that ecld-build bakes into the
-securelock enclave, with the same TaskStatus codes. Where the project keeps
-saved state (.config.json ESR.enabled) the payload is held to the form the
-securelock holds it to: one call of a function of the backend, or of the
-SDK's result and read calls, with literal values (payload_form); a payload
-outside it ends with task code 5. ecld-test then names the local emulation's
-state registry in ESR_CONTRACT_ADDRESS for its own process where the
-environment holds none, and runs a plain task alone. Where the project keeps
-no saved state the payload runs as a script, with the ___etny_result___ /
-___etny_data_set___ globals.
+securelock enclave, with the same TaskStatus codes, and runs a plain task
+alone. The payload is held to the form the securelock holds it to: one call
+of a function of the backend, or of the SDK's result and read calls, with
+literal values (payload_form); a payload outside it ends with task code 5.
+On a project of a network whose securelock signs its own certificate that
+keeps no saved state (BlockchainNetworks.runs_scripts) ecld-test tells the
+executor that a script runs, as that securelock does, and the payload runs as
+a script, with the ___etny_result___ / ___etny_data_set___ globals. Where the
+project keeps saved state (.config.json ESR.enabled) ecld-test names the
+local emulation's state registry in ESR_CONTRACT_ADDRESS for its own process
+where the environment holds none.
 
 This validates the CALL — function names, arguments, result wiring — before a
 single on-chain request is paid for. It does not validate SGX attestation,
@@ -65,8 +67,8 @@ VENDORED_EXEC = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "commands", "pynithy", "build", "securelock", "src", "etny_exec.py",
 )
-# The securelock's form of a payload on a start that keeps saved state,
-# beside the executor; ecld-run and ecld-build load it by this path.
+# The securelock's form of a payload, beside the executor; ecld-run and
+# ecld-build load it by this path.
 PAYLOAD_FORM = os.path.join(os.path.dirname(VENDORED_EXEC), "payload_form.py")
 # The local emulation, beside the securelock's sources: esr_local and
 # local_api, imported by name with those sources.
@@ -100,13 +102,34 @@ def _saved_state_on():
         return False
 
 
+def _scripts_run():
+    """Whether the project of the current directory runs its payload as a
+    script (BlockchainNetworks.runs_scripts): its .config.json names a
+    network of this release (BLOCKCHAIN_NETWORK) whose securelock signs its
+    own certificate, and saved state is off; False where the directory
+    holds no .config.json, it does not load or it names no network of this
+    release."""
+    if not os.path.isfile(".config.json"):
+        return False
+    try:
+        from ethernity_cloud_sdk_py.commands.config import Config
+        from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
+        cfg = Config(".config.json")
+        cfg.load()
+        member = BlockchainNetworks.member_of(cfg.read("BLOCKCHAIN_NETWORK"))
+        return member is not None and member.runs_scripts(cfg.saved_state())
+    except Exception:
+        return False
+
+
 def _name_local_registry():
     """On a project that keeps saved state, where the process's environment
     holds no ESR_CONTRACT_ADDRESS, sets it to the registry the local
     emulation configures the state module with (esr_local.LOCAL_REGISTRY),
-    so that the executor holds the payload to the form. The environment is
-    changed in no other way: a value the shell set, an empty one among them,
-    stands."""
+    so that the executor's start names a state registry
+    (etny_exec.named_state_registry) as the start of the project's
+    securelock does. The environment is changed in no other way: a value
+    the shell set, an empty one among them, stands."""
     if not _saved_state_on() or STATE_REGISTRY_VARIABLE in os.environ:
         return
     if LOCAL_DIR not in sys.path:
@@ -233,6 +256,8 @@ def _serve(project_src, host, port, caller=None):
     sys.path.insert(0, vendored_dir)
     _name_local_registry()
     import local_api  # noqa: E402  (resolved from commands/local)
+    if _scripts_run():
+        local_api.etny_exec.let_scripts_run()
 
     backend_path = os.path.join(project_src, "serverless", "backend.py")
     if os.path.isfile(backend_path):
@@ -251,9 +276,9 @@ def main(argv=None):
         prog="ecld-test",
         description="Run a payload locally with the enclave's own executor (no SGX, no gas).",
     )
-    parser.add_argument("code", nargs="*", help="payload, e.g. 'hello(\"World\")': on a project that keeps saved "
-                        "state one call of a backend function with literal values, else a script — or the "
-                        "subcommand 'serve'")
+    parser.add_argument("code", nargs="*", help="payload, e.g. 'hello(\"World\")': one call of a backend function "
+                        "with literal values (a script on a project of an unsafe network without saved state) — or "
+                        "the subcommand 'serve'")
     parser.add_argument("--file", "-f", help="read the payload from a file instead")
     parser.add_argument("--input", "-i", dest="input_file", help="file whose content becomes ___etny_data_set___")
     parser.add_argument("--input-text", dest="input_text", help="literal string for ___etny_data_set___")
@@ -307,6 +332,8 @@ def main(argv=None):
 
     _name_local_registry()
     executor = _load_enclave_executor(project_src)
+    if _scripts_run():
+        executor.let_scripts_run()
 
     # ESR emulation ON by default so a state-using backend runs locally exactly
     # as it would in an ESR-enabled enclave (no chain, node, or SGX): the task

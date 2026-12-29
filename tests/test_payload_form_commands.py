@@ -1,14 +1,17 @@
-"""The commands on a project that keeps saved state (.config.json
-ESR.enabled): ecld-test and the local test API (`ecld-test serve`) hold a
-payload to the securelock's form where it is on, naming the local
-emulation's registry in ESR_CONTRACT_ADDRESS for their own process where the
-environment holds none, and run a script where it is off, and ecld-test
-says of a program that fails that its order is paid as run; ecld-build prints
-the names of the backend's text a payload may call, the SDK's calls and the
-form, a warning where the text gives none and one for an ECLD_TEST_CODE
-outside the form; the form's module is the one file src/payload_form.py the
-securelock's root and the commands load. ecld-run's check is held in
-tests/test_run_task.py. No chain, no docker, no port."""
+"""The commands and the securelock's form of a payload: ecld-test and the
+local test API (`ecld-test serve`) hold a payload to the form, naming the
+local emulation's registry in ESR_CONTRACT_ADDRESS for their own process
+where the project keeps saved state (.config.json ESR.enabled) and the
+environment holds none, and run a script on a project of a network whose
+securelock signs its own certificate that keeps no saved state
+(BlockchainNetworks.runs_scripts) alone, and ecld-test says of a program
+that fails that its order is paid as run; ecld-build prints, where the
+payload is held to the form, the names of the backend's text a payload may
+call, the SDK's calls and the form, a warning where the text gives none and
+one for an ECLD_TEST_CODE outside the form; the form's module is the one
+file src/payload_form.py the securelock's root and the commands load.
+ecld-run's check is held in tests/test_run_task.py. No chain, no docker, no
+port."""
 import ast
 import json
 import os
@@ -17,6 +20,7 @@ import sys
 
 import pytest
 
+from ethernity_cloud_sdk_py.commands import enums
 from ethernity_cloud_sdk_py.commands import test as ecld_test
 from ethernity_cloud_sdk_py.commands.config import Config
 from ethernity_cloud_sdk_py.commands.pynithy import build
@@ -34,7 +38,8 @@ REFUSED = "PAYLOAD_NOT_DEFINED: the payload is not one call of a backend functio
 def project(monkeypatch, tmp_path):
     """A hello-world project in tmp_path, the CWD, the securelock's modules
     out of sys.modules, sys.path and ESR_CONTRACT_ADDRESS put back after the
-    test; keeps(enabled) writes its .config.json."""
+    test; keeps(enabled, network) writes its .config.json, its
+    BLOCKCHAIN_NETWORK `network` where one is given."""
     shutil.copytree(TEMPLATE, tmp_path / "src" / "serverless")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("ECLD_TEST_CALLER", CALLER)
@@ -45,9 +50,11 @@ def project(monkeypatch, tmp_path):
                  "serverless.backend"):
         monkeypatch.delitem(sys.modules, name, raising=False)
 
-    def keeps(enabled):
-        (tmp_path / ".config.json").write_text(json.dumps({"PROJECT_NAME": "demo", "ESR": {"enabled": enabled}}),
-                                               encoding="utf-8")
+    def keeps(enabled, network=None):
+        settings = {"PROJECT_NAME": "demo", "ESR": {"enabled": enabled}}
+        if network is not None:
+            settings["BLOCKCHAIN_NETWORK"] = network
+        (tmp_path / ".config.json").write_text(json.dumps(settings), encoding="utf-8")
     return keeps
 
 
@@ -69,23 +76,36 @@ def test_ecld_test_holds_a_payload_to_the_form_where_saved_state_is_on(project, 
         assert status == 1 and "task code: 5 (PAYLOAD_NOT_DEFINED)" in out and repr(REFUSED) in out, payload
 
 
-def test_ecld_test_runs_a_script_where_saved_state_is_off_or_there_is_no_config(project, capsys, tmp_path):
-    for enabled in (False, None):
-        if enabled is None:
+SCRIPT = "import os\n___etny_result___(hello('x'))"
+
+
+def test_ecld_test_runs_a_script_on_a_project_of_an_unsafe_network_without_saved_state_alone(project, capsys,
+                                                                                              tmp_path):
+    project(False, "BLOXBERG_TESTNET_UNSAFE")
+    before = dict(os.environ)
+    status, out = _ecld_test(capsys, SCRIPT, "--expect", "Hello x")
+    assert status == 0 and dict(os.environ) == before
+    for network in ("BLOXBERG_TESTNET", None, "no .config.json"):
+        if network == "no .config.json":
             (tmp_path / ".config.json").unlink()
         else:
-            project(enabled)
-        before = dict(os.environ)
-        status, out = _ecld_test(capsys, "import os\n___etny_result___(hello('x'))", "--expect", "Hello x")
-        assert status == 0 and dict(os.environ) == before
+            project(False, network)
+        status, out = _ecld_test(capsys, SCRIPT)
+        assert status == 1 and "task code: 5 (PAYLOAD_NOT_DEFINED)" in out and repr(REFUSED) in out, network
+        status, out = _ecld_test(capsys, "___etny_result___(hello('x'))", "--expect", "Hello x")
+        assert status == 0 and dict(os.environ) == before, network
 
 
 def test_ecld_test_says_of_a_program_that_fails_that_its_order_is_paid_as_run(project, capsys, tmp_path):
     assert not (tmp_path / ".config.json").exists()
-    status, out = _ecld_test(capsys, "raise RuntimeError('boom')")
+    status, out = _ecld_test(capsys, "hello(1)")
     assert status == 1 and "task code: 4 (BASE_EXCEPTION)" in out
     assert "an order whose\nprogram fails is paid as run. Fix locally, then submit." in out
     assert "paid in full" not in out
+    project(False, "BLOXBERG_TESTNET_UNSAFE")
+    status, out = _ecld_test(capsys, "raise RuntimeError('boom')")
+    assert status == 1 and "task code: 4 (BASE_EXCEPTION)" in out
+    assert "an order whose\nprogram fails is paid as run. Fix locally, then submit." in out
 
 
 def test_a_shell_s_empty_state_registry_stands_and_ends_32(project, capsys, monkeypatch):
@@ -111,22 +131,27 @@ class _Server:
         _Server.answers.extend(local_api.run_task(payload) for payload in _Server.payloads)
 
 
-@pytest.mark.parametrize("enabled", [True, False])
-def test_the_local_api_holds_a_payload_to_the_form_where_saved_state_is_on(project, monkeypatch, enabled):
-    project(enabled)
+@pytest.mark.parametrize("enabled, network", [(True, None), (False, None), (False, "BLOXBERG_TESTNET"),
+                                              (True, "BLOXBERG_TESTNET_UNSAFE"), (False, "BLOXBERG_TESTNET_UNSAFE")],
+                         ids=["saved state", "no saved state", "no saved state on an attested network",
+                              "saved state on an unsafe network", "no saved state on an unsafe network"])
+def test_the_local_api_holds_a_payload_to_the_form_but_on_a_project_that_runs_scripts(project, monkeypatch, enabled,
+                                                                                      network):
+    project(enabled, network)
     import http.server
     monkeypatch.setattr(http.server, "ThreadingHTTPServer", _Server)
-    _Server.payloads, _Server.answers = ("import os\n___etny_result___(hello('x'))", 'hello("x")'), []
+    _Server.payloads, _Server.answers = (SCRIPT, 'hello("x")'), []
     assert ecld_test._serve(os.path.abspath("src"), "127.0.0.1", 0, caller=CALLER) == 0
     registry, script, call = _Server.answers
     assert registry == (LOCAL_REGISTRY if enabled else None)
-    assert (script["task_code"], script["result"]) == ((5, REFUSED) if enabled else (0, script["result"]))
+    runs = network == "BLOXBERG_TESTNET_UNSAFE" and not enabled
+    assert (script["task_code"], script["result"]) == ((0, script["result"]) if runs else (5, REFUSED))
     assert call["task_code"] == 0 and json.loads(call["result"])["data"] == "Hello x"
 
 
 # ------------------------------------------------------------------ ecld-build
 
-FIVE = ["Saved state is on: a payload of this dApp is one call of one of these functions, with literal values.",
+FIVE = ["A payload of this dApp is one call of one of these functions, with literal values.",
         "  of src/serverless/backend.py: {names}",
         "  of the SDK: ___etny_result___, ecld_result, ecld.result, esr_fetch, ecld.fetch, task_caller, esr_owner, "
         "esr_acl, esr_nonce",
@@ -142,24 +167,25 @@ SAMPLE_OUTSIDE = ('WARNING: ECLD_TEST_CODE is not a payload this dApp takes ("PA
 @pytest.fixture
 def build_project(monkeypatch, tmp_path):
     """The hello-world project in tmp_path, the CWD, without ECLD_BAKE and
-    ECLD_TEST_CODE; copy(saved_state, backend=None) copies its backend (or
-    `backend` in its place) to the build directory and answers the lines
-    printed."""
+    ECLD_TEST_CODE; copy(held, backend=None) copies its backend (or
+    `backend` in its place) to the build directory, its payload held to the
+    form where `held`, and answers the lines printed."""
     shutil.copytree(TEMPLATE, tmp_path / "src" / "serverless")
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv(build.BAKE_SETTING, raising=False)
     monkeypatch.delenv("ECLD_TEST_CODE", raising=False)
 
-    def copy(capsys, saved_state, backend=None):
+    def copy(capsys, held, backend=None):
         if backend is not None:
             (tmp_path / "src" / "serverless" / "backend.py").write_text(backend, encoding="utf-8")
         capsys.readouterr()
-        assert build.copy_backend_to_build_dir(tmp_path / "build", saved_state=saved_state) is True
+        assert build.copy_backend_to_build_dir(tmp_path / "build", held=held) is True
         return capsys.readouterr().out.splitlines()
     return copy
 
 
-def test_ecld_build_with_saved_state_on_prints_the_five_lines_with_the_backend_s_names(build_project, capsys):
+def test_ecld_build_where_the_payload_is_held_to_the_form_prints_the_five_lines_with_the_backend_s_names(
+        build_project, capsys):
     lines = build_project(capsys, True)
     at = lines.index(FIVE[0])
     assert lines[at:at + 5] == [FIVE[0], FIVE[1].format(names="hello")] + FIVE[2:]
@@ -183,7 +209,7 @@ def test_an_ecld_test_code_outside_the_form_gets_its_warning_and_the_build_goes_
     assert (SAMPLE_OUTSIDE in lines) is warned
 
 
-def test_with_saved_state_off_none_of_the_lines_is_printed(build_project, capsys, monkeypatch):
+def test_on_a_project_that_runs_scripts_none_of_the_lines_is_printed(build_project, capsys, monkeypatch):
     monkeypatch.setenv("ECLD_TEST_CODE", "import os")
     lines = build_project(capsys, False, backend="x = 1\n")
     assert not [line for line in lines if line in FIVE or line.startswith(("WARNING: ECLD", "WARNING: src"))
@@ -194,25 +220,29 @@ class _Stop(Exception):
     pass
 
 
-@pytest.mark.parametrize("enabled", [True, False])
-def test_ecld_build_passes_the_project_s_saved_state_to_the_copy_of_the_backend(build_project, monkeypatch, tmp_path,
-                                                                                enabled):
+@pytest.mark.parametrize("enabled, network, held", [
+    (True, "BLOXBERG_TESTNET", True), (False, "BLOXBERG_TESTNET", True), (False, "BLOXBERG_TESTNET_UNSAFE", False)])
+def test_ecld_build_holds_the_payload_of_every_project_to_the_form_but_one_that_runs_scripts(
+        build_project, monkeypatch, tmp_path, enabled, network, held):
     (tmp_path / ".config.json").write_text(json.dumps({
-        "PROJECT_NAME": "demo", "BLOCKCHAIN_NETWORK": "BLOXBERG_TESTNET", "DAPP_TYPE": "Pynithy",
+        "PROJECT_NAME": "demo", "BLOCKCHAIN_NETWORK": network, "DAPP_TYPE": "Pynithy",
         "MEMORY_TO_ALLOCATE": "1G", "ESR": {"enabled": enabled}}), encoding="utf-8")
     cfg = Config(tmp_path / ".config.json")
     cfg.load()
     monkeypatch.setattr(build, "config", cfg)
     monkeypatch.setattr(build, "get_docker_server_info", lambda: True)
+    # The unsafe row given the tag of the row beside it: this release
+    # publishes no trustedzone of it.
+    monkeypatch.setitem(enums.TRUSTEDZONE_TAGS, "BLOXBERG_TESTNET_UNSAFE", "bloxberg_testnet_pox20")
     seen = []
 
-    def copied(build_dir, saved_state=False):
-        seen.append(saved_state)
+    def copied(build_dir, held=False):
+        seen.append(held)
         raise _Stop
     monkeypatch.setattr(build, "copy_backend_to_build_dir", copied)
     with pytest.raises(_Stop):
         build.main()
-    assert seen == [enabled]
+    assert seen == [held]
 
 
 # ------------------------------------------------------------------ one file

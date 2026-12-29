@@ -89,6 +89,13 @@ release's.
   network) and the IoTeX testnet: their PoX 2.0 contracts are not in this
   release yet.
 
+The payload a dApp takes, one rule for every command and every securelock:
+a payload is one call of a function of the dApp's backend, or of the SDK's
+result and read calls, with literal values, and a session's payload is the
+one assignment of its input handler (see "Test"); a dApp of an unsafe
+network (see "The testnets and their unsafe networks") that keeps no saved
+state runs its payload as a script.
+
 ### Scripts
 
 - **Initialize**: To initialize the project, run:
@@ -469,14 +476,16 @@ release's.
   ```
   This validates the *call* (function names, arguments, result wiring) before a
   single on-chain request is paid for.
-  A dApp with saved state takes a payload of one form: one call of a function that src/serverless/backend.py declares, or of the SDK's result and read calls, with literal values: hello("World"), ___etny_result___(hello("World")), esr_fetch('profile'). The securelock reads the payload, calls the function itself with those values and evaluates nothing of the payload. A script, a --file that holds more than that one call, a function written into the payload and a call of esr_grant, esr_revoke, esr_set_public_read or esr_transfer end with task code 5 over "PAYLOAD_NOT_DEFINED: the payload is not one call of a backend function with literal arguments"; the order is paid as run. A session's payload names its input handler, a function of the backend: ecld.on_input = handler. ecld-test runs a plain task and no session. A dApp without saved state runs its payload as a script.
-  Where the project's saved state is on (`.config.json` `ESR.enabled`),
+  A dApp takes a payload of one form: one call of a function that src/serverless/backend.py declares, or of the SDK's result and read calls, with literal values: hello("World"), ___etny_result___(hello("World")), esr_fetch('profile'). The securelock reads the payload, calls the function itself with those values and evaluates nothing of the payload. A script, a --file that holds more than that one call, a function written into the payload and a call of esr_grant, esr_revoke, esr_set_public_read or esr_transfer end with task code 5 over "PAYLOAD_NOT_DEFINED: the payload is not one call of a backend function with literal arguments"; the order is paid as run. A session's payload names its input handler, a function of the backend: ecld.on_input = handler. ecld-test runs a plain task and no session. The one other road is that of "Blockchain compatibility".
   `ecld-test` and `ecld-test serve` hold a payload to that form, as the
-  securelock does: where the environment holds no `ESR_CONTRACT_ADDRESS`,
-  they set it, for their own process alone, to the state registry of the
+  securelock does, by the project's network and saved state
+  (`.config.json` `BLOCKCHAIN_NETWORK`, `ESR.enabled`; a directory without
+  a `.config.json` holds it to the form). Where the project's saved state
+  is on and the environment holds no `ESR_CONTRACT_ADDRESS`, they set it,
+  for their own process alone, to the state registry of the
   local emulation; a value the shell sets stands, and an empty one ends
-  with task code 32 as it does in the enclave. On a session of a dApp with
-  saved state the payload is the assignment alone, so no code of the
+  with task code 32 as it does in the enclave. A session's payload is the
+  assignment alone, so no code of the
   customer's runs in the session's first run and the first run makes no
   save; each input is given to the backend's handler as a string. If your dApp uses ESR (Enclave State
   Registry), state is emulated locally and **on by default**: `StateRegistry`
@@ -527,9 +536,10 @@ release's.
   `--network`/`--securelock`/`--trustedzone`; the signing key is
   `ECLD_PRIVATE_KEY` (plaintext) or the encrypted `ENC_PRIVATE_KEY` unlocked with
   `ECLD_KEY_PASSWORD` (or an interactive prompt).
-  On a project whose saved state is on, `ecld-run` holds the payload it sends
-  to the project's own securelock (no `--securelock`, or the name it takes
-  without one) to the form of "Test", with the names the text of
+  `ecld-run` holds the payload it sends to the project's own securelock (no
+  `--securelock`, or the name it takes without one) to the form of "Test",
+  by the rule of "Blockchain compatibility" for the run's network and the
+  project's saved state, with the names the text of
   `src/serverless/backend.py` gives (the file is read, not loaded), before a
   key is asked for: a payload outside it ends `ecld-run` with status 2 and
   nothing is sent. With `--securelock` of another dApp it checks nothing.
@@ -576,9 +586,9 @@ release's.
   does not take, `relays/h` x the hours rows in each direction with one of
   them kept for the close row (raise `--relays-per-hour`, or
   `--expected-inputs` where it is not given); with more inputs than a
-  session takes, the most the schema gives `session.expectedInputs`; on a
-  project that keeps saved state with a payload that is not a session's one
-  assignment of a backend function (`ecld.on_input = handler`); with a
+  session takes, the most the schema gives `session.expectedInputs`; with a
+  payload held to the form that is not a session's one assignment of a
+  backend function (`ecld.on_input = handler`); with a
   loaded runner that holds no call a session's run makes; and with two of
   `--close`, `--terminate` and `--keep-open`. The runner's lines are printed
   as the run goes, and what an end bills is the runner's to say, in those
@@ -794,11 +804,11 @@ release's.
   so it starts with empty saved state; what the version before saved stays
   readable by that version alone.
 
-- **The securelock at run time**: on a dApp with saved state a payload is one
-  call of a function of the backend, or of the SDK's result and read calls,
-  with literal values (see "Test"); any other payload ends with task code 5
-  over `PAYLOAD_NOT_DEFINED: the payload is not one call of a backend function
-  with literal arguments`.
+- **The securelock at run time**: a payload is one call of a function of the
+  backend, or of the SDK's result and read calls, with literal values (see
+  "Test", and "Blockchain compatibility" for the one other road); any other
+  payload ends with task code 5 over `PAYLOAD_NOT_DEFINED: the payload is
+  not one call of a backend function with literal arguments`.
   On a start that names a state registry the securelock holds the dApp's identity key while a function of the backend runs: the state module seals and signs with keys made from it. On a start that names none the securelock does not read the identity key: it empties the key's file at its start, and a start whose file cannot be emptied ends there.
 
 - **The testnets and their unsafe networks**: `Bloxberg Testnet` (`BLOXBERG_TESTNET`)
@@ -852,7 +862,7 @@ To use the SDK:
 def hello(msg='World'):
     return "Hello "+msg
 ```
-  On a dApp with saved state a payload calls a function of backend.py where the file defines it at its top with "def name(...)" or "async def name(...)" and its name does not begin with "_". A lambda, a class and an imported name are not called. ecld-build prints the list. A function receives the values a customer writes; what it does with them is the developer's.
+  A payload calls a function of backend.py where the file defines it at its top with "def name(...)" or "async def name(...)" and its name does not begin with "_". A lambda, a class and an imported name are not called. ecld-build prints the list. A function receives the values a customer writes; what it does with them is the developer's.
 - a folder `src/serverless/svc` of services of the project's own is neither
   built nor published: `ecld-build` builds and pushes no image of it, and the
   compose `ecld-publish` publishes holds the services `las`,

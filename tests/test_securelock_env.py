@@ -15,13 +15,15 @@ bucket etny-bucket-integration, and the certificate harvest of
 etny-nodenithy's .gitlab/run.sh writes its file into that trustedzone's
 bucket in its own pipeline, where no securelock runs.
 
-securelock.py.tmpl is rendered for a CAS network with no ValidatorRegistry
-baked and with its key taken as a CAS-provisioned build takes it
-(securelock_main.provisioned_without_registry), so it loads the key and the
-certificate from the session paths, which the test maps to files of its
-own, runs no CAS check, and is executed with
-stand-ins for swift_stream_service (a store that answers the test's objects
-and no other and records what is put), web3 (contracts that record the first
+securelock.py.tmpl is rendered as a build of the road of the CAS session
+(build_road), its ValidatorRegistry cas_answers.VALIDATORS baked, so it
+loads the key and the certificate from the session paths, which the test
+maps to files of its own, and checks the CAS against the stand-ins of
+tests/cas_answers.py (the session's three variables in the process
+environment while the template runs, the calls of the ValidatorRegistry and
+of its key store, the member's port); it is executed with stand-ins for
+swift_stream_service (a store that answers the test's objects and no other
+and records what is put), web3 (contracts of the order that record the first
 call made of them and stop the run there, so an order that starts is seen
 reading the chain with the order id it holds) and exit(). The other
 securelock modules are loaded from src/."""
@@ -42,7 +44,7 @@ from types import SimpleNamespace
 import pytest
 from minio.error import S3Error
 
-from tests.securelock_main import provisioned_without_registry
+from tests import cas_answers
 
 SRC = (Path(__file__).resolve().parent.parent / "ethernity_cloud_sdk_py" / "commands" / "pynithy"
        / "build" / "securelock" / "src")
@@ -58,7 +60,7 @@ RENDERED = {
     "__SECURELOCK_SESSION__": SESSION_NAME,
     "__SMART_CONTRACT_ADDRESS__": POX,
     "__IMAGE_REGISTRY_ADDRESS__": REGISTRY,
-    "__VALIDATOR_REGISTRY_ADDRESS__": "",
+    "__VALIDATOR_REGISTRY_ADDRESS__": cas_answers.VALIDATORS,
     "__CHAIN_ID__": "8995",
     "__RPC_URL__": "http://rpc.invalid",
 }
@@ -197,15 +199,23 @@ CHAIN_REACHED = "the chain was read"
 
 
 def _web3_modules(chain):
-    """web3 and the modules of it the template imports, by name: each
+    """web3 and the modules of it the template imports, by name: the
+    ValidatorRegistry and its key store answer the CAS check
+    (cas_answers.registry_calls, key_store_calls), and every other
     contract's caller() records the first call made of it in `chain` as
     (address, name, args) and raises ChainReached; eth.block_number is a
     block."""
+    cas_calls = {cas_answers.VALIDATORS: cas_answers.registry_calls(),
+                 cas_answers.KEY_STORE: cas_answers.key_store_calls(None, bytes)}
+
     class _Caller:
         def __init__(self, address):
             self._address = address
 
         def __getattr__(self, name):
+            if self._address in cas_calls:
+                return cas_calls[self._address][name]
+
             def call(*args):
                 chain.append((self._address, name, args))
                 raise ChainReached(name)
@@ -216,6 +226,10 @@ def _web3_modules(chain):
             self.middleware_onion = SimpleNamespace(inject=lambda *a, **k: None)
             self.eth = SimpleNamespace(block_number=30001100, contract=lambda address, abi: SimpleNamespace(
                 caller=lambda block_identifier=None: _Caller(address)))
+
+        @staticmethod
+        def to_checksum_address(address):
+            return address
 
     web3 = types.ModuleType("web3")
     middleware = types.ModuleType("web3.middleware")
@@ -248,17 +262,19 @@ def _rendered():
     for token, value in RENDERED.items():
         source = source.replace(token, value)
     assert not re.search(r"__[A-Z][A-Z0-9_]*__", source), "every token of the template is rendered"
-    return provisioned_without_registry(source)
+    return source
 
 
 def _stand_ins(monkeypatch, store, chain):
-    """The securelock modules loaded from src/, and the stand-ins of web3 and
-    swift_stream_service (whose SwiftStreamService answers `store`) in their
-    place."""
+    """The securelock modules loaded from src/, and the stand-ins of web3,
+    swift_stream_service (whose SwiftStreamService answers `store`) and the
+    CAS member's port (bounded_http.exchange) in their place."""
     monkeypatch.syspath_prepend(str(SRC))
     for name in ("models", "log_text", "etny_exec", "esr_wallet", "securelock_probe", "answered", "bounded_http",
                  "chain_rpc"):
         monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(importlib.import_module("bounded_http"), "exchange",
+                        cas_answers.Member(["quote"] * 4).exchange)
     monkeypatch.setattr(sys, "excepthook", sys.excepthook)
     monkeypatch.setattr(threading, "excepthook", threading.excepthook)
     swift = types.ModuleType("swift_stream_service")
@@ -279,11 +295,15 @@ def securelock(monkeypatch):
 def run_main(monkeypatch, tmp_path, caplog, store, environment=None):
     """The template run as __main__ over `store`, with `environment` (key:
     value) in the process environment, to its exit or to its first contract
-    read. Answers the exit code (None for a run that ends without one,
-    CHAIN_REACHED for a run stopped at the chain), the messages logged, the
-    chain calls and the store."""
+    read; the CAS session's three variables (cas_answers.environment) stand
+    in the process environment while the template runs, but where
+    `environment` names them. Answers the exit code (None for a run that
+    ends without one, CHAIN_REACHED for a run stopped at the chain), the
+    messages logged, the chain calls and the store."""
     for key, value in (environment or {}).items():
         os.environ[key] = value
+    session_environment = {key: value for key, value in cas_answers.environment().items()
+                           if key not in (environment or {})}
     chain = []
     _stand_ins(monkeypatch, store, chain)
     files = {KEY_FILE: tmp_path / "key.pem", CERT_FILE: tmp_path / "cert.pem"}
@@ -301,6 +321,7 @@ def run_main(monkeypatch, tmp_path, caplog, store, environment=None):
     namespace = {"__name__": "__main__", "__file__": str(SRC / "securelock.py"), "__builtins__": builtins,
                  "open": open_mapped, "exit": exit_with}
     caplog.clear()
+    os.environ.update(session_environment)
     with caplog.at_level(logging.INFO):
         try:
             exec(compile(_rendered(), str(TEMPLATE), "exec"), namespace)
@@ -309,6 +330,9 @@ def run_main(monkeypatch, tmp_path, caplog, store, environment=None):
             code = stop.code
         except ChainReached:
             code = CHAIN_REACHED
+        finally:
+            for key in session_environment:
+                os.environ.pop(key, None)
     return SimpleNamespace(code=code, messages=list(caplog.messages), chain=chain, store=store)
 
 

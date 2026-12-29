@@ -448,9 +448,10 @@ def test_the_payload_and_the_input_open_under_kf_or_end_the_task_under_code_20(s
 def test_task_securelock_of_the_file_is_answered_and_a_payload_and_an_input_under_their_digests_run(
         monkeypatch, capsys, tmp_path):
     vector = handover_vector()
-    payload, input_data = "record_program_start()\necld.result('ran ' + ecld.input)\n", "the input"
+    payload, input_data = "ecld.result(ran(ecld.input))", "the input"
+    backend = "def ran(data):\n    record_program_start()\n    return 'ran ' + data\n"
     run = lambda name, **options: run_main(monkeypatch, capsys, tmp_path / name, payload, input_data, vector=vector,
-                                           clock=vector.clock, **options)
+                                           clock=vector.clock, backend=backend, **options)
     for name in ("runs", "a payload", "an input"):
         (tmp_path / name).mkdir()
     done = run("runs")

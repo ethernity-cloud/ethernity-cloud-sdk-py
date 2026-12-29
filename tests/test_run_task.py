@@ -740,34 +740,44 @@ def test_the_runners_refusal_ends_ecld_run_with_exit_1_and_its_message(ecld_run,
     assert f"error     : {refusal}" in err
 
 
-# ------------------------------------------------------------------ a dApp that keeps saved state
+# ------------------------------------------------------------------ the form of a payload
 
-NOT_ONE_CALL = ('ecld-run: this dApp keeps saved state: its payload is one call of a function of '
+NOT_ONE_CALL = ('ecld-run: this dApp takes a payload of one form: one call of a function of '
                 'src/serverless/backend.py, or of the SDK\'s result and read calls, with literal values, as in '
                 'hello("World"). Nothing was sent.\n')
+
+
+def unsafe_row_with_addresses(monkeypatch):
+    """BLOXBERG_TESTNET_UNSAFE given the PoX and the image registry of the
+    row beside it: this release's row holds none, and ecld-run ends a run of
+    such a row before its payload is looked at."""
+    row, beside = BlockchainNetworks.BLOXBERG_TESTNET_UNSAFE, BlockchainNetworks.BLOXBERG_TESTNET
+    monkeypatch.setattr(row, "protocol_contract_address", beside.protocol_contract_address)
+    monkeypatch.setattr(row, "image_registry_contract_address", beside.image_registry_contract_address)
 
 
 @pytest.fixture
 def saved_state_project(ecld_run, tmp_path, monkeypatch):
     """The fixture's runner in a project named demo whose .config.json keeps
-    saved state (`enabled`) and whose backend defines hello; run(*argv,
-    payload) is ecld-run over it with the keys asked recorded in `keys`."""
+    saved state (`enabled`), names `network` and whose backend defines
+    hello; run(*argv, payload) is ecld-run over it with the keys asked
+    recorded in `keys`."""
     (tmp_path / "src" / "serverless").mkdir(parents=True)
     (tmp_path / "src" / "serverless" / "backend.py").write_text('def hello(msg="World"):\n    return "Hello " + msg\n',
                                                                 encoding="utf-8")
     keys = []
     monkeypatch.setattr(run, "_resolve_private_key", lambda cfg: keys.append(cfg) or KEY)
 
-    def ecld_run_over(*argv, enabled=True):
+    def ecld_run_over(*argv, enabled=True, network="BLOXBERG_TESTNET"):
         (tmp_path / ".config.json").write_text(json.dumps({
-            "PROJECT_NAME": "demo", "BLOCKCHAIN_NETWORK": "BLOXBERG_TESTNET", "ESR": {"enabled": enabled}}),
+            "PROJECT_NAME": "demo", "BLOCKCHAIN_NETWORK": network, "ESR": {"enabled": enabled}}),
             encoding="utf-8")
         _Runner.state, _Runner.result = SUCCESS
         _Runner.run_args = _Runner.run_kwargs = None
         _Runner.calls = []
         _Runner.quote = QUOTE
         keys.clear()
-        return run.main(["--network", "BLOXBERG_TESTNET", "--ipfs", IPFS, *argv])
+        return run.main(["--network", network, "--ipfs", IPFS, *argv])
     ecld_run_over.keys = keys
     return ecld_run_over
 
@@ -789,14 +799,29 @@ def test_a_payload_inside_the_form_is_sent(saved_state_project, payload):
     assert _Runner.run_args[3] == payload and len(saved_state_project.keys) == 1
 
 
-def test_without_saved_state_or_with_another_dapp_s_securelock_a_script_is_sent(saved_state_project):
+def test_on_an_unsafe_network_without_saved_state_or_with_another_dapp_s_securelock_a_script_is_sent(
+        saved_state_project, monkeypatch, capsys):
     script = "import os\nhello('x')\n"
-    assert saved_state_project(script, enabled=False) == 0 and _Runner.run_args[3] == script
+    unsafe_row_with_addresses(monkeypatch)
+    assert saved_state_project(script, enabled=False, network="BLOXBERG_TESTNET_UNSAFE") == 0
+    assert _Runner.run_args[3] == script
     assert saved_state_project("--securelock", "other", script) == 0 and _Runner.run_args[3] == script
     assert _Runner.run_args[1] == "other"
+    capsys.readouterr()
+    for enabled, network in ((False, "BLOXBERG_TESTNET"), (True, "BLOXBERG_TESTNET_UNSAFE")):
+        assert saved_state_project(script, enabled=enabled, network=network) == 2, network
+        assert capsys.readouterr().err == NOT_ONE_CALL and _Runner.calls == [] and saved_state_project.keys == []
 
 
-def test_without_a_config_nothing_is_checked(ecld_run):
+def test_without_a_config_a_named_securelock_is_another_dapp_s_and_the_project_s_own_is_held_to_the_form(
+        ecld_run, monkeypatch, capsys):
     _Runner.state, _Runner.result = SUCCESS
     assert run.main(["--network", "BLOXBERG_TESTNET", "--securelock", "demo", "--ipfs", IPFS, "import os"]) == 0
     assert _Runner.run_args[3] == "import os"
+    capsys.readouterr()
+    _Runner.calls = []
+    monkeypatch.setenv("PROJECT_NAME", "demo")
+    for network in ("BLOXBERG_TESTNET", "BLOXBERG_TESTNET_UNSAFE"):
+        unsafe_row_with_addresses(monkeypatch)
+        assert run.main(["--network", network, "--ipfs", IPFS, "import os"]) == 2, network
+        assert capsys.readouterr().err == NOT_ONE_CALL and _Runner.calls == []

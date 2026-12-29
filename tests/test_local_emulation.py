@@ -68,7 +68,7 @@ def test_ecld_info_loads_the_state_module_by_its_path_and_spells_a_pointer_s_cid
 
 
 def test_two_tasks_through_the_local_api_each_a_run_of_its_own_the_second_with_another_caller(monkeypatch):
-    local_api = load_modules(monkeypatch)["local_api"]
+    local_api = load_modules(monkeypatch, scripts=True)["local_api"]
     assert local_api._install_esr(default_caller=CALLER, persist=False)
     first = local_api.run_task(COUNTING, None)
     assert (first["task_code"], json.loads(first["result"])["data"]) == (0, {"n": 1})
@@ -84,7 +84,7 @@ def test_two_tasks_through_the_local_api_each_a_run_of_its_own_the_second_with_a
 
 
 def test_the_local_api_runs_one_task_at_a_time_each_task_s_records_its_own(monkeypatch):
-    local_api = load_modules(monkeypatch)["local_api"]
+    local_api = load_modules(monkeypatch, scripts=True)["local_api"]
     assert local_api._install_esr(default_caller=CALLER, persist=False)
     ecld_state = sys.modules["ecld_state"]
     registry = local_api._ESR["handles"]["registry"]
@@ -119,6 +119,9 @@ def test_the_local_api_runs_one_task_at_a_time_each_task_s_records_its_own(monke
 
 def test_ecld_test_begins_a_run_for_its_task_and_its_state_persists_in_the_project(monkeypatch, tmp_path, capsys):
     monkeypatch.chdir(tmp_path)
+    # A project of an unsafe network without saved state, which runs a script.
+    (tmp_path / ".config.json").write_text(json.dumps({"BLOCKCHAIN_NETWORK": "BLOXBERG_TESTNET_UNSAFE"}),
+                                           encoding="utf-8")
     monkeypatch.setenv("ECLD_TEST_CALLER", CALLER)
     for name in ("ecld_state", "esr_local", "answered", "etny_exec"):
         monkeypatch.delitem(sys.modules, name, raising=False)

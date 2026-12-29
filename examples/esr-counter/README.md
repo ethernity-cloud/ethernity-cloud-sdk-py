@@ -67,8 +67,7 @@ Every function returns plain data because the client **cannot decrypt** the
 state: it is encrypted with a key derived from the enclave identity. Anything
 the caller should see must be returned explicitly, which is the intended
 pattern — the backend's function decides what leaves the enclave. A payload
-of this dApp, which keeps saved state, is one call of one of these functions,
-as in `esr_increment()`.
+of this dApp is one call of one of these functions, as in `esr_increment()`.
 
 A client can still read a key's metadata with the Python runner's
 `esr_version(key, enclave_wallet)`, which answers the key's `version`, the CID

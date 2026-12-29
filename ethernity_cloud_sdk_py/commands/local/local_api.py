@@ -3,10 +3,12 @@ sources and outside its image.
 
 It imports and reuses the etny_exec module that runs inside the SGX enclave,
 so a payload tested against this API is executed by the same code, with the
-same TaskStatus semantics, as a real on-chain task: on a project that keeps
-saved state it is held to the form of payload_form (`ecld-test serve` names
-the local emulation's registry in ESR_CONTRACT_ADDRESS where the environment
-holds none), on one that keeps none it runs as a script. It skips everything
+same TaskStatus semantics, as a real on-chain task: it is held to the form
+of payload_form, and runs as a script where `ecld-test serve` told the
+executor that a script runs (a project of a network whose securelock signs
+its own certificate that keeps no saved state); on a project that keeps
+saved state `ecld-test serve` names the local emulation's registry in
+ESR_CONTRACT_ADDRESS where the environment holds none. It skips everything
 around execution: attestation, checksums, encryption, IPFS, and the
 blockchain.
 

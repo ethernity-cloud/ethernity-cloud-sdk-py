@@ -1,4 +1,5 @@
-"""The form of a payload on a start that keeps saved state.
+"""The form of a payload the securelock holds a payload to (etny_exec
+form_held).
 
 A plain task's payload is one call: of a function of the backend's table,
 of a result function (___etny_result___, ecld_result, ecld.result), of the
@@ -299,8 +300,8 @@ def _slot(statement, table):
 
 
 def held(payload, table, input_data=None, session=False):
-    """What to call for `payload` on a start that keeps saved state, None
-    where the payload is outside the form. `table` maps each name of the
+    """What to call for `payload` held to the form, None where the payload
+    is outside it. `table` maps each name of the
     backend a payload may call to what is called under it; `input_data` is
     the value of the input's name; `session` where the run is a session's.
 

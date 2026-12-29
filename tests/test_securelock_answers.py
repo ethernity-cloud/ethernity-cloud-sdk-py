@@ -35,6 +35,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.cas_answers import CAS, CERT_HASH, ENV_NONCE, MRENCLAVE, SESSION
+from tests.cas_answers import Member as _Member
+from tests.cas_answers import environment_quote as _environment_quote
+from tests.cas_answers import quote as _quote
 from tests.f_session_support import LOCAL, BUCKET, CHALLENGE, ORDER_ID, FakeApp, load_modules, recording_swift
 from tests.litvm_checkout import suite2_spec, times_figure
 from tests.securelock_main import CERT_FILE, KEY_FILE, POX, REGISTRY, run_main
@@ -365,56 +369,10 @@ def test_a_revert_or_no_data_of_a_view_of_the_key_set_is_an_answer(mods):
 
 # ------------------------------------------------------------------ the CAS check
 
-CAS = "0x" + "c4" * 20
-MRENCLAVE = bytes(range(32))
-CERT_HASH = hashlib.sha256(b"the member's certificate").digest()
 # The template's figures of the check by their names in spec
 # session-rows.json times.figures.
 CAS_FIGURES = {"CAS_READ_ATTEMPTS": "casReadAttempts", "CAS_READ_PAUSE_SECONDS": "casReadPauseSeconds",
                "CAS_CHALLENGE_SECONDS": "casChallengeSeconds", "CAS_ANSWER_MAX_BYTES": "memberAnswerMaxBytes"}
-SESSION = "ab" * 64
-ENV_NONCE = "cd" * 16
-
-
-def _quote(report_data, debug=False):
-    """A DCAP quote's bytes as the securelock reads them: ATTRIBUTES at 96,
-    MRENCLAVE at 112, report_data at 368."""
-    quote = bytearray(48 + 384)
-    quote[96] = 0x02 if debug else 0x00
-    quote[112:144] = MRENCLAVE
-    quote[368:432] = report_data
-    return bytes(quote)
-
-
-def _environment_quote(debug=False):
-    commitment = hashlib.sha256(SESSION.encode() + bytes.fromhex(ENV_NONCE) + bytes.fromhex(CAS[2:])
-                                + CERT_HASH).digest()
-    return _quote(commitment + bytes.fromhex(CAS[2:]) + bytes(12), debug)
-
-
-class _Member:
-    """The CAS member's REST port as bounded_http.exchange answers it:
-    `answers` in turn, each a (status, body) or an exception; the status
-    "quote" stands for the 200 of the quote that answers the request's
-    nonce."""
-
-    def __init__(self, answers):
-        self.answers = list(answers)
-        self.urls = []
-
-    def exchange(self, url, method, headers, body, deadline_seconds, max_body_bytes=None, what=None):
-        self.urls.append((url, deadline_seconds, max_body_bytes))
-        answer = self.answers.pop(0)
-        if isinstance(answer, Exception):
-            raise answer
-        if answer == "quote":
-            request = json.loads(body)
-            nonce = bytes.fromhex(request["nonce"])
-            commitment = hashlib.sha256(SESSION.encode() + nonce + bytes.fromhex(CAS[2:]) + CERT_HASH).digest()
-            env = hashlib.sha256(SESSION.encode() + bytes.fromhex(ENV_NONCE) + bytes.fromhex(CAS[2:])
-                                 + CERT_HASH).digest()[:12]
-            return 200, json.dumps({"quote": _quote(commitment + bytes.fromhex(CAS[2:]) + env).hex()}).encode()
-        return answer
 
 
 def _cas_app(mods, monkeypatch, member, registry_answers=None, multiaddrs=None, debug=False, environment=True):
@@ -586,7 +544,8 @@ def stated_status(end):
 
 def test_a_cas_an_answer_refuses_ends_with_status_0_and_nothing_written_but_the_certificate(monkeypatch, capsys,
                                                                                          tmp_path):
-    run = run_main(monkeypatch, capsys, tmp_path, "ecld.result('done')", "", validator_registry="0x" + "be" * 20)
+    run = run_main(monkeypatch, capsys, tmp_path, "ecld.result('done')", "", validator_registry="0x" + "be" * 20,
+                   cas=False)
     assert run.exit_code == 0 == stated_status("refused")
     assert ("CAS ATTESTATION INVALID: no ECAS_CAS_QUOTE in the session environment (unattested CAS)"
             in run.messages)
@@ -597,8 +556,8 @@ def test_a_cas_check_no_attempt_answered_ends_with_status_1_and_nothing_written_
         monkeypatch, capsys, tmp_path):
     quote = base64.b64encode(_environment_quote()).decode()
     run = run_main(monkeypatch, capsys, tmp_path, "ecld.result('done')", "", validator_registry="0x" + "be" * 20,
-                   environment={"ECAS_CAS_QUOTE": quote, "ECAS_ATTEST_SESSION": SESSION,
-                                "ECAS_ENCLAVE_NONCE": ENV_NONCE})
+                   cas=False, environment={"ECAS_CAS_QUOTE": quote, "ECAS_ATTEST_SESSION": SESSION,
+                                           "ECAS_ENCLAVE_NONCE": ENV_NONCE})
     assert run.exit_code == 1 == stated_status("unanswered")
     assert [name for name, _, _ in run.store.puts] == ["cert.pem"]
 

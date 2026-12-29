@@ -49,18 +49,26 @@ no hook of theirs; `esr_local.install` begins a run of the state module for
 each task of `ecld-test` and of the local API, whose saves land as the PoX
 lands them, the local API one task at a time; `ecld-info` loads the state
 module by its path; one table names the sixteen task codes, and the executor
-prints nothing of the payload's globals; its tests run in a directory with
-no `.config.json`, where a payload is a script.
-`test_payload_form_commands.py` holds the commands on a project that keeps
-saved state (`.config.json` `ESR.enabled`): `ecld-test` and the local API
-(`ecld-test serve`, its server a stand-in) hold a payload to the form and
-set `ESR_CONTRACT_ADDRESS` to the emulation's registry where the environment
-holds none, an empty one ending 32, and run a script where saved state is
-off; `ecld-build` prints the backend's names, the SDK's calls and the form,
-a warning for a text that gives no name and one for an `ECLD_TEST_CODE`
-outside the form, and `main` passes the project's saved state to the copy of
-the backend; the form's module is the one file `src/payload_form.py` the
-securelock's root and the commands load. `test_esr_local_logs.py` holds the
+prints nothing of the payload's globals; its tests of the local API run a
+script through an executor told that a script runs
+(`f_session_support.load_modules(scripts=True)`), and its test of `ecld-test`
+a project of `BLOXBERG_TESTNET_UNSAFE` without saved state.
+`test_payload_form_commands.py` holds the commands and the form: `ecld-test`
+and the local API (`ecld-test serve`, its server a stand-in) hold a payload
+to the form and set `ESR_CONTRACT_ADDRESS` to the emulation's registry where
+saved state is on and the environment holds none, an empty one ending 32,
+and run a script on a project of an unsafe network without saved state
+alone; `ecld-build` prints, where the payload is held to the form, the
+backend's names, the SDK's calls and the form, a warning for a text that
+gives no name and one for an `ECLD_TEST_CODE` outside the form, and `main`
+holds the payload of every project to it but one that runs scripts; the
+form's module is the one file `src/payload_form.py` the
+securelock's root and the commands load. `test_payload_form_road.py` holds
+the securelock's road (`build_road`): every build but one that signs its own
+certificate holds a payload to the form, with or without saved state, one
+that signs its own certificate runs a script without saved state, neither
+the environment nor the bucket's `.env` moves the road, and an executor
+loaded alone and told nothing holds the form. `test_esr_local_logs.py` holds the
 emulated registry's `commitFor`, `commitDigest`, views and logs against
 `session-commits.json`, `refused.sequence` among them, and
 `test_info_recent_commits.py` `ecld-info`'s reads of it.
@@ -233,7 +241,11 @@ backslash escape; the task's binding is attached to a result alone;
 stays best effort.
 `securelock_main.py` runs the template as its `__main__` block over one
 order with a store that plays the trustedzone's end of the hand-over, a
-staged backend where a test gives one, and records the key file's and the
+staged backend where a test gives one, rendered as a build of the CAS
+session's road with a ValidatorRegistry whose CAS check the stand-ins of
+`cas_answers.py` answer, or as a build that signs its own certificate, where
+a payload of a start without saved state runs as a script; it records the
+key file's and the
 seed file's opens, the state module's identity key at each watch point, the
 holders of the key a build that signs its own certificate derives, and at
 each call of the store whether the request digest key is held (`places_of`
@@ -270,8 +282,8 @@ variable. `test_payload_form.py` holds the form of `src/payload_form.py`
 alone: each payload of the form's tables inside or outside it, the values
 built from the tree, the two bounds held before a tree is built, a session's
 assignment, and the backend's table of a file's text and a loaded module.
-`test_payload_form_run.py` holds the executor on such a start: the documented
-payloads run as their scripts run, the function called with the literal
+`test_payload_form_run.py` holds the executor where it holds the form: the
+documented payloads run as their scripts run, the function called with the literal
 values and nothing of a payload evaluated, every form outside the grammar
 ended 5 over the refusal's text with no function called, a coroutine run to
 its end, a raised error's code, a session's assignment and its handler, and
@@ -579,11 +591,12 @@ or whose row holds no PoX ending with status 1 before a key is read, a
 loaded runner without a call a task's run makes ending with status 2 before
 a key is read and one that does not import with status 1 (a class without
 `quote_task` serving a run given `--bid-wei`; one without `set_log_level`
-and a session module that does not import leaving a run as it is), on a
-project that keeps saved state a payload of the project's own securelock
-outside the form ending with status 2 before a key is read or the runner
-loaded (one inside it sent, a script sent without saved state, with another
-dApp's securelock or without a `.config.json`), and the signal handlers
+and a session module that does not import leaving a run as it is), a
+payload of the project's own securelock outside the form ending with status
+2 before a key is read or the runner loaded (one inside it sent; a script
+sent on an unsafe network's project without saved state, its row given the
+addresses of the row beside it, and with another dApp's securelock, which
+`--securelock` names in a directory without a `.config.json`), and the signal handlers
 installed; its stand-ins, the runner, the runner's session module and the
 handle (`_Session`), are those `test_run_session.py` drives a session over:
 the calls of a session of two inputs in their order and each line printed,
@@ -591,7 +604,7 @@ the usage errors and the refusals made before a key is read (the dataset's
 flags, no `--send`, inputs above the rows the request buys less the close
 row's place, held to `session-rows.json`'s `closeVector` and the session
 cases of `execution-spec.json`'s `relays`, inputs above the schema's most, a
-session's payload outside its form on a project that keeps saved state, a
+session's payload outside its form where the payload is held to it, a
 loaded runner without a call a session makes or a session module without
 its class), the quote, a `run_session` that raises and what it names, every
 way out after the handle going through the end, an end that raises, an
