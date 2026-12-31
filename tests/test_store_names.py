@@ -15,6 +15,12 @@ nothing is removed and nothing listed, and a bucket is made only where the
 store answers that it holds none. swift_stream_service calls no other method
 of the client, and no other module of src/ reaches it.
 
+Each flow runs again once for each of its gets, its puts and its first
+presence checks with that one call answered as a store that is ending
+answers it, a 200 with no ETag and nothing done, and once for each put with
+the store having taken it and answered 499: it comes to the same objects,
+code, result and exit.
+
 The number of session.output.<n> has at most four decimal digits: one output
 a save, at most ecld_state.MAX_COMMITS_PER_TASK a run (256), and one an input
 below the session's max_messages, which the trustedzone writes as
@@ -361,6 +367,162 @@ def test_a_session_that_reads_and_saves_a_state_at_each_input_puts_the_want_and_
     assert [json.loads(answer) for answer in answers] == [{"n": 2}, {"n": 3}, {"n": 4}]
 
 
+# ------------------------------------------------------------------ the flows over a store that is ending
+
+# What a run draws anew: the CID of a state object it seals, the object and
+# the record's signature.
+DRAWN = ((r"b[a-z2-7]{58}", "<cid>"), (r'"<cid>":"[A-Za-z0-9+/]+=*"', '"<cid>":"<object>"'),
+         (r'"signature":"0x[0-9a-f]+"', '"signature":"<signature>"'))
+
+
+def _drawn_apart(text):
+    for form, name in DRAWN:
+        text = re.sub(form, name, text)
+    return text
+
+
+def _objects(run):
+    """The objects the store holds of those the securelock put: each back
+    object's text and counter as the trustedzone opens it, a want's bytes,
+    and of the ready object and the beat, whose key is the run's own, that
+    they stand."""
+    objects = {}
+    for name in run.client.put_names():
+        data = run.store._store.get(f"{BUCKET}/{name}")
+        if data is None or name in ("securelock.ready", BEAT) or name.startswith("state.want."):
+            objects[name] = data if name.startswith("state.want.") else data is not None
+        else:
+            text, counter = run.back(name)
+            objects[name] = (_drawn_apart(text), counter)
+    return objects
+
+
+def _positions(run):
+    """The gets, the puts and the presence checks of a run, as (call, name,
+    number of such calls of the name before it): every get, every put of a
+    name but the beat's, the first beat's, and the first check of each name.
+    How many beats and checks follow those is a matter of the run's time."""
+    seen = {}
+    for call, _, name in run.client.calls:
+        if name is None:
+            continue
+        number = seen.get((call, name), 0)
+        seen[call, name] = number + 1
+        if number == 0 or (call != "stat_object" and name != BEAT):
+            yield call, name, number
+
+
+LABELS = {"get_object": "the read of", "stat_object": "the presence check of", "put_object": "the put of"}
+
+
+def _not_answered(run):
+    """The names of the calls logged as not answered, in their order, but
+    the beat's."""
+    forms = [re.fullmatch(r"(the .+) not answered \(attempt [0-9]+\): NoAnswer", message) for message in run.messages]
+    return [form[1] for form in forms if form]
+
+
+def _wrong_at_first(call, name, number):
+    """A wrong answer of the first call of each presence check and of every
+    other get and put of a name, so that each made again gets the right one:
+    of a put TAKEN or ENDING, of an output by the last digit of its number; of
+    a get ENDING, 499, 500 and 503 by the number of an input, or in turn."""
+    if number % 2 or (call == "stat_object" and number):
+        return None
+    if call == "put_object":
+        return TAKEN if re.fullmatch(r"session\.output\.[0-9]*[13579]", name) else ENDING
+    numbered = re.search(r"[0-9]+", name)
+    return (ENDING, 499, 500, 503)[(int(numbered[0]) if numbered else number // 2) % 4]
+
+
+def _over_each_wrong_answer(monkeypatch, tmp_path, flow):
+    """flow(monkeypatch, tmp_path, wrong) run with every answer right, then
+    once for each of _positions with ENDING given to that one call and once
+    for each put the store took, a name's last, with TAKEN, and once with
+    _wrong_at_first: each run comes to the objects, the code, the result and
+    the exit of the first. A call answered wrongly alone is made again once
+    and logged as not answered. The put of a beat is not made again: it is
+    logged as not written, and the next beat is the next put."""
+    def run(name, wrong=None):
+        directory = tmp_path / name
+        directory.mkdir()
+        with monkeypatch.context() as patched:
+            return flow(patched, directory, wrong)
+
+    def ends_of(run):
+        return run.exit_code, run.code, _drawn_apart(run.result or ""), _objects(run)
+
+    right = run("right")
+    ends = ends_of(right)
+    positions = list(_positions(right))
+    cases = [(position, ENDING) for position in positions]
+    cases += [((call, name, number), TAKEN) for call, name, number in positions
+              if call == "put_object" and (call, name, number + 1) not in positions]
+    for index, (position, answer) in enumerate(cases):
+        got = run(str(index), lambda *asked: answer if asked == position else None)
+        assert got.client.answered_wrongly == [position]
+        assert ends_of(got) == ends, (position, answer)
+        call, name, _ = position
+        logged = _not_answered(got)
+        if name == BEAT:
+            assert "heartbeat 1 not written: NoAnswer" in got.messages and logged == _not_answered(right), answer
+        else:
+            what = f"{LABELS[call]} {'the bucket .env' if name == '.env' else name}"
+            logged.remove(what)
+            assert logged == _not_answered(right), (position, answer)
+    got = run("each at first", _wrong_at_first)
+    assert {(call, name) for call, name, _ in got.client.answered_wrongly} >= {position[:2] for position in positions}
+    assert ends_of(got) == ends
+    return right, cases
+
+
+@pytest.mark.parametrize("flow", sorted(FLOWS))
+def test_a_flow_with_one_call_the_ending_store_answers_comes_to_the_same_objects_and_result(monkeypatch, capsys, tmp_path,
+                                                                                          flow):
+    options, code, names = FLOWS[flow]
+    right, cases = _over_each_wrong_answer(monkeypatch, tmp_path, lambda patched, directory, wrong: run_flow(
+        patched, capsys, directory, wrong=wrong, **options))
+    assert right.code == code and set(_objects(right)) == names
+    assert {name for (call, name, _), _ in cases if call == "put_object"} == names
+
+
+def test_a_transfer_with_one_call_the_ending_store_answers_puts_the_same_objects_and_no_result(monkeypatch, capsys,
+                                                                                             tmp_path):
+    def flow(patched, directory, wrong):
+        patched.setattr(os, "_exit", sys.exit)
+        return run_flow(patched, capsys, directory, HANDLER, session=CONFIG, self_signing=True, inputs=["a"],
+                        later={"session.output.0": [(CONTROL, "transfer")]}, wrong=wrong)
+    right, _ = _over_each_wrong_answer(monkeypatch, tmp_path, flow)
+    assert right.exit_code == 0 and right.code is None and right.result is None
+
+
+def test_a_bucket_made_at_the_first_put_stands_for_the_same_objects_over_a_store_that_is_ending(monkeypatch, capsys,
+                                                                                               tmp_path):
+    right, _ = _over_each_wrong_answer(monkeypatch, tmp_path, lambda patched, directory, wrong: run_flow(
+        patched, capsys, directory, standing=(), wrong=wrong))
+    assert set(_objects(right)) == PLAIN
+
+
+def test_the_saves_of_a_task_leave_once_each_over_a_store_that_is_ending(monkeypatch, capsys, tmp_path):
+    right, _ = _over_each_wrong_answer(monkeypatch, tmp_path, lambda patched, directory, wrong: _with_states(
+        patched, capsys, directory, "ecld.result(save_two())", wrong=wrong))
+    assert set(_objects(right)) == PLAIN | outputs(2)
+
+
+@pytest.mark.parametrize("payload, options, expected", [
+    ("ecld.result(read_a())", {}, PLAIN),
+    ("ecld.on_input = on_input", dict(session=dict(CONFIG, max_messages=3), inputs=["a", "b", "c"]),
+     SESSION | outputs(3))], ids=["a task", "a session"])
+def test_a_state_asked_for_is_taken_over_a_store_that_is_ending(monkeypatch, capsys, tmp_path, earlier, payload,
+                                                                options, expected):
+    right, cases = _over_each_wrong_answer(monkeypatch, tmp_path, lambda patched, directory, wrong: _with_states(
+        patched, capsys, directory, payload, earlier.pointer,
+        staged={earlier.want: {f"state.{earlier.cid}.enc": earlier.object}}, wrong=wrong, **options))
+    assert right.code == "0" and set(_objects(right)) == expected | {earlier.want}
+    assert {("put_object", earlier.want, 0), ("get_object", f"state.{earlier.cid}.enc", 0)} <= {
+        position for position, _ in cases}
+
+
 # ------------------------------------------------------------------ the number of an output
 
 # The first input's answer starts a thread that makes 256 saves, one after
@@ -390,7 +552,8 @@ def on_input(data):
 """
 
 
-def test_the_greatest_number_of_an_output_is_511_with_256_messages_and_256_saves(monkeypatch, capsys, tmp_path):
+@pytest.mark.parametrize("wrong", [None, _wrong_at_first], ids=["a store that answers", "a store that is ending"])
+def test_the_greatest_number_of_an_output_is_511_with_256_messages_and_256_saves(monkeypatch, capsys, tmp_path, wrong):
     messages = times_figure("maxMessages")
     texts = ["first"] + ["next"] * (messages - 2) + ["last"]
     later = [entry for seq, text in enumerate(texts) if seq
@@ -400,9 +563,11 @@ def test_the_greatest_number_of_an_output_is_511_with_256_messages_and_256_saves
     # The inputs after the first are there once the 256 saves left.
     run = _with_states(monkeypatch, capsys, tmp_path, "ecld.on_input = on_input", backend=SAVING_BETWEEN,
                        declared=(256, 1), session=dict(CONFIG, close_after_seconds=600, max_messages=messages),
-                       inputs=texts[:1], later={"session.output.256": later},
+                       inputs=texts[:1], later={"session.output.256": later}, wrong=wrong,
                        taken=lambda name: name == "session.output.0" and first_output_taken.set())
     assert run.code == "0"
+    met = {(call, name) for call, name, _ in run.client.answered_wrongly}
+    assert met == (set() if wrong is None else {(call, name) for call, _, name in run.client.calls if name})
     assert json.loads(run.result) == {"session": "v1", "reason": "MESSAGE_CAP", "seen": messages,
                                       "processed": messages, "emitted": messages, "unprocessed": []}
     state = sys.modules["ecld_state"]
