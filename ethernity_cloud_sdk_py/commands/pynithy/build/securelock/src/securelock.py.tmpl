@@ -39,6 +39,7 @@ import bounded_http
 import chain_rpc
 import esr_wallet
 import securelock_probe
+import store_credential
 import suite2_handover
 import suite2_kem
 import suite2_key_set
@@ -1663,13 +1664,21 @@ if __name__ == '__main__':
             # goes on.
             logging.error(f"ESR_WALLET_ERROR: {error_class(e)}")
 
+    # The one client of the node's object store, made of the credential the
+    # reader answers (store_credential.load): the one of the file the node
+    # agent mounts into the container, else the reader's own pair; its one
+    # log line tells which. The module's names of the two keys are dropped
+    # once the client holds them.
+    access_key, secret_key, _ = store_credential.load()
+    swiftStreamClient = SwiftStreamService("etny-swift-stream:9000", access_key, secret_key)
+    access_key = secret_key = None
+
     # The bucket's .env, read until the store answers (answered.stored). The
     # certificate harvest (the publish's local run and the extraction
     # service) runs the securelock with no store on its network: a store
     # whose host name the resolver does not know ends the start here, the
     # certificate printed above, exit code 0, as a store that holds no .env
     # does. The extractor captures the certificate when this process exits.
-    swiftStreamClient = SwiftStreamService("etny-swift-stream:9000", "swiftstreamadmin", "swiftstreamadmin")
     no_store = object()
 
     def read_bucket_env():

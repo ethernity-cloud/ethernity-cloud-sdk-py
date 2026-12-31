@@ -45,8 +45,9 @@ import pytest
 from minio.error import S3Error
 
 from tests import cas_answers
+from tests.securelock_main import map_credential
 
-SRC = (Path(__file__).resolve().parent.parent / "ethernity_cloud_sdk_py" / "commands" / "pynithy"
+SRC =(Path(__file__).resolve().parent.parent / "ethernity_cloud_sdk_py" / "commands" / "pynithy"
        / "build" / "securelock" / "src")
 TEMPLATE = SRC / "securelock.py.tmpl"
 BUCKET = "etny-suite-v3"
@@ -306,6 +307,7 @@ def run_main(monkeypatch, tmp_path, caplog, store, environment=None):
                            if key not in (environment or {})}
     chain = []
     _stand_ins(monkeypatch, store, chain)
+    map_credential(monkeypatch, tmp_path, None)
     files = {KEY_FILE: tmp_path / "key.pem", CERT_FILE: tmp_path / "cert.pem"}
     files[KEY_FILE].write_bytes(b"the session's key")
     files[CERT_FILE].write_bytes(CERT_PEM)

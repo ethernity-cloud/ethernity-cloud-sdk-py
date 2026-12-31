@@ -14,8 +14,9 @@ ValidatorRegistry, its key-generation module the stand-in KeyModule. It is
 executed as __main__ with stand-ins for web3 (the answers of one order: the
 release's PoX with the order, its request's stamp and the request's
 DORequestData log of suite 2's strings, and the Image Registry with the
-trustedzone's key set and its session name), swift_stream_service
-(esr_local's MemSwift, which plays the
+trustedzone's key set and its session name), the file store_credential
+reads (one of the test's own, absent unless the run gives its bytes),
+swift_stream_service (esr_local's MemSwift, which plays the
 trustedzone of the hand-over of suite 2: it holds task.securelock sealed to
 the securelock's key, its seven members with the request digest key
 REQUEST_KEY, opens the ready object the securelock writes and then
@@ -34,6 +35,7 @@ import ctypes
 import gc
 import hashlib
 import importlib
+import importlib.util
 import json
 import logging
 import os
@@ -329,6 +331,29 @@ class _SecretFile:
         return self.file.truncate(size)
 
 
+def map_credential(monkeypatch, tmp_path, credential):
+    """src/store_credential.py imported (its directory on sys.path), its
+    baked path read as ecld/store.json under `tmp_path`, which holds the
+    bytes `credential`, or is not there where None."""
+    reader = importlib.import_module("store_credential")
+    at = tmp_path / "ecld" / "store.json"
+    at.unlink(missing_ok=True)
+    if credential is not None:
+        at.parent.mkdir(exist_ok=True)
+        at.write_bytes(credential)
+    monkeypatch.setattr(reader, "open", lambda path, *args: builtins.open(
+        at if path == reader.STORE_CREDENTIAL_PATH else path, *args), raising=False)
+
+
+def store_service(endpoint, access_key, secret_key):
+    """The securelock's own SwiftStreamService (src/swift_stream_service.py,
+    loaded under a name of its own beside the harness's stand-in)."""
+    spec = importlib.util.spec_from_file_location("securelock_store_service", SRC / "swift_stream_service.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.SwiftStreamService(endpoint, access_key, secret_key)
+
+
 def web3_modules(answers, events, block_number=CLOCK_BLOCK):
     """web3 and the modules of it the securelock imports, by name:
     Web3(provider).eth.contract(address=, abi=) answers the calls of
@@ -396,21 +421,21 @@ class _Records(logging.Handler):
 @contextmanager
 def captured(capsys):
     """stdout, stderr and the logging module while the block runs, at any
-    level; yields the namespace that holds them after the block."""
+    level; yields the namespace that holds them after the block, its
+    messages the logging module's so far while the block runs."""
     capsys.readouterr()
     records = _Records()
     root = logging.getLogger()
     level = root.level
     root.addHandler(records)
     root.setLevel(logging.DEBUG)
-    out = SimpleNamespace()
+    out = SimpleNamespace(messages=records.messages)
     try:
         yield out
     finally:
         root.removeHandler(records)
         root.setLevel(level)
         written = capsys.readouterr()
-        out.messages = records.messages
         out.text = "\n".join([written.out, written.err, *records.texts])
 
 
@@ -424,7 +449,7 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
              declared=(0, 0), hold_beats=False, busy_wait=None, task_order=ORDER_ID, self_signing=False,
              before_start=None, watch_key=False, backend=None, unemptied=(), uncaught=False, vector=None, task=None,
              with_class=None, seek=None, network_type="testnet", env_lines=(), kept=(), failing_reads=None,
-             broken_reads=None):
+             broken_reads=None, credential=None, client=None):
     """The template's securelock run as __main__ over one order: `payload`
     and `input_data` sealed under Kf as the trustedzone hands them over once
     the securelock's ready object opened, the order's metadata their
@@ -480,7 +505,11 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     task_plaintext's; `with_class` a function called with the template's
     class once it is defined, before the main block; `seek` a function called
     with the template's namespace at each record_program_start() and at
-    exit().
+    exit(); `credential` the bytes of the file store_credential finds at its
+    baked path, None for no file there; `client` a function called with the
+    store of the harness and the arguments of the template's
+    SwiftStreamService, whose answer is the template's store client in the
+    place of that store.
 
     Returns what was written (text, and messages: the logging module's), the
     exit code, the keys of the hand-over, the store (its puts in order as
@@ -497,8 +526,10 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     bytearrays the securelock holds), and request_key_held: at each call of
     the store but the heartbeat's its (kind, name, whether the app or one of
     those bytearrays holds a key then), and ("exit", None, the same) at
-    exit(); sought, the answers of `seek` as (when, answer); and the
-    checksums of the request's strings, the payload's and the input's."""
+    exit(); sought, the answers of `seek` as (when, answer); clients, the
+    arguments of each SwiftStreamService the template made, with the
+    messages logged before it; and the checksums of the request's strings,
+    the payload's and the input's."""
     if backend is not None:
         stage_backend(monkeypatch, tmp_path / "staged", backend)
     mods = load_modules(monkeypatch)
@@ -546,8 +577,9 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
         names["ecld_state._run.identity_priv"] = getattr(mods["ecld_state"]._run, "identity_priv", None)
         watched.append((when, names, [holders_of(key_pairs, index) for index in range(len(key_pairs))]))
         derived_held.append((when, [holders_of(derived, index) for index in range(len(derived))]))
-    for name in ("models", "log_text", "answered", "bounded_http", "chain_rpc"):
+    for name in ("models", "log_text", "answered", "bounded_http", "chain_rpc", "store_credential"):
         monkeypatch.delitem(sys.modules, name, raising=False)
+    map_credential(monkeypatch, tmp_path, credential)
     registry = validator_registry if validator_registry is not None else (
         "" if self_signing else cas_answers.VALIDATORS)
     answers_cas = cas and bool(registry)
@@ -726,8 +758,14 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
         return [{"args": dict(strings, doRequestId=DO_REQUEST)}] if held else []
 
     events = {pox: SimpleNamespace(DORequestData=SimpleNamespace(get_logs=request_logs))}
+    clients = []
+
+    def store_client(*args, **kwargs):
+        clients.append(SimpleNamespace(args=args, kwargs=kwargs, messages=list(run.messages)))
+        return store if client is None else client(store, *args, **kwargs)
+
     swift = types.ModuleType("swift_stream_service")
-    swift.SwiftStreamService = lambda *args, **kwargs: store
+    swift.SwiftStreamService = store_client
     for name, module in dict(web3_modules(answers, events), swift_stream_service=swift).items():
         monkeypatch.setitem(sys.modules, name, module)
 
@@ -804,6 +842,7 @@ def run_main(monkeypatch, capsys, tmp_path, payload, input_data, session=None, i
     run.secret_opens, run.derived, run.derived_held = secret_opens, derived, derived_held
     run.key_module = key_module
     run.request_keys, run.request_key_held, run.sought = request_keys, request_key_held, sought
+    run.clients = clients
     run.checksums = (payload_sum, input_sum)
     run.harvest_line = key_set.harvest_line(sl_public)
     stored = lambda name: store._store.get(f"{BUCKET}/{name}")
