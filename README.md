@@ -352,11 +352,19 @@ state runs its payload as a script.
   `run.started`, `session.ready`, `session.output.<n>`, `result.trustedzone`,
   `result_code.trustedzone` and, for a saved state it asks for,
   `state.want.<cid>`; it puts nothing else and removes nothing, and its
-  certificate is printed in its log alone. `/run/ecld` is a host path of the
-  binary-fs, which SCONE requires to be there when the enclave starts: the
-  image holds the directory, empty, and a container nothing is mounted into,
-  the publish's harvest among them, starts on it. The securelock's process
-  runs as root, and the scaffold's `Dockerfile.serverless` names no `USER`.
+  certificate is printed in its log alone. A call the store does not answer
+  is made again every second, except a heartbeat's put, which the next beat
+  follows, and the read of `.env` over a host name the resolver does not know,
+  which ends the start with status 0. No answer is, beside a connection that
+  fails, an answer of status 499 or of 500 and above, whatever its body says,
+  an answer of a put, a read or a presence check of an object that carries no
+  ETag, as a store that is ending gives it with nothing done, and an object's
+  bytes that end before the length their answer names. `/run/ecld` is a host
+  path of the binary-fs, which SCONE requires to be there when the enclave
+  starts: the image holds the directory, empty, and a container nothing is
+  mounted into, the publish's harvest among them, starts on it. The
+  securelock's process runs as root, and the scaffold's
+  `Dockerfile.serverless` names no `USER`.
 
   What the publish measures: `ecld-build` records the securelock it pushed in
   `.config.json` (`SECURELOCK_IMAGE_DIGEST`, the digest of the pushed

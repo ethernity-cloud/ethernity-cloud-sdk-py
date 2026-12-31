@@ -325,10 +325,13 @@ object for the payload's and the input's objects, once a second with no end
 of its own (the node agent stops the run of an order that ended). Every call
 it makes of the store and of the chain is made again every second until it
 is answered (`answered.until_answered`): of the store the one answer that is
-an absence is the S3 code `NoSuchKey`, and every other outcome is no answer;
-the chain's provider (`chain_rpc`) ends a request 10 s after it was made,
-whole or not, and the store's client one in which 30 s pass without a byte,
-neither making a request again. The CAS check reads the registry and the
+an absence is the S3 code `NoSuchKey`, and every other outcome is no answer,
+an answer of status 499 or of 500 and above whatever its body says among them,
+and an answer of a put, a read or a presence check of an object that carries
+no ETag (`swift_stream_service`); a heartbeat's put alone is not made again,
+the next beat being the next put; the chain's provider (`chain_rpc`) ends a
+request 10 s after it was made, whole or not, and the store's client one in
+which 30 s pass without a byte, neither making a request again. The CAS check reads the registry and the
 CAS's endpoints in three attempts 5 s apart; a refusing answer, a debug CAS
 among them, ends the process before the ready object with status 0 and
 nothing written, and a check no attempt answered with status 1. Every other
@@ -373,11 +376,11 @@ vectors, and each of its fourteen cases ended at `checksum_end` and
 digest key of `spec/proof-tags.json`'s vectors) and the stored PoX ABI to `abi/EthernityImplementationV2_2_0.json`
 at `SOURCE_COMMIT`.
 
-## The securelock's store: its credential, its names, its user
+## The securelock's store: its credential, its answers, its names, its user
 
-`test_store_credential.py` holds `src/store_credential.py`: its text by its
-SHA-256 over LF line ends, its answer and its one log line for twenty-six
-files and nine more (a directory, nothing, a regular file as the path's
+`test_store_credential.py` holds `src/store_credential.py`: its text by the
+SHA-256 of its bytes, whose line ends `.gitattributes` gives as LF, its
+answer and its one log line for twenty-six files and nine more (a directory, nothing, a regular file as the path's
 parent and files given as bytes among them), each error of the open, the read
 and the close a reason and none raised, and the call with no argument, which
 reads `/run/ecld/store.json`. The reader's own pair stands in no other file of
@@ -391,6 +394,17 @@ that refuse a request or end its connection, the securelock's own store
 service signs every request under the file's keys and what is logged holds
 neither.
 
+`test_store_answers.py` holds what `src/swift_stream_service.py` takes as no
+answer, over its own client and a stand-in of the store on a loopback port
+(`store_server.py`, one bucket with its objects and its uploads in parts,
+which gives a request a wrong answer where a test asks it): a 200 with no
+ETag and an empty body, as a store that is ending gives it with nothing done,
+the statuses 499, 500, 501 and 503, a body that names `NoSuchKey` under a
+500, a body that ends before the length its answer names, read whole and in
+pieces, a put the store took and answered 499, and a put in parts wrong at
+each of its requests. Each such call raises, the next one gives the store's
+answer, and a refusal (403) and an absence (404) stay S3 errors.
+
 `test_store_names.py` holds the names the securelock puts and the calls it
 makes of the store's client: `ROW`, the names, held to
 `spec/handover.json`, `spec/heartbeat.json` and `spec/agent-objects.json`;
@@ -400,7 +414,11 @@ inputs, outputs, close, close point and transfer, a failure's report, puts
 the store does not take at first), on the securelock's own store service over
 a client that records every call, the names put are the flow's own and of
 `ROW`, in the order's bucket, a bucket is made only where the store holds
-none, and nothing is removed or listed. A session of 256 inputs
+none, and nothing is removed or listed. Each flow comes to the same objects,
+code, result and exit where one of its reads, its puts or its first presence
+checks is answered 200 with no ETag and nothing done, each in turn, where a
+put the store took is answered 499, and where the first answer of every call
+is a wrong one. A session of 256 inputs
 (`times.figures` `maxMessages`) whose program makes 256 saves between two of
 them ends at `session.output.511`: the number has at most four digits.
 
@@ -417,12 +435,19 @@ ECLD_TEST_STORE_ROLE=securelock ECLD_TEST_STORE_CREDENTIAL=<store.json> \
 python -m pytest tests/test_store_live.py -rs
 ```
 
-The user puts each name of `ROW`, a result and an output of more than
-5,242,880 bytes in parts, and reads and stats every object of its bucket; it
-is refused, with `AccessDenied`, the put of the trustedzone's and the node
-agent's names, the removal of an object, the creation of a bucket and every
-call on another bucket, and no text of a refused request holds a key. The
-objects it puts stay in the bucket.
+They fail where the installed `minio` is of another version than the
+securelock's `requirements.txt` pins. The user puts each name of `ROW`, a
+result and an output of more than 5,242,880 bytes in parts, reads each back
+and finds it by a presence check (of the heartbeat's name that an object is
+there: the securelock of a running order beats under it), reads and finds the
+bucket's `.env`, and is told an absent object by `NoSuchKey`; it is refused,
+with `AccessDenied`, the put of the trustedzone's and the node agent's names,
+the removal of an object, the creation of a bucket and every call on another
+bucket, and no text of a refused request holds a key. The objects it puts
+stay in the bucket. The store's client and one function of the fixture hold
+the user's keys and no value of a test does, so that what pytest prints of a
+failed test holds neither; `--showlocals` prints the client's locals, which
+hold both.
 
 ## The securelock's bucket .env
 
