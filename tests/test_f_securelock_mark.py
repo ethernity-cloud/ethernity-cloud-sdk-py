@@ -40,7 +40,7 @@ CONTROL = "session.control.securelock"
 OTHER_KEY = bytes(range(32))
 # The objects the securelock writes that are none of the hand-over's ECH2
 # objects.
-NOT_BACK = {"cert.pem", "securelock.ready", "securelock.heartbeat"}
+NOT_BACK = {"securelock.ready", "securelock.heartbeat"}
 
 
 def sha(data):

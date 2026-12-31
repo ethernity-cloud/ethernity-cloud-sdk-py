@@ -42,7 +42,7 @@ from tests.cas_answers import environment_quote as _environment_quote
 from tests.cas_answers import quote as _quote
 from tests.f_session_support import LOCAL, BUCKET, CHALLENGE, ORDER_ID, FakeApp, load_modules, recording_swift
 from tests.litvm_checkout import suite2_spec, times_figure
-from tests.securelock_main import CERT_FILE, KEY_FILE, POX, REGISTRY, run_main
+from tests.securelock_main import CERT_FILE, KEY_FILE, POX, REGISTRY, SL_CERT, run_main
 from tests.test_f_securelock_boot import (KB, KF, _Chain, _class, _compile, _key_reader, _NoData, _Revert,
                                           _StoreError, _Swift, _Time)
 
@@ -295,11 +295,7 @@ def test_the_ready_object_is_put_until_the_store_takes_it_with_the_bytes_of_its_
     assert app.psk is None and app.directions is not None
 
 
-def test_the_certificate_is_put_until_the_store_takes_it(mods):
-    store = _Scripted(puts={"cert.pem": [ConnectionError("no answer"), (False, _StoreError("SlowDown"))]})
-    app = _store_app(mods, store, ["save_pub_cert"], cert_pem=b"-----BEGIN CERTIFICATE-----\n")
-    app.save_pub_cert()
-    assert [put for put, _ in store.put_data] == ["cert.pem"] * 3 and store.store["cert.pem"].startswith(b"-----")
+def test_a_put_whose_bucket_is_not_answered_is_made_again_from_the_bucket(mods):
     buckets = []
     answers = [ConnectionError("no answer"), (False, _StoreError("AccessDenied")), (True, "")]
 
@@ -308,10 +304,22 @@ def test_the_certificate_is_put_until_the_store_takes_it(mods):
         answer = answers.pop(0)
         return _raise(answer) if isinstance(answer, Exception) else answer
 
-    app.cert_pem = b""
-    app.swift_stream_service = SimpleNamespace(create_bucket=create_bucket)
-    app.save_pub_cert()
-    assert buckets == [BUCKET] * 3
+    store = _Scripted()
+    store.create_bucket = create_bucket
+    app = _store_app(mods, store, ["push_to_trustedzone"])
+    app.push_to_trustedzone("the text", "session.ready")
+    assert buckets == [BUCKET] * 3 and mods.clock.sleeps == [1, 1]
+    assert [put for put, _ in store.put_data] == ["session.ready"]
+
+
+def test_the_certificate_is_logged_and_put_in_no_object_and_the_first_put_is_the_ready_object(monkeypatch, capsys,
+                                                                                            tmp_path):
+    run = run_main(monkeypatch, capsys, tmp_path, "ecld.result('done')", "")
+    assert run.code == "0"
+    assert [message for message in run.messages if message.startswith("PUBLIC_CERT: ")] == [
+        f"PUBLIC_CERT: {SL_CERT.decode('ascii')}"]
+    assert run.store.puts[0][0] == "securelock.ready"
+    assert not any(SL_CERT in data for data in run.store._store.values())
 
 
 def test_the_session_s_checks_and_its_control_go_through_the_app(monkeypatch):
@@ -565,24 +573,22 @@ def stated_status(end):
     return int(status)
 
 
-def test_a_cas_an_answer_refuses_ends_with_status_0_and_nothing_written_but_the_certificate(monkeypatch, capsys,
-                                                                                         tmp_path):
+def test_a_cas_an_answer_refuses_ends_with_status_0_and_nothing_written(monkeypatch, capsys, tmp_path):
     run = run_main(monkeypatch, capsys, tmp_path, "ecld.result('done')", "", validator_registry="0x" + "be" * 20,
                    cas=False)
     assert run.exit_code == 0 == stated_status("refused")
     assert ("CAS ATTESTATION INVALID: no ECAS_CAS_QUOTE in the session environment (unattested CAS)"
             in run.messages)
-    assert [name for name, _, _ in run.store.puts] == ["cert.pem"]
+    assert run.store.puts == []
 
 
-def test_a_cas_check_no_attempt_answered_ends_with_status_1_and_nothing_written_but_the_certificate(
-        monkeypatch, capsys, tmp_path):
+def test_a_cas_check_no_attempt_answered_ends_with_status_1_and_nothing_written(monkeypatch, capsys, tmp_path):
     quote = base64.b64encode(_environment_quote()).decode()
     run = run_main(monkeypatch, capsys, tmp_path, "ecld.result('done')", "", validator_registry="0x" + "be" * 20,
                    cas=False, environment={"ECAS_CAS_QUOTE": quote, "ECAS_ATTEST_SESSION": SESSION,
                                            "ECAS_ENCLAVE_NONCE": ENV_NONCE})
     assert run.exit_code == 1 == stated_status("unanswered")
-    assert [name for name, _, _ in run.store.puts] == ["cert.pem"]
+    assert run.store.puts == []
 
 
 CAS_CHECK_ENV = ("ECAS_CAS_QUOTE", "ECAS_ATTEST_SESSION", "ECAS_ENCLAVE_NONCE")
@@ -633,7 +639,7 @@ def test_a_key_set_that_fails_its_checks_ends_with_status_0_and_no_ready_object(
     run = run_main(monkeypatch, capsys, tmp_path, "ecld.result('done')", "",
                    chain={REGISTRY: {"trustedZoneImageKeySet": lambda image_hash, suite: b""}})
     assert run.exit_code == 0 == stated_status("other")
-    assert [name for name, _, _ in run.store.puts] == ["cert.pem"]
+    assert run.store.puts == []
 
 
 def test_a_failure_after_the_ready_object_ends_with_status_0_after_its_report(monkeypatch, capsys, tmp_path):

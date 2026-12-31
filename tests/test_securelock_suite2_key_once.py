@@ -594,7 +594,7 @@ def test_the_module_s_steps_from_its_start_to_the_program_s_first_line():
              "EtnySecureLock.suite2_key_pair(suite2_seed)", "suite2_seed = None",
              "suite2_key_set.harvest_line(suite2_public_key)", "esr_wallet.derive_wallet_address(private_key_pem)",
              "answered.until_answered(read_bucket_env", "EtnySecureLock.load_node_env(env_content)",
-             "app = EtnySecureLock(cert_pem, private_key_pem, suite2_key, swiftStreamClient)",
+             "app = EtnySecureLock(private_key_pem, suite2_key, swiftStreamClient)",
              "suite2_key = private_key_pem = None", "app.prepare_task()", "app.start_probe()",
              "app.wait_for_payload_and_input()", "app.validate_client_payload()", "app.drop_request_digest_key()",
              "app.execute()"]

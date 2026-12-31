@@ -67,8 +67,8 @@ RENDERED = {
 }
 KEY_FILE = f"/private/{SESSION_NAME}/key.pem"
 CERT_FILE = f"/app/{SESSION_NAME}/cert.pem"
-# The certificate the session path holds: the main block logs it and stores
-# it, and parses nothing of it.
+# The certificate the session path holds: the main block logs it and parses
+# nothing of it.
 CERT_PEM = b"-----BEGIN CERTIFICATE-----\nQ0VSVA==\n-----END CERTIFICATE-----\n"
 ORDER_ID = 4101
 NODE = "0x5B38Da6a701c568545dCfcB03FcB875f56beddC4"
@@ -357,10 +357,10 @@ def assert_refused(run, rule, values=(), environment=None):
 
 
 def assert_order_started(run, order_id):
-    """A start that takes the order: the enclave object made, its certificate
-    stored, the chain read with `order_id` (an int); the stand-in stops the
-    run at that read."""
-    assert run.store.puts[0] == (BUCKET, "cert.pem")
+    """A start that takes the order: the enclave object made, the chain read
+    with `order_id` (an int) and nothing put before that read, at which the
+    stand-in stops the run."""
+    assert run.store.puts == []
     assert f"order id: {order_id}" in run.messages
     assert run.chain == [(POX, "_getOrder", (order_id,))]
     assert type(run.chain[0][2][0]) is int

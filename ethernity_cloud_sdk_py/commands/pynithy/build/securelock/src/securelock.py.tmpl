@@ -145,7 +145,7 @@ class EtnySecureLock:
     # leave it once the check ended (__init__).
     CAS_CHECK_ENV = ("ECAS_CAS_QUOTE", "ECAS_ATTEST_SESSION", "ECAS_ENCLAVE_NONCE")
 
-    def __init__(self, cert_pem: str, private_key_pem: str, suite2_key, swiftStreamClient: SwiftStreamService):
+    def __init__(self, private_key_pem: str, suite2_key, swiftStreamClient: SwiftStreamService):
         self.swift_stream_service = swiftStreamClient
         self.version = 'v3'
         logging.info(f'ETNY Pynithy [{self.version}]')
@@ -155,12 +155,10 @@ class EtnySecureLock:
         # it, None from then on; None from the start on a start that names
         # none.
         self.private_key_pem = private_key_pem
-        self.cert_pem = cert_pem
         # The securelock's suite-2 decapsulation key (suite2_kem), held in
         # memory alone until task.securelock is opened (__open_task); None
         # where the enclave holds no seed and from the opening on.
         self.suite2_key = suite2_key
-        self.save_pub_cert()
         self.__load_env()
         self.read_contract_abi()
         self.init_web3()
@@ -1365,15 +1363,7 @@ class EtnySecureLock:
             raise RuntimeError('the hand-over gave no back key: no result is written')
         self.push_to_trustedzone(self.task_result, NAMES.result)
         self.push_to_trustedzone(self.task_code, NAMES.result_code)
-    def save_pub_cert(self):
-        """The certificate put as cert.pem (__put, which makes the bucket
-        first); where the enclave holds none, the bucket made alone, made
-        again until answered."""
-        if self.cert_pem:
-            self.__put("cert.pem", bytes(self.cert_pem))
-        else:
-            answered.until_answered(lambda: answered.bucket_made(self.swift_stream_service, self.etny_bucket),
-                                    f'the creation of the bucket {self.etny_bucket}')
+
     def execute(self):
         # Interactive session: the request's input string names one (the
         # node cannot change it), and its config, read once the payload and
@@ -1706,7 +1696,7 @@ if __name__ == '__main__':
         exit(0)
 
     try:
-        app = EtnySecureLock(cert_pem, private_key_pem, suite2_key, swiftStreamClient)
+        app = EtnySecureLock(private_key_pem, suite2_key, swiftStreamClient)
         # The module holds neither key from here: the app holds the suite-2
         # key until task.securelock is opened, before the order's payload is
         # read, and, on a start that names a state registry, the identity key
