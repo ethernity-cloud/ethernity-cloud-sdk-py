@@ -5,7 +5,10 @@ on 127.0.0.1 at a port free there and its own containers, named
 ecld-build-<project>-*, the three digests it records, the tree it saves,
 and nothing of the machine's own touched; every step that fails ends the
 build with its reason, nothing after it run and the build's registry
-removed. No docker daemon, no chain."""
+removed; what the securelock's docker build is handed of the store's
+credential: its reader, its host path, its records in the fixed start's
+header and its directory. No docker daemon, no chain."""
+import hashlib
 import json
 import re
 import shutil
@@ -16,6 +19,7 @@ import pytest
 from ethernity_cloud_sdk_py.commands.config import Config
 from ethernity_cloud_sdk_py.commands.pynithy import build
 from tests.docker_stand_in import PACKAGES, SIGNED, DockerStandIn
+from tests.test_store_credential import READER_SHA256, SECURELOCK
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py" / "templates" / "src" / "serverless"
 TRUSTEDZONE = ("registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/"
@@ -151,6 +155,35 @@ def test_a_project_without_dockerfile_serverless_and_requirements_builds(machine
     docker, run = machine
     run(serverless_dockerfile=False)
     assert docker.log == expected(docker, tmp_path / "build" / "registry", serverless_dockerfile=False)
+
+
+def test_the_securelock_s_build_hands_docker_the_credential_s_reader_its_host_path_its_records_and_its_directory(
+        machine):
+    docker, run = machine
+    given = {}
+
+    def read_context(args):
+        """At the securelock's docker build, the files of its context, the
+        working directory; no command fails."""
+        if args[0] == "build" and "etny-securelock:latest" in args:
+            assert args[-1] == "." and "-f" not in args
+            given.update({p.relative_to(Path.cwd()).as_posix(): p.read_bytes().replace(b"\r\n", b"\n")
+                          for p in Path.cwd().rglob("*") if p.is_file()})
+        return False
+    docker.fails = read_context
+    run()
+    for name in ("src/store_credential.py", "src/swift_stream_service.py", "template/securelock.py.tmpl",
+                 "scripts/binary-fs-build.sh", "fixed-start/securelock.h", "fixed-start/fixed_start.c"):
+        source = SECURELOCK / name.replace("template/", "src/")
+        assert given[name] == source.read_bytes().replace(b"\r\n", b"\n"), name
+    assert hashlib.sha256(given["src/store_credential.py"]).hexdigest() == READER_SHA256
+    assert b"\n  --host-path=/run/ecld \\\n" in given["scripts/binary-fs-build.sh"]
+    assert b"{ 'N', \"/run/ecld\", \"store.json\\0\" }" in given["fixed-start/securelock.h"]
+    dockerfile = given["Dockerfile"].decode("utf-8").rstrip("\n").split("\n")
+    assert dockerfile[-2:] == ["RUN mkdir -p -m 0700 /run/ecld",
+                               'ENTRYPOINT ["/usr/local/bin/python", "-I", "/etny-securelock/securelock.py"]']
+    assert "COPY ./src /etny-securelock/" in dockerfile
+    assert "RUN bash /etny-securelock-build/binary-fs-build.sh" in dockerfile
 
 
 # (name, the command that fails) of each step of a build, in order.

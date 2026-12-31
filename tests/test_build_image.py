@@ -118,6 +118,25 @@ def test_the_image_the_session_and_the_composes_state_one_vector_of_each_enclave
         assert not re.search(r"[&*]id\d+", (dest / name).read_text(encoding="utf-8")), "no anchor and no alias"
 
 
+@pytest.mark.parametrize("network", ["BLOXBERG_TESTNET", "BLOXBERG_TESTNET_UNSAFE"])
+def test_no_compose_and_no_session_names_the_store_credential_s_directory_a_volume_or_a_user(monkeypatch, tmp_path,
+                                                                                            network):
+    """The node agent mounts /run/ecld: the composes the publish writes
+    declare no volume and no user of an enclave's service, and neither they
+    nor the securelock's session name the directory."""
+    publish = _publish_module(monkeypatch, tmp_path, BLOCKCHAIN_NETWORK=network)
+    _compose_stand_ins(monkeypatch, publish)
+    dest = tmp_path / "run"
+    assert publish.update_docker_compose_files(dest, HOST) is True
+    for name in ("docker-compose.yml", "docker-compose-final.yml"):
+        text = (dest / name).read_text(encoding="utf-8")
+        compose = yaml.safe_load(text)
+        assert "/run/ecld" not in text and "volumes" not in compose, name
+        for service in ("etny-securelock", "etny-trustedzone"):
+            assert not {"volumes", "user", "tmpfs"} & set(compose["services"][service]), (name, service)
+    assert "/run/ecld" not in _read(SESSION_TEMPLATE)
+
+
 def test_the_session_body_is_written_with_lf_alone_and_is_the_body_the_registration_hashes(monkeypatch, tmp_path):
     publish = _publish_module(monkeypatch, tmp_path)
     publish.config.write("MRENCLAVE_SECURELOCK", "ab" * 32)
