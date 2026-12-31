@@ -13,6 +13,7 @@ and each file of src/ that stands. No docker, no chain: the docker steps,
 the registries and the reads of the chain are stand-ins."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -301,6 +302,22 @@ def test_the_balance_is_held_to_the_publish_s_gas_at_the_fee_ceiling(monkeypatch
 
 # ------------------------------------------------------------- the session body
 
+def services_counted(body):
+    """The services a member counts of `body` (spec/secret-kinds.json
+    form.rule): the entries of services: by name, two list items of one name
+    one service, a list item that names none and a block-list item under
+    mrenclaves: a service of no name."""
+    listed = [value for key, value in yaml.compose(body).value if key.value == "services"]
+    names = set()
+    for service in listed[0].value if listed else []:
+        members = {key.value: value for key, value in service.value}
+        names.add(members["name"].value if "name" in members else None)
+        measured = members.get("mrenclaves")
+        if isinstance(measured, yaml.SequenceNode) and measured.value and not measured.flow_style:
+            names.add(None)
+    return len(names)
+
+
 def form_refusal(body, form):
     """The first refusal of spec/secret-kinds.json `form` a member makes of
     `body`, by its key in form.texts, or None."""
@@ -329,7 +346,7 @@ def form_refusal(body, form):
             return "noPrivateKey"
         if kind == "x509" and by_kind.get(secret.get("issuer")) != "x509-ca":
             return "noIssuer"
-    if seeds and len(document.get("services") or []) > 1:
+    if seeds and services_counted(body) > 1:
         return "seedOfServices"
     return None
 
@@ -356,6 +373,25 @@ def test_the_session_body_a_publish_writes_is_one_the_members_install(monkeypatc
             "CA_KEY", "CA_CERT", "SERVER_KEY", "SERVER_CERT", "SUITE2_KEY"]
         twice = body + "   - name: SUITE2_KEY_TWO\n     kind: hybrid-kem-seed\n     key_type: MLKEM1024-P384\n"
         assert form_refusal(twice, secret_kinds) == "secondSeed"
+
+
+def test_the_seed_of_the_session_body_is_the_one_service_s_the_members_count_by_name(
+        monkeypatch, tmp_path, secret_kinds):
+    publish = _publish_module(monkeypatch, tmp_path, BLOCKCHAIN_NETWORK="BLOXBERG_TESTNET")
+    template = str(RUN_SRC / "etny-securelock-test.yaml.tpl")
+    assert publish.render_session_file(template, str(tmp_path / "body.yaml")) is True
+    body = (tmp_path / "body.yaml").read_text(encoding="utf-8")
+    assert services_counted(body) == 1 and form_refusal(body, secret_kinds) is None
+    service = "   - name: application\n"
+    image = "     image_name: application_image\n"
+    assert body.count(service + image) == 1
+    of_one_name = body.replace(service, service + image + service)
+    assert services_counted(of_one_name) == 1 and form_refusal(of_one_name, secret_kinds) is None
+    in_a_block_list, lists = re.subn(r"^( +)mrenclaves: \[ (\S+) \]$", r"\1mrenclaves:\n\1  - \2", body, flags=re.M)
+    assert lists == 1 and yaml.safe_load(in_a_block_list) == yaml.safe_load(body)
+    for two in (body.replace(service, "   - name: another\n" + image + service),
+                body.replace(service, "   - image_name: application_image\n" + service), in_a_block_list):
+        assert services_counted(two) == 2 and form_refusal(two, secret_kinds) == "seedOfServices"
 
 
 # ------------------------------------------------------------- ecld-init again

@@ -568,8 +568,10 @@ measurement its newest certificate records); a session name whose latest
 version holds another body; a registry without key sets; the balance against
 4,000,000 gas at the fee ceiling; each refusal with nothing registered. The
 session body the publish renders is read by `secret-kinds.json` `form` with
-no refusal, and `ecld-init` run again keeps `VERSION` and each file of `src/`
-that stands. `test_build_las.py` runs `build.push_las_image` over the docker
+no refusal, its services counted by name as `form.rule` counts them (a
+block-list item under `mrenclaves:` a service of no name), and one of two
+services is refused for its seed; `ecld-init` run again keeps `VERSION` and
+each file of `src/` that stands. `test_build_las.py` runs `build.push_las_image` over the docker
 stand-in: on every -unsafe network it runs no command, so the tree carries no
 LAS and records none, and on every other network (the CAS networks among
 them) it pulls the SCONE 6.0.7 LAS, pushes it to the build's registry as
