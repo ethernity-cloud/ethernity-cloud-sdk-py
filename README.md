@@ -313,7 +313,9 @@ state runs its payload as a script.
   file with its size and SHA-256 and per symbolic link with its target, in a
   fixed order; `fixed_start.c` and `tree_digest.sh` state the records) or one
   the header excepts: `/dev` and `/proc`, which are not read; `/etc` with
-  `hosts` and `resolv.conf` and no other name; `/app/<session>` with `ca.pem`
+  `hosts` and `resolv.conf` and no other name; `/run` with the directory
+  `ecld` and no other name, and that directory with the store's credential
+  file `store.json` or with nothing; `/app/<session>` with `ca.pem`
   and `cert.pem` and `/private/<session>` with `key.pem` and `SUITE2_KEY`,
   the files the CAS session places, and no other name. An added, removed or changed file, link
   or directory anywhere else is refused, as is an entry more than 64 names
@@ -337,6 +339,24 @@ state runs its payload as a script.
   file (`load_dotenv`, `find_dotenv`, `dotenv_values` or `DotEnv` on a path, a
   file opened by a `.env` name), on an import of dotenv, on python-dotenv in a
   pip line and on a `.env` file in those trees and lines.
+
+  The node's object store: the securelock makes its one store client of the
+  credential in `/run/ecld/store.json`, a file the node agent mounts
+  read-only into the securelock's container: one JSON object of `accessKey`
+  and `secretKey`, read once (`src/store_credential.py`). Where the file is
+  absent, unreadable, too large or of another form the client is made of the
+  reader's own pair. One log line says which, `store credential: file
+  (/run/ecld/store.json)` or `store credential: literal
+  (/run/ecld/store.json: <reason>)`, and no line holds a key. The securelock
+  puts in the order's bucket `securelock.ready`, `securelock.heartbeat`,
+  `run.started`, `session.ready`, `session.output.<n>`, `result.trustedzone`,
+  `result_code.trustedzone` and, for a saved state it asks for,
+  `state.want.<cid>`; it puts nothing else and removes nothing, and its
+  certificate is printed in its log alone. `/run/ecld` is a host path of the
+  binary-fs, which SCONE requires to be there when the enclave starts: the
+  image holds the directory, empty, and a container nothing is mounted into,
+  the publish's harvest among them, starts on it. The securelock's process
+  runs as root, and the scaffold's `Dockerfile.serverless` names no `USER`.
 
   What the publish measures: `ecld-build` records the securelock it pushed in
   `.config.json` (`SECURELOCK_IMAGE_DIGEST`, the digest of the pushed

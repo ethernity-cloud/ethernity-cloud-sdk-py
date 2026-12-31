@@ -17,11 +17,15 @@ that commit's `abi/ECImageRegistryV4.json` (`test_image_registry_abi.py`).
 ## The fixed start's tests
 
 `test_fixed_start.py` holds the securelock's header, its Dockerfile and its
-build scripts as text on every host. Its launcher's tests compile
+build scripts as text on every host: the header's records of the entries
+beside the image's, the three host paths of the binary-fs in their order, the
+line of the last stage that makes `/run/ecld`, no `USER` in a Dockerfile of
+the image. Its launcher's tests compile
 `fixed-start/fixed_start.c` with the securelock's header and start a program
-through it inside a root of their own with chroot: they run on a Linux host
-with a musl C library, gcc and bash, as root, and skip elsewhere, naming what
-is absent. The test that compares `fixed_start.c`, `tree_digest.sh` and
+through it inside a root of their own with chroot, with `/etc`, `/run`,
+`/run/ecld` and the session's directories in each of their states: they run
+on a Linux host with a musl C library, gcc and bash, as root, and skip
+elsewhere, naming what is absent. The test that compares `fixed_start.c`, `tree_digest.sh` and
 `elf_needed.sh` with etny-nodenithy's reads the checkout `ETNY_NODENITHY`
 names, else an `etny-nodenithy` beside this repository, and skips without
 one. The case of `test_serverless_env_files.py` with symbolic links skips on
@@ -369,6 +373,57 @@ vectors, and each of its fourteen cases ended at `checksum_end` and
 digest key of `spec/proof-tags.json`'s vectors) and the stored PoX ABI to `abi/EthernityImplementationV2_2_0.json`
 at `SOURCE_COMMIT`.
 
+## The securelock's store: its credential, its names, its user
+
+`test_store_credential.py` holds `src/store_credential.py`: its text by its
+SHA-256 over LF line ends, its answer and its one log line for twenty-six
+files and nine more (a directory, nothing, a regular file as the path's
+parent and files given as bytes among them), each error of the open, the read
+and the close a reason and none raised, and the call with no argument, which
+reads `/run/ecld/store.json`. The reader's own pair stands in no other file of
+the securelock's tree; the tests take it from the reader and no file of theirs
+holds it. The template's starts (`securelock_main.py`, whose `credential` is
+the file the reader finds) make their one store client after the reader's
+line, of the file's keys or of the reader's pair, and no log line, no global
+of the program, no variable of the environment, no object of the bucket and
+no place of `src/`'s modules holds a key of the file. Over loopback servers
+that refuse a request or end its connection, the securelock's own store
+service signs every request under the file's keys and what is logged holds
+neither.
+
+`test_store_names.py` holds the names the securelock puts and the calls it
+makes of the store's client: `ROW`, the names, held to
+`spec/handover.json`, `spec/heartbeat.json` and `spec/agent-objects.json`;
+over each flow the template runs (a start that ends before the ready object,
+a plain task and its ends, saves, a state asked for, a session with its
+inputs, outputs, close, close point and transfer, a failure's report, puts
+the store does not take at first), on the securelock's own store service over
+a client that records every call, the names put are the flow's own and of
+`ROW`, in the order's bucket, a bucket is made only where the store holds
+none, and nothing is removed or listed. A session of 256 inputs
+(`times.figures` `maxMessages`) whose program makes 256 saves between two of
+them ends at `session.output.511`: the number has at most four digits.
+
+`test_store_live.py` runs the securelock's store service on a MinIO as a user
+the node agent made. Its tests of the user skip, and say so, unless
+`ECLD_TEST_STORE_ENDPOINT` names the MinIO's `host:port`; beside it they read
+`ECLD_TEST_STORE_CREDENTIAL` (the path of the user's `store.json`),
+`ECLD_TEST_STORE_BUCKET` (the bucket the user is of, which holds a `.env`) and
+`ECLD_TEST_STORE_ROLE` (`securelock`; the tests skip for another role):
+
+```bash
+ECLD_TEST_STORE_ENDPOINT=127.0.0.1:9000 ECLD_TEST_STORE_BUCKET=<bucket> \
+ECLD_TEST_STORE_ROLE=securelock ECLD_TEST_STORE_CREDENTIAL=<store.json> \
+python -m pytest tests/test_store_live.py -rs
+```
+
+The user puts each name of `ROW`, a result and an output of more than
+5,242,880 bytes in parts, and reads and stats every object of its bucket; it
+is refused, with `AccessDenied`, the put of the trustedzone's and the node
+agent's names, the removal of an object, the creation of a bucket and every
+call on another bucket, and no text of a refused request holds a key. The
+objects it puts stay in the bucket.
+
 ## The securelock's bucket .env
 
 `test_securelock_env.py` runs the template's main block, rendered for a
@@ -413,7 +468,11 @@ commands in their order, its registry `ecld-build-<project>-registry` on
 digests recorded, the tree saved, the registry removed with its tags, and
 nothing of the machine's own named; a project without `Dockerfile.serverless`
 and `requirements.txt`; each of twenty steps failing in turn, the build ended
-with its reason, nothing after it run and the registry removed.
+with its reason, nothing after it run and the registry removed; and, at the
+securelock's `docker build`, the files of its context: the credential's
+reader, its host path, its records in the fixed start's header and the line
+that makes its directory. `test_build_image.py` holds the composes the publish
+writes to no volume, no user and no mention of that directory.
 `test_build_heap.py` holds what `ecld-build` says of the securelock's heap:
 the payload and the input it holds with their texts beside its reserve, and
 the line or the WARNING it prints, `fileMaxBytes` held to
