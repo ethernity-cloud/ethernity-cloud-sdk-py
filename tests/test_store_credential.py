@@ -3,8 +3,8 @@
 mounts the credential of the securelock's store user read-only at
 /run/ecld/store.json.
 
-  - store_credential.py is the reader's text, its SHA-256 and its length over
-    LF line ends.
+  - store_credential.py is the reader's text, by the SHA-256 and the length
+    of its bytes, whose line ends .gitattributes gives as LF.
   - The reader's answers: VECTORS (a file's content; the two keys, or the
     reason it gives none), BYTE_FILES, a directory at the path, nothing at the
     path, a regular file as the path's parent, eight MiB read as one read of
@@ -152,9 +152,9 @@ def _assert_own(reader, answer, line, path, reason):
 # ------------------------------------------------------------------ the reader
 
 def test_the_reader_is_one_text_of_1905_bytes():
-    text = READER.read_bytes().replace(b"\r\n", b"\n")
-    assert len(text) == READER_BYTES
-    assert hashlib.sha256(text).hexdigest() == READER_SHA256
+    text = READER.read_bytes()
+    measured = len(text), hashlib.sha256(text).hexdigest()
+    assert measured == (READER_BYTES, READER_SHA256)
 
 
 def test_the_vectors_are_twenty_six_four_of_them_a_credential():

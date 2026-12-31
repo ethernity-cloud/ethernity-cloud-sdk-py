@@ -47,7 +47,7 @@ from minio.error import S3Error
 from tests import cas_answers
 from tests.securelock_main import map_credential
 
-SRC =(Path(__file__).resolve().parent.parent / "ethernity_cloud_sdk_py" / "commands" / "pynithy"
+SRC = (Path(__file__).resolve().parent.parent / "ethernity_cloud_sdk_py" / "commands" / "pynithy"
        / "build" / "securelock" / "src")
 TEMPLATE = SRC / "securelock.py.tmpl"
 BUCKET = "etny-suite-v3"
@@ -751,10 +751,12 @@ class Response:
         pass
 
 
-def streaming_store(objects):
-    """src/swift_stream_service.py's SwiftStreamService over a MinIO client
-    that streams `objects` ((bucket, name) -> the chunks of its bytes) and
-    raises S3Error NoSuchKey for any other object."""
+def streaming_store(monkeypatch, objects):
+    """src/swift_stream_service.py's SwiftStreamService, its directory on
+    sys.path, over a MinIO client that streams `objects` ((bucket, name) ->
+    the chunks of its bytes) and raises S3Error NoSuchKey for any other
+    object."""
+    monkeypatch.syspath_prepend(str(SRC))
     spec = importlib.util.spec_from_file_location("securelock_swift_stream_service", SRC / "swift_stream_service.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -774,7 +776,7 @@ def streaming_store(objects):
 def test_the_reader_takes_the_bytes_the_store_joins_from_the_object_s_stream(monkeypatch, tmp_path, caplog):
     content = (written(order_env()) + "ETNY_X=caf" + chr(0xe9) + "\n").encode("utf-8")
     split = len(content) - 2
-    store = streaming_store({(BUCKET, ".env"): [content[:split], content[split:]]})
+    store = streaming_store(monkeypatch, {(BUCKET, ".env"): [content[:split], content[split:]]})
     store.puts = []
     store.put_file_content = lambda bucket, name, path, data=None: (store.puts.append((bucket, name)), (True, ""))[1]
     store.create_bucket = lambda bucket: (True, "")
@@ -782,9 +784,35 @@ def test_the_reader_takes_the_bytes_the_store_joins_from_the_object_s_stream(mon
     assert_order_started(run, ORDER_ID)
     assert "Ignoring 1 .env lines whose key no writer writes" in run.messages
     os.environ.pop("ETNY_ORDER_ID")
-    store = streaming_store({(BUCKET, ".env"): [written(order_env()).encode("ascii"), b"X=\xff\n"]})
+    store = streaming_store(monkeypatch, {(BUCKET, ".env"): [written(order_env()).encode("ascii"), b"X=\xff\n"]})
     store.puts = []
     assert_refused(run_main(monkeypatch, tmp_path, caplog, store), NOT_UTF8, file_values())
+
+
+def test_an_ending_store_s_answers_of_the_bucket_env_are_no_env_and_no_absence_of_one(monkeypatch, tmp_path, caplog):
+    """A 200 over an empty body with no ETag, then a 500 whose body names
+    NoSuchKey: the .env is read again after each, and the order starts."""
+    store = streaming_store(monkeypatch, {(BUCKET, ".env"): [written(order_env()).encode("ascii")]})
+    store.puts = []
+    empty = Response([])
+    del empty.headers["ETag"]
+    unavailable = S3Error(code="NoSuchKey", message="m", resource=".env", request_id="", host_id="",
+                          response=SimpleNamespace(status=500))
+    answers, get_object = [empty, unavailable], store.client.get_object
+
+    def wrong_at_first(bucket, name):
+        if not answers:
+            return get_object(bucket, name)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    store.client.get_object = wrong_at_first
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    run = run_main(monkeypatch, tmp_path, caplog, store)
+    assert_order_started(run, ORDER_ID)
+    assert [message for message in run.messages if "not answered" in message] == [
+        f"the read of the bucket .env not answered (attempt {attempt}): NoAnswer" for attempt in (1, 2)]
 
 
 # ------------------------------------------------------------- read_env_file

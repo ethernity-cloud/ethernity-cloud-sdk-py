@@ -4,3 +4,5 @@
 ethernity_cloud_sdk_py/commands/pynithy/run/image_registry.abi -text
 # The byte-identical copy of pox-smart-contract-litvm abi/EnclaveStateRegistry.json.
 ethernity_cloud_sdk_py/commands/pynithy/build/securelock/src/esr.abi -text
+# One text by its SHA-256 (tests/test_store_credential.py).
+ethernity_cloud_sdk_py/commands/pynithy/build/securelock/src/store_credential.py text eol=lf

@@ -41,16 +41,19 @@ from types import SimpleNamespace
 import pytest
 from minio.error import S3Error
 
-from tests.f_session_support import SRC, pieces_of
+from tests.f_session_support import SRC, load_modules, pieces_of
 from tests.litvm_checkout import suite2_spec, times_figure
 from tests.securelock_main import (BUCKET, CLOCK, CLOCK_OBJECT, INPUT, ORDER_ID, PAYLOAD, REGISTRY, checksum, run_main,
                                    store_service)
 
 # The names the securelock puts; <n> the number of an output, <cid> the CID
-# of a state object.
+# of a state object, a CIDv1 in base32 or a CIDv0, as the registry's pointer
+# gives it.
 ROW = ("securelock.ready", "securelock.heartbeat", "run.started", "session.ready", "result.trustedzone",
        "result_code.trustedzone", "session.output.<n>", "state.want.<cid>")
-TOKENS = {"<n>": "(?:0|[1-9][0-9]{0,3})", "<cid>": "b[a-z2-7]{58}"}
+TOKENS = {"<n>": "(?:0|[1-9][0-9]{0,3})", "<cid>": "(?:b[a-z2-7]{58}|Qm[1-9A-HJ-NP-Za-km-z]{44})"}
+# A CID of each form.
+CIDS = ("bafkrei" + "a" * 52, "Qm" + "a" * 44)
 CALLS = {"bucket_exists", "make_bucket", "get_object", "stat_object", "put_object"}
 CONTROL = "session.control.securelock"
 BEAT = "securelock.heartbeat"
@@ -219,9 +222,20 @@ def test_the_names_are_those_the_specification_gives_the_securelock():
     others = [*names["forward"], "task.securelock", "cert.pem", ".env", "payload.etny", "input.txt", "result.txt",
               "transaction.txt", "transaction.call", "session.wallet.proof", "session.output.0.bin",
               "session.output.0.commits", "session.output.0.proof", "session.output.12345", "session.output.",
-              "session.output.x", "state.want.", f"state.b{'a' * 58}.enc", "result.trustedzone.sig"]
+              "session.output.x", "state.want.", *(f"state.{cid}.enc" for cid in CIDS),
+              *(f"state.want.{cid}a" for cid in CIDS), *(f"state.want.{cid[:-1]}" for cid in CIDS),
+              f"state.want.{CIDS[1][:-1]}0", "result.trustedzone.sig"]
     assert [name for name in others if form.fullmatch(name.replace("<n>", "0"))] == []
     assert all(form.fullmatch(f"session.output.{n}") for n in (0, 9, 10, 511, 1000, 9999))
+    assert all(form.fullmatch(f"state.want.{cid}") for cid in CIDS)
+
+
+def test_the_name_of_a_want_is_of_the_row_for_each_kind_of_the_registry_s_pointer(monkeypatch):
+    state = load_modules(monkeypatch)["ecld_state"]
+    digest = bytes(range(32))
+    cids = [state.pointer_cid(kind, digest) for kind in (state.KIND_CIDV0, *state._CIDV1_CODEC_OF_KIND)]
+    assert [cid for cid in cids if not row_form().fullmatch(f"state.want.{cid}")] == []
+    assert {(cid[:1], len(cid)) for cid in cids} == {(cid[:1], len(cid)) for cid in CIDS}
 
 
 # ------------------------------------------------------------------ the flows
