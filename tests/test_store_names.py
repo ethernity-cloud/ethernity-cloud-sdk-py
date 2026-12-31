@@ -1,0 +1,380 @@
+"""The names the pynithy securelock puts in the node's object store, and the
+calls it makes of the store's client: those its store user holds.
+
+ROW is the list of those names. The template runs as its __main__ block over
+one order (tests/securelock_main.py), its client the securelock's own
+SwiftStreamService (src/swift_stream_service.py) over a stand-in of the S3
+client that records every call it is asked, refused puts among them. Over
+each flow (a start that ends before the ready object, a plain task and each
+of its ends, a task that saves states and one that asks for the object of a
+state an earlier order saved, a session with its inputs and outputs, its
+config, its close, its close point, its transfer, a failure's report, puts
+the store does not take at first) the names put are the flow's own, every one
+of ROW, all in the order's bucket; the client is asked five calls alone, so
+nothing is removed and nothing listed, and a bucket is made only where the
+store answers that it holds none. swift_stream_service calls no other method
+of the client, and no other module of src/ reaches it.
+
+The number of session.output.<n> has at most four decimal digits: one output
+a save, at most ecld_state.MAX_COMMITS_PER_TASK a run (256), and one an input
+below the session's max_messages, which the trustedzone writes as
+session-rows.json times.figures maxMessages (256): a session of 256 inputs
+whose program makes 256 saves between two of them ends at
+session.output.511."""
+import ast
+import base64
+import builtins
+import io
+import json
+import os
+import re
+import sys
+import threading
+from types import SimpleNamespace
+
+import pytest
+from minio.error import S3Error
+
+from tests.f_session_support import SRC, pieces_of
+from tests.litvm_checkout import suite2_spec, times_figure
+from tests.securelock_main import BUCKET, CLOCK, CLOCK_OBJECT, ORDER_ID, REGISTRY, checksum, run_main, store_service
+
+# The names the securelock puts; <n> the number of an output, <cid> the CID
+# of a state object.
+ROW = ("securelock.ready", "securelock.heartbeat", "run.started", "session.ready", "result.trustedzone",
+       "result_code.trustedzone", "session.output.<n>", "state.want.<cid>")
+TOKENS = {"<n>": "(?:0|[1-9][0-9]{0,3})", "<cid>": "b[a-z2-7]{58}"}
+CALLS = {"bucket_exists", "make_bucket", "get_object", "stat_object", "put_object"}
+CONTROL = "session.control.securelock"
+
+
+def row_form():
+    """The pattern of the names of ROW, their tokens as TOKENS writes
+    them."""
+    text = "|".join(re.escape(name) for name in ROW)
+    for token, form in TOKENS.items():
+        text = text.replace(token, form)
+    return re.compile(text)
+
+
+def _s3_error(code, name):
+    return S3Error(code=code, message="m", resource=name, request_id="r", host_id="h", response=None)
+
+
+class StoreClient:
+    """The S3 client of a SwiftStreamService over the harness's store: the
+    five calls of CALLS, each recorded in `calls` as (call, bucket, name). A
+    call the client is asked beside them is recorded and ends the run. Of the
+    buckets it holds `standing`; once it took the put of a name of `staged`,
+    the bucket holds that entry's objects ({name: bytes}) as the node agent
+    puts them, and `taken` is called with each name it took."""
+
+    def __init__(self, store, standing=(BUCKET,), staged=None, taken=None):
+        self.store = store
+        self.standing = set(standing)
+        self.staged = dict(staged or {})
+        self.taken = taken
+        self.calls = []
+
+    def bucket_exists(self, bucket):
+        self.calls.append(("bucket_exists", bucket, None))
+        return bucket in self.standing
+
+    def make_bucket(self, bucket):
+        self.calls.append(("make_bucket", bucket, None))
+        self.standing.add(bucket)
+
+    def get_object(self, bucket, name):
+        self.calls.append(("get_object", bucket, name))
+        status, data = self.store.get_file_content_bytes(bucket, name)
+        if status is not True:
+            raise _s3_error("NoSuchKey", name)
+        return SimpleNamespace(headers={"Content-Length": str(len(data))}, stream=lambda amt: pieces_of(data),
+                               close=lambda: None, release_conn=lambda: None)
+
+    def stat_object(self, bucket, name):
+        self.calls.append(("stat_object", bucket, name))
+        if self.store.is_object_in_bucket(bucket, name)[0] is not True:
+            raise _s3_error("NoSuchKey", name)
+        return SimpleNamespace(object_name=name)
+
+    def put_object(self, bucket, name, data, length):
+        self.calls.append(("put_object", bucket, name))
+        content = data.read()
+        assert len(content) == length
+        if self.store.put_file_content(bucket, name, "", io.BytesIO(content))[0] is not True:
+            raise _s3_error("SlowDown", name)
+        for object_name, held in self.staged.pop(name, {}).items():
+            self.store._store[f"{bucket}/{object_name}"] = held
+        if self.taken is not None:
+            self.taken(name)
+
+    def __getattr__(self, call):
+        def asked(*args, **kwargs):
+            bucket, name = (*args, None, None)[:2]
+            self.calls.append((call, bucket, name))
+            raise SystemExit(f"the client was asked {call}")
+        return asked
+
+    def put_names(self):
+        return {name for call, _, name in self.calls if call == "put_object"}
+
+
+def run_flow(monkeypatch, capsys, tmp_path, payload="ecld.result('done')", input_data="", standing=(BUCKET,),
+             staged=None, taken=None, **options):
+    """run_main over the securelock's own store service on a StoreClient,
+    kept as the run's `client`."""
+    made = []
+
+    def client(store, endpoint, access_key, secret_key):
+        service = store_service(endpoint, access_key, secret_key)
+        service.client = StoreClient(store, standing, staged, taken)
+        made.append(service.client)
+        return service
+    run = run_main(monkeypatch, capsys, tmp_path, payload, input_data, client=client, **options)
+    (run.client,) = made
+    return run
+
+
+def assert_of_the_row(run, expected, made=0):
+    """The run's names put are `expected`, each of ROW; its calls are of the
+    order's bucket alone and of CALLS, and it made that bucket `made`
+    times."""
+    calls = run.client.calls
+    put, form = run.client.put_names(), row_form()
+    assert sorted(name for name in put if not form.fullmatch(name)) == []
+    assert put == set(expected)
+    assert {bucket for _, bucket, _ in calls} == {BUCKET}
+    assert {call for call, _, _ in calls} <= CALLS
+    assert [call for call, _, _ in calls].count("make_bucket") == made
+
+
+def test_the_names_are_those_the_specification_gives_the_securelock():
+    names = suite2_spec("handover.json")["objects"]["names"]["pynithy"]
+    beat = suite2_spec("heartbeat.json")["objects"]["pynithy"]["heartbeat"]
+    written = {entry["name"] for entry in suite2_spec("agent-objects.json")["names"]["objects"]
+               if entry["writer"].startswith("the securelock")}
+    assert set(ROW) == {*names["back"], names["ready"], beat} | written
+    form = row_form()
+    others = [*names["forward"], "task.securelock", "cert.pem", ".env", "payload.etny", "input.txt", "result.txt",
+              "transaction.txt", "transaction.call", "session.wallet.proof", "session.output.0.bin",
+              "session.output.0.commits", "session.output.0.proof", "session.output.12345", "session.output.",
+              "session.output.x", "state.want.", f"state.b{'a' * 58}.enc", "result.trustedzone.sig"]
+    assert [name for name in others if form.fullmatch(name.replace("<n>", "0"))] == []
+    assert all(form.fullmatch(f"session.output.{n}") for n in (0, 9, 10, 511, 1000, 9999))
+
+
+# ------------------------------------------------------------------ the flows
+
+BEFORE_THE_PROGRAM = {"securelock.ready", "securelock.heartbeat", "result.trustedzone", "result_code.trustedzone"}
+PLAIN = BEFORE_THE_PROGRAM | {"run.started"}
+SESSION = PLAIN | {"session.ready"}
+CONFIG = {"order_id": ORDER_ID, "close_after_seconds": 30, "max_messages": 8}
+HANDLER = "ecld.on_input = lambda data: 'answer:' + data\n"
+# A handler that does not end by itself.
+HOLDING = ("import threading\necld.on_input = lambda data: threading.Event().wait(30)\n")
+
+
+def outputs(count):
+    return {f"session.output.{n}" for n in range(count)}
+
+
+# The flows with no state registry: (the run's options, its code, the names
+# it puts).
+FLOWS = {
+    "a CAS an answer refuses": (dict(cas=False, validator_registry="0x" + "be" * 20), None, set()),
+    "a key set that fails its checks": (
+        dict(chain={REGISTRY: {"trustedZoneImageKeySet": lambda image_hash, suite: b""}}), None, set()),
+    "a task.securelock of another order": (dict(task_order=ORDER_ID + 1), None, set()),
+    "a .env that is refused": (dict(env_lines=[f"ETNY_ORDER_ID={ORDER_ID}"]), None, set()),
+    "a plain task": (dict(input_data="the input"), "0", PLAIN),
+    "a program that raises": (dict(payload="raise ValueError('refused')", self_signing=True), "4", PLAIN),
+    "a payload outside the form": (dict(payload="raise ValueError('refused')"), "5", PLAIN),
+    "a payload that does not open": (dict(flip=("payload.securelock",)), "20", BEFORE_THE_PROGRAM),
+    "an input of another digest": (dict(checksums=(checksum("payload", "ecld.result('done')"),
+                                                   checksum("input", "another input"))), "7", BEFORE_THE_PROGRAM),
+    "a clock that is absent": (dict(clock=None), "20", BEFORE_THE_PROGRAM),
+    "a session's config that does not open": (dict(payload=HANDLER, session=CONFIG, self_signing=True,
+                                                   flip=("session.config.securelock",)), "20", BEFORE_THE_PROGRAM),
+    "a session closed after its second output": (
+        dict(payload=HANDLER, session=CONFIG, self_signing=True, inputs=["a", "b"],
+             later={"session.output.1": [(CONTROL, "close")]}), "0", SESSION | outputs(2)),
+    "a session whose first run raises": (dict(payload="raise ValueError('setup')", session=CONFIG,
+                                              self_signing=True), "4", PLAIN),
+    "a session's close point with a step in hand and an input left": (
+        dict(payload=HOLDING, session=dict(CONFIG, close_after_seconds=1), self_signing=True, inputs=["a", "b"]),
+        "0", SESSION | outputs(2)),
+    "an input that is no text": (dict(payload=HANDLER, session=dict(CONFIG, max_messages=1), self_signing=True,
+                                      inputs=[b"\xc3\x28"]), "0", SESSION | outputs(1)),
+    "puts the store does not take at first": (dict(refuse={name: 2 for name in PLAIN}), "0", PLAIN),
+}
+
+
+@pytest.mark.parametrize("flow", sorted(FLOWS))
+def test_a_flow_puts_its_own_names_of_the_row_in_the_order_s_bucket_and_asks_for_no_other_call(monkeypatch, capsys,
+                                                                                               tmp_path, flow):
+    options, code, names = FLOWS[flow]
+    run = run_flow(monkeypatch, capsys, tmp_path, **options)
+    assert run.code == code
+    assert_of_the_row(run, names)
+
+
+def test_a_session_the_transfer_control_ends_puts_no_result(monkeypatch, capsys, tmp_path):
+    # The template ends this process with os._exit, which the test turns into
+    # an exit it can see.
+    monkeypatch.setattr(os, "_exit", sys.exit)
+    run = run_flow(monkeypatch, capsys, tmp_path, HANDLER, session=CONFIG, self_signing=True, inputs=["a"],
+                   later={"session.output.0": [(CONTROL, "transfer")]})
+    assert run.exit_code == 0 and "Service transferred; exiting without a result" in run.messages
+    assert_of_the_row(run, (SESSION | outputs(1)) - {"result.trustedzone", "result_code.trustedzone"})
+
+
+def test_a_bucket_the_store_does_not_hold_is_made_once_before_the_first_put(monkeypatch, capsys, tmp_path):
+    run = run_flow(monkeypatch, capsys, tmp_path, standing=())
+    assert run.code == "0"
+    assert_of_the_row(run, PLAIN, made=1)
+    calls = [call for call, _, _ in run.client.calls]
+    assert calls.index("make_bucket") < calls.index("put_object")
+
+
+# ------------------------------------------------------------------ the saved states
+
+ESR = "0x" + "e5" * 20
+BACKEND = """
+from ecld_state import StateRegistry
+
+
+def save_two():
+    StateRegistry().commit("a", lambda s: {"n": 1})
+    StateRegistry().commit("b", lambda s: {"n": 1})
+    return "done"
+
+
+def read_a():
+    return StateRegistry().get("a")
+
+
+def on_input(data):
+    return StateRegistry().commit("a", lambda s: {"n": s["n"] + 1})
+"""
+
+
+def _with_states(monkeypatch, capsys, tmp_path, payload, pointer=(0, bytes(32), 0), backend=BACKEND, **options):
+    """run_flow of a start that names a state registry whose getState answers
+    `pointer` (kind, digest, version) of every key."""
+    return run_flow(monkeypatch, capsys, tmp_path, payload, chain={ESR: {"getState": lambda enclave, key: [*pointer, 0]}},
+                    environment={"ESR_CONTRACT_ADDRESS": ESR}, backend=backend, **dict({"declared": (8, 8)}, **options))
+
+
+def test_a_task_that_saves_puts_one_output_a_save(monkeypatch, capsys, tmp_path):
+    run = _with_states(monkeypatch, capsys, tmp_path, "ecld.result(save_two())")
+    assert run.code == "0"
+    assert_of_the_row(run, PLAIN | outputs(2))
+
+
+@pytest.fixture
+def earlier(monkeypatch, capsys, tmp_path):
+    """The state of the key "a" an earlier order saved: its CID, its object's
+    bytes and the registry's pointer of it at version 1."""
+    directory = tmp_path / "earlier"
+    directory.mkdir()
+    run = _with_states(monkeypatch, capsys, directory, "ecld.result(save_two())")
+    saved = json.loads(run.opened("session.output.0"))["esr"]
+    cid = saved["commits"][0]["cid"]
+    kind, digest = sys.modules["ecld_state"].cid_pointer(cid)
+    monkeypatch.undo()
+    return SimpleNamespace(cid=cid, object=base64.b64decode(saved["objects"][cid]), pointer=(kind, digest, 1),
+                           want=f"state.want.{cid}")
+
+
+def test_a_task_that_reads_an_earlier_order_s_state_asks_for_its_object_by_one_name(monkeypatch, capsys, tmp_path,
+                                                                                    earlier):
+    run = _with_states(monkeypatch, capsys, tmp_path, "ecld.result(read_a())", earlier.pointer,
+                       staged={earlier.want: {f"state.{earlier.cid}.enc": earlier.object}})
+    assert run.code == "0" and json.loads(run.result)["data"] == {"n": 1}
+    assert_of_the_row(run, PLAIN | {earlier.want})
+    assert dict((name, data) for name, data, _ in run.store.puts)[earlier.want] == earlier.cid.encode("ascii")
+
+
+def test_a_session_that_reads_and_saves_a_state_at_each_input_puts_the_want_and_an_output_an_input(
+        monkeypatch, capsys, tmp_path, earlier):
+    run = _with_states(monkeypatch, capsys, tmp_path, "ecld.on_input = on_input", earlier.pointer,
+                       session=dict(CONFIG, max_messages=3), inputs=["a", "b", "c"],
+                       staged={earlier.want: {f"state.{earlier.cid}.enc": earlier.object}})
+    assert run.code == "0"
+    assert_of_the_row(run, SESSION | outputs(3) | {earlier.want})
+    answers = [json.loads(run.opened(f"session.output.{n}"))["data"] for n in range(3)]
+    assert [json.loads(answer) for answer in answers] == [{"n": 2}, {"n": 3}, {"n": 4}]
+
+
+# ------------------------------------------------------------------ the number of an output
+
+# The first input's answer starts a thread that makes 256 saves, one after
+# another, once the store took that answer's output: no step is in hand while
+# they are made, so each leaves in an output of its own. The last input's
+# handler asks one save more.
+SAVING_BETWEEN = """
+import threading
+from ecld_state import StateLimitError, StateRegistry
+
+
+def save():
+    first_output_taken.wait(60)
+    for n in range(256):
+        StateRegistry().commit("k", lambda s: {"n": n})
+
+
+def on_input(data):
+    if data == "first":
+        threading.Thread(target=save, daemon=True).start()
+    if data == "last":
+        try:
+            StateRegistry().commit("k", lambda s: {"n": 256})
+        except StateLimitError:
+            return "no save more"
+    return "answered"
+"""
+
+
+def test_the_greatest_number_of_an_output_is_511_with_256_messages_and_256_saves(monkeypatch, capsys, tmp_path):
+    messages = times_figure("maxMessages")
+    texts = ["first"] + ["next"] * (messages - 2) + ["last"]
+    later = [entry for seq, text in enumerate(texts) if seq
+             for entry in ((CLOCK_OBJECT, CLOCK), (f"session.input.{seq}.securelock", text))]
+    first_output_taken = threading.Event()
+    monkeypatch.setattr(builtins, "first_output_taken", first_output_taken, raising=False)
+    # The inputs after the first are there once the 256 saves left.
+    run = _with_states(monkeypatch, capsys, tmp_path, "ecld.on_input = on_input", backend=SAVING_BETWEEN,
+                       declared=(256, 1), session=dict(CONFIG, close_after_seconds=600, max_messages=messages),
+                       inputs=texts[:1], later={"session.output.256": later},
+                       taken=lambda name: name == "session.output.0" and first_output_taken.set())
+    assert run.code == "0"
+    assert json.loads(run.result) == {"session": "v1", "reason": "MESSAGE_CAP", "seen": messages,
+                                      "processed": messages, "emitted": messages, "unprocessed": []}
+    state = sys.modules["ecld_state"]
+    assert (messages, state.MAX_COMMITS_PER_TASK) == (256, 256)
+    assert_of_the_row(run, SESSION | outputs(messages + state.MAX_COMMITS_PER_TASK))
+    greatest = max(int(name.rsplit(".", 1)[1]) for name in run.client.put_names() if name.startswith("session.output."))
+    assert greatest == 511
+    last = json.loads(run.opened("session.output.511"))
+    assert (last["ack"], last["code"], last["data"], last["esr"]["commits"]) == (255, 0, "no save more", [])
+
+
+# ------------------------------------------------------------------ the sources
+
+def test_the_store_service_calls_five_methods_of_the_client_and_no_other_module_reaches_it():
+    tree = ast.parse((SRC / "swift_stream_service.py").read_text(encoding="utf-8"))
+    called = [node.func.attr for node in ast.walk(tree) if isinstance(node, ast.Call)
+              and isinstance(node.func, ast.Attribute) and ast.unparse(node.func.value) == "self.client"]
+    assert sorted(called) == sorted(CALLS)
+    named = [node for node in ast.walk(tree) if isinstance(node, ast.Attribute) and node.attr == "client"]
+    assert len(named) == len(called) + 1, "beside those calls it is named where it is made alone"
+    for path in sorted(p for p in SRC.iterdir() if p.is_file() and p.suffix in (".py", ".tmpl")):
+        if path.name == "swift_stream_service.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        named = {ast.unparse(node) for node in ast.walk(tree) if isinstance(node, ast.Attribute) and node.attr == "client"}
+        assert named <= {"http.client"}, path.name
+        imported = [alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names]
+        imported += [node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
+        assert "minio" not in {str(name).split(".")[0] for name in imported}, path.name
