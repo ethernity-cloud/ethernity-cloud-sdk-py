@@ -114,11 +114,11 @@ def test_a_read_that_ends_partway_is_made_again_gives_the_same_bytes_and_takes_t
 
 class _Response:
     """The store's answer of an object as minio's get_object gives it: the
-    headers, stream(amt) in reads of at most `amt` bytes, close and
-    release_conn."""
+    headers with the object's ETag, stream(amt) in reads of at most `amt`
+    bytes, close and release_conn."""
 
     def __init__(self, data, length):
-        self.headers = {} if length is None else {"Content-Length": length}
+        self.headers = dict({} if length is None else {"Content-Length": length}, ETag='"e7a9"')
         self.data = data
         self.amounts = []
         self.ends = []

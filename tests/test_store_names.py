@@ -37,7 +37,8 @@ from minio.error import S3Error
 
 from tests.f_session_support import SRC, pieces_of
 from tests.litvm_checkout import suite2_spec, times_figure
-from tests.securelock_main import BUCKET, CLOCK, CLOCK_OBJECT, ORDER_ID, REGISTRY, checksum, run_main, store_service
+from tests.securelock_main import (BUCKET, CLOCK, CLOCK_OBJECT, INPUT, ORDER_ID, PAYLOAD, REGISTRY, checksum, run_main,
+                                   store_service)
 
 # The names the securelock puts; <n> the number of an output, <cid> the CID
 # of a state object.
@@ -46,6 +47,7 @@ ROW = ("securelock.ready", "securelock.heartbeat", "run.started", "session.ready
 TOKENS = {"<n>": "(?:0|[1-9][0-9]{0,3})", "<cid>": "b[a-z2-7]{58}"}
 CALLS = {"bucket_exists", "make_bucket", "get_object", "stat_object", "put_object"}
 CONTROL = "session.control.securelock"
+BEAT = "securelock.heartbeat"
 
 
 def row_form():
@@ -57,8 +59,20 @@ def row_form():
     return re.compile(text)
 
 
-def _s3_error(code, name):
-    return S3Error(code=code, message="m", resource=name, request_id="r", host_id="h", response=None)
+def _s3_error(status, code, name):
+    return S3Error(code=code, message="m", resource=name, request_id="r", host_id="h",
+                   response=SimpleNamespace(status=status))
+
+
+# The wrong answers a StoreClient gives of a get, a stat and a put, as minio
+# hands them on (tests/test_store_answers.py holds what minio makes of the
+# store's): ENDING, a store that is ending answered 200 with no ETag and an
+# empty body and did nothing; TAKEN, it did the put and answered 499; a
+# status, an S3 error of it with nothing done.
+ENDING, TAKEN = "200 with no ETag", "499 once done"
+# The objects the securelock waits for before the program, and the number of
+# presence checks of one after which a StoreClient ends the run.
+WAITED_FOR, MOST_CHECKS = ("task.securelock", PAYLOAD, INPUT), 500
 
 
 class StoreClient:
@@ -67,14 +81,37 @@ class StoreClient:
     call the client is asked beside them is recorded and ends the run. Of the
     buckets it holds `standing`; once it took the put of a name of `staged`,
     the bucket holds that entry's objects ({name: bytes}) as the node agent
-    puts them, and `taken` is called with each name it took."""
+    puts them, and `taken` is called with each name it took. `wrong(call,
+    name, number)`, asked at each get, stat and put with the number of such
+    calls of the name before it, names the wrong answer the call gets, or
+    None for the right one; `answered_wrongly` keeps (call, name, number) of
+    those that got one. A put the store took and answered 499 is given again
+    with the same bytes, and the store holds them already; other bytes end
+    the run, and so do MOST_CHECKS checks of an object of WAITED_FOR."""
 
-    def __init__(self, store, standing=(BUCKET,), staged=None, taken=None):
+    def __init__(self, store, standing=(BUCKET,), staged=None, taken=None, wrong=None):
         self.store = store
         self.standing = set(standing)
         self.staged = dict(staged or {})
         self.taken = taken
+        self.wrong = wrong
         self.calls = []
+        self.numbers = {}
+        self.answered_wrongly = []
+        self.unanswered = {}
+
+    def _wrong(self, call, bucket, name):
+        """The call recorded; the wrong answer it gets, None for the right
+        one."""
+        self.calls.append((call, bucket, name))
+        number = self.numbers.get((call, name), 0)
+        self.numbers[call, name] = number + 1
+        wrong = None if self.wrong is None else self.wrong(call, name, number)
+        if wrong is not None:
+            self.answered_wrongly.append((call, name, number))
+        if isinstance(wrong, int):
+            raise _s3_error(wrong, "InternalError", name)
+        return wrong
 
     def bucket_exists(self, bucket):
         self.calls.append(("bucket_exists", bucket, None))
@@ -84,30 +121,47 @@ class StoreClient:
         self.calls.append(("make_bucket", bucket, None))
         self.standing.add(bucket)
 
+    def _response(self, headers, data):
+        return SimpleNamespace(headers=headers, stream=lambda amt: pieces_of(data), close=lambda: None,
+                               release_conn=lambda: None)
+
     def get_object(self, bucket, name):
-        self.calls.append(("get_object", bucket, name))
+        if self._wrong("get_object", bucket, name) == ENDING:
+            return self._response({"Content-Length": "0"}, b"")
         status, data = self.store.get_file_content_bytes(bucket, name)
         if status is not True:
-            raise _s3_error("NoSuchKey", name)
-        return SimpleNamespace(headers={"Content-Length": str(len(data))}, stream=lambda amt: pieces_of(data),
-                               close=lambda: None, release_conn=lambda: None)
+            raise _s3_error(404, "NoSuchKey", name)
+        return self._response({"Content-Length": str(len(data)), "ETag": '"e7a9"'}, data)
 
     def stat_object(self, bucket, name):
-        self.calls.append(("stat_object", bucket, name))
+        if self._wrong("stat_object", bucket, name) == ENDING:
+            return SimpleNamespace(object_name=name, etag="")
+        if name in WAITED_FOR and self.numbers["stat_object", name] > MOST_CHECKS:
+            raise SystemExit(f"{name} did not come")
         if self.store.is_object_in_bucket(bucket, name)[0] is not True:
-            raise _s3_error("NoSuchKey", name)
-        return SimpleNamespace(object_name=name)
+            raise _s3_error(404, "NoSuchKey", name)
+        return SimpleNamespace(object_name=name, etag="e7a9")
 
     def put_object(self, bucket, name, data, length):
-        self.calls.append(("put_object", bucket, name))
+        wrong = self._wrong("put_object", bucket, name)
         content = data.read()
         assert len(content) == length
+        if wrong == ENDING:
+            return SimpleNamespace(object_name=name, etag="")
+        if name in self.unanswered and name != BEAT:
+            if not self.unanswered.pop(name) == content == self.store._store[f"{bucket}/{name}"]:
+                raise SystemExit(f"the put of {name} made again gives other bytes")
+            return SimpleNamespace(object_name=name, etag="e7a9")
         if self.store.put_file_content(bucket, name, "", io.BytesIO(content))[0] is not True:
-            raise _s3_error("SlowDown", name)
+            raise _s3_error(503, "SlowDown", name)
         for object_name, held in self.staged.pop(name, {}).items():
             self.store._store[f"{bucket}/{object_name}"] = held
         if self.taken is not None:
             self.taken(name)
+        if wrong == TAKEN:
+            self.unanswered[name] = content
+            raise _s3_error(499, "ClientDisconnected", name)
+        return SimpleNamespace(object_name=name, etag="e7a9")
 
     def __getattr__(self, call):
         def asked(*args, **kwargs):
@@ -121,14 +175,14 @@ class StoreClient:
 
 
 def run_flow(monkeypatch, capsys, tmp_path, payload="ecld.result('done')", input_data="", standing=(BUCKET,),
-             staged=None, taken=None, **options):
+             staged=None, taken=None, wrong=None, **options):
     """run_main over the securelock's own store service on a StoreClient,
     kept as the run's `client`."""
     made = []
 
     def client(store, endpoint, access_key, secret_key):
         service = store_service(endpoint, access_key, secret_key)
-        service.client = StoreClient(store, standing, staged, taken)
+        service.client = StoreClient(store, standing, staged, taken, wrong)
         made.append(service.client)
         return service
     run = run_main(monkeypatch, capsys, tmp_path, payload, input_data, client=client, **options)

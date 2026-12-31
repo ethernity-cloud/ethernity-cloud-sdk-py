@@ -735,11 +735,11 @@ def test_a_key_outside_the_allowlist_is_logged_by_name_where_a_writer_writes_it_
 
 class Response:
     """A MinIO object's response that streams `chunks`, its headers stating
-    their length."""
+    their length and an ETag."""
 
     def __init__(self, chunks):
         self.chunks = chunks
-        self.headers = {"Content-Length": str(sum(len(chunk) for chunk in chunks))}
+        self.headers = {"Content-Length": str(sum(len(chunk) for chunk in chunks)), "ETag": '"e7a9"'}
 
     def stream(self, amt):
         yield from self.chunks
@@ -764,7 +764,7 @@ def streaming_store(objects):
         def get_object(self, bucket, name):
             if (bucket, name) not in objects:
                 raise S3Error(code="NoSuchKey", message="The specified key does not exist.", resource=name,
-                              request_id="", host_id="", response=None)
+                              request_id="", host_id="", response=SimpleNamespace(status=404))
             return Response(objects[(bucket, name)])
 
     store.client = Client()
