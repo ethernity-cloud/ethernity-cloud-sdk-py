@@ -1,9 +1,10 @@
 """The securelock's image as Dockerfile.tpl and the build directory make it,
 and what the publish states of it: the enclave's root of a hello-world
 project holds what the enclave runs and nothing else, name by name; the
-signing key is made in a stage of its own that the published image does not
-descend from, and the signed interpreter alone is copied out of the stage
-that holds the key; the image's ENTRYPOINT, the session's command with its
+signing key is made in a stage of its own, of an image that installs
+openssl, that the published image does not descend from, and the signed
+interpreter alone is copied out of the stage that holds the key; the image's
+ENTRYPOINT, the session's command with its
 pwd and the composes' command of each enclave say the same words on a CAS
 network and on an -unsafe one; the session's body is written with LF line
 ends alone and is the body whose hash the registration sends. No docker."""
@@ -97,6 +98,19 @@ def test_the_signing_key_is_made_in_a_stage_the_published_image_does_not_descend
         ("pyfreeze", "/securelock_packages.txt", "/securelock_packages.txt"),
     ]
     assert "__SCONE_SIGN__" in stages["signing"][1] and "__SCONE_SIGN__" not in final
+
+
+def test_the_stage_that_runs_openssl_is_of_an_image_whose_dockerfile_installs_it():
+    stages = _stages(_read(DOCKERFILE))
+    runs = [name for name, (_, text) in stages.items() if re.search(r"(?:^RUN|&&|;)\s*openssl ", text, re.M)]
+    assert runs == ["signing-key"]
+    # ecld-build makes that image under BASE_IMAGE of Dockerfile.base.tpl
+    # (test_build_docker.py), one stage.
+    assert f"{stages['signing-key'][0]}:latest" == build.BASE_IMAGE
+    base = _read(SECURELOCK / "Dockerfile.base.tpl")
+    assert len(re.findall(r"^FROM ", base, re.M)) == 1
+    installed = [package for line in re.findall(r"^RUN apk add (.+)$", base, re.M) for package in line.split()]
+    assert "openssl" in installed
 
 
 @pytest.mark.parametrize("network", ["BLOXBERG_TESTNET", "BLOXBERG_TESTNET_UNSAFE"])
