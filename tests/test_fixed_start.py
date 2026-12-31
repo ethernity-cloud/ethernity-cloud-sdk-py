@@ -7,11 +7,14 @@ isolated, -I); its fixed variables are HOME=/tmp and an OpenSSL configuration,
 module directory and engine directory inside the image (an empty file and the
 directory that holds it alone); its keys are the ones the securelock's Python
 reads from its environment; its working directory is the image's; the entries
-it excepts are the runtime's device and process directories, the two host
-files of the binary-fs and the files the CAS session places. The status of a
-start the launcher refuses is the one pox-smart-contract-litvm
-spec/handover.json securelock states. securelock.py
-puts its own directory on sys.path before it imports a sibling module.
+it excepts are the runtime's device and process directories, the host paths of
+the binary-fs (the two name-resolution files and the directory the node agent
+mounts the store's credential file into) and the files the CAS session
+places. The status of a start the launcher refuses is the one
+pox-smart-contract-litvm spec/handover.json securelock states. securelock.py
+puts its own directory on sys.path before it imports a sibling module. The
+image's last stage makes the credential's directory, empty, in the line
+before its ENTRYPOINT.
 
 The freeze stage installs the securelock's packages and the dApp's
 requirements (no PyInstaller), compiles site-packages with hash-based bytecode
@@ -108,6 +111,8 @@ def excepted(session):
         ("S", "/dev", None),
         ("S", "/proc", None),
         ("N", "/etc", ["hosts", "resolv.conf"]),
+        ("N", "/run", ["ecld"]),
+        ("N", "/run/ecld", ["store.json"]),
         ("N", "/app", [session]),
         ("N", f"/app/{session}", ["ca.pem", "cert.pem"]),
         ("N", "/private", [session]),
@@ -241,26 +246,71 @@ def test_the_working_directory_is_the_entry_s_the_image_s_scone_pwd_and_workdir(
     assert re.search(rf"^WORKDIR {WORKING_DIRECTORY}$", signed, re.M)
 
 
-def test_the_excepted_entries_are_dev_and_proc_unread_etc_with_the_two_host_files_and_the_session_s_directories():
+# The directory the node agent mounts the store's credential file into, and
+# that file, the one src/store_credential.py reads.
+CREDENTIAL_DIR = "/run/ecld"
+CREDENTIAL = f"{CREDENTIAL_DIR}/store.json"
+
+
+def test_the_excepted_entries_are_dev_and_proc_unread_the_host_paths_and_the_session_s_directories():
     header = _read(HEADER)
     assert _except_records(header, "a-session") == excepted("a-session")
     assert re.search(r"^#if !defined\(FIXED_START_SESSION\)\n#error ", header, re.M)
     assert re.search(r"^_Static_assert\(sizeof FIXED_START_SESSION > 1, ", header, re.M)
-    # /etc holds the host paths of the binary-fs.
-    host_paths = sorted(re.findall(r"--host-path=([^\s)]+)", "\n".join(_commands(_read(BINARY_FS_BUILD)))))
-    (etc,) = [names for _, at, names in excepted("s") if at == "/etc"]
-    assert host_paths == sorted(f"/etc/{name}" for name in etc)
+    # The host paths of the binary-fs, in their order: the names of /etc and
+    # the credential's directory, itself a name of /run.
+    host_paths = re.findall(r"--host-path=([^\s)]+)", "\n".join(_commands(_read(BINARY_FS_BUILD))))
+    names = {at: listed for _, at, listed in excepted("s")}
+    assert host_paths == ["/etc/resolv.conf", CREDENTIAL_DIR, "/etc/hosts"]
+    assert sorted(host_paths) == sorted([f"/etc/{name}" for name in names["/etc"]]
+                                        + [f"/run/{name}" for name in names["/run"]])
+    # The directory holds the file the securelock reads.
+    (read,) = re.findall(r"^STORE_CREDENTIAL_PATH = '([^']*)'$", _read(SRC / "store_credential.py"), re.M)
+    assert [f"{CREDENTIAL_DIR}/{name}" for name in names[CREDENTIAL_DIR]] == [CREDENTIAL] == [read]
     # The session's directories hold the files the CAS session places, under
     # the name securelock.py reads its key, its certificate and its suite-2
     # seed by.
     placed = sorted(re.findall(r"^\s+- path: (\S+)\s*$", _read(SESSION_TEMPLATE), re.M))
-    files = sorted(f"{at}/{name}" for kind, at, names in excepted("__ENCLAVE_NAME__")
-                   if kind == "N" and at.count("/") == 2 for name in names)
+    files = sorted(f"{at}/{name}" for _, at, listed in excepted("__ENCLAVE_NAME__")
+                   if at.endswith("/__ENCLAVE_NAME__") for name in listed)
     assert placed == files and len(placed) == 4
     template = _read(TEMPLATE)
     assert 'key_file = "/private/__SECURELOCK_SESSION__/key.pem"' in template
     assert 'cert_file = "/app/__SECURELOCK_SESSION__/cert.pem"' in template
     assert 'suite2_seed_file = "/private/__SECURELOCK_SESSION__/SUITE2_KEY"' in template
+
+
+def _assert_directory_before_entrypoint(dockerfile):
+    """The last stage makes CREDENTIAL_DIR, of mode 0700, in the line before
+    its ENTRYPOINT, the Dockerfile's one, and no other instruction of the
+    Dockerfile names it."""
+    lines = dockerfile.rstrip("\n").split("\n")
+    made = f"RUN mkdir -p -m 0700 {CREDENTIAL_DIR}"
+    entrypoints = [index for index, line in enumerate(lines) if line.startswith("ENTRYPOINT ")]
+    assert entrypoints == [len(lines) - 1]
+    assert lines[-2] == made
+    assert [line for line in lines if CREDENTIAL_DIR in line and not line.startswith("#")] == [made]
+    assert max(index for index, line in enumerate(lines) if line.startswith("FROM ")) < len(lines) - 2
+
+
+def test_the_last_stage_makes_the_credential_s_directory_in_the_line_before_its_entrypoint():
+    template = _read(DOCKERFILE)
+    _assert_directory_before_entrypoint(template)
+    for network, production in (("BLOXBERG_TESTNET", True), ("BLOXBERG_TESTNET_UNSAFE", False)):
+        _assert_directory_before_entrypoint(build.render_securelock_dockerfile(
+            template, network, SESSION_NAME, _trustedzone_image(network), "1G", NO_ESR, production))
+    # The root the digest is written of holds no such directory: the runtime
+    # shows the host path beside it.
+    assert not [line for line in _commands(_read(ENCLAVE_ROOT_SH)) if "/run" in line]
+
+
+def test_no_dockerfile_of_the_image_names_a_user():
+    """The securelock's process runs as root, the one user who reads the
+    credential's directory: neither Dockerfile of the securelock and not the
+    scaffold's Dockerfile.serverless holds a USER instruction."""
+    scaffold = PYNITHY.parents[1] / "templates" / "src" / "serverless" / "Dockerfile.serverless"
+    for path in (DOCKERFILE, SECURELOCK / "Dockerfile.base.tpl", scaffold):
+        assert not re.search(r"^\s*USER\b", _read(path), re.M | re.I), path.name
 
 
 def test_one_line_links_the_launcher_into_the_extension_after_the_copy_of_fixed_start():
@@ -998,6 +1048,37 @@ def test_etc_holds_hosts_and_resolv_conf_either_neither_or_is_not_there_and_noth
     launcher.added_is_refused("/etc/ssl/cert.pem", "/etc/ssl", "/etc/ssl")
     launcher.added_is_refused("/etc/hosts.d/", "/etc/hosts.d")
     launcher.added_is_refused("/etc/Hosts", "/etc/Hosts")
+
+
+def test_run_holds_ecld_alone_and_run_ecld_the_credential_s_file_alone_or_nothing(launcher):
+    launcher.runs("without /run")
+    launcher.refused_at("/run", lambda: launcher.put("/run"), lambda: launcher.gone("/run"))
+    launcher.under("/run").mkdir()
+    try:
+        launcher.runs("with an empty /run")
+        launcher.refused_at(CREDENTIAL_DIR, lambda: launcher.put(CREDENTIAL_DIR), lambda: launcher.gone(CREDENTIAL_DIR))
+        launcher.under(CREDENTIAL_DIR).mkdir()
+        launcher.runs("with an empty /run/ecld")
+        # The file's bytes are the securelock's to read.
+        for content in ('{"accessKey":"abc","secretKey":"12345678"}\n', "", "x" * 5000):
+            launcher.put(CREDENTIAL, content)
+            launcher.runs(f"with a store.json of {len(content)} bytes")
+        launcher.added_is_refused(f"{CREDENTIAL}.tmp", f"{CREDENTIAL}.tmp")
+        launcher.added_is_refused(f"{CREDENTIAL_DIR}/other", f"{CREDENTIAL_DIR}/other")
+        launcher.added_is_refused(f"{CREDENTIAL_DIR}/a/", f"{CREDENTIAL_DIR}/a")
+        launcher.added_is_refused("/run/other", "/run/other")
+        launcher.added_is_refused("/run/lock/", "/run/lock")
+        launcher.added_is_refused("/run/a/store.json", "/run/a", "/run/a")
+        launcher.gone(CREDENTIAL)
+        launcher.added_is_refused(f"{CREDENTIAL_DIR}/other", f"{CREDENTIAL_DIR}/other")
+        # The listed name as a directory, empty or not.
+        launcher.added_is_refused(f"{CREDENTIAL}/", CREDENTIAL)
+        launcher.added_is_refused(f"{CREDENTIAL}/added", CREDENTIAL, CREDENTIAL)
+        launcher.gone(CREDENTIAL_DIR)
+        launcher.added_is_refused("/run/other", "/run/other")
+    finally:
+        launcher.gone("/run")
+    launcher.runs("without /run again")
 
 
 def test_the_session_s_directories_hold_its_certificates_its_key_and_its_suite_2_seed_by_their_exact_names_and_nothing_else(launcher):

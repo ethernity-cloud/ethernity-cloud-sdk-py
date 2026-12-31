@@ -9,14 +9,17 @@
 #
 # The measured binary-fs is made of that root: the root whole (no --include),
 # its symbolic links as they are (--preserve-symbolic-links: a link's target
-# is a path of the enclave), and the host's two name-resolution files passed
-# through. The SCONE python then reads its files from the binary-fs at
-# runtime (SCONE_EXTENSIONS_PATH), never from the untrusted host.
+# is a path of the enclave), and three paths of the host passed through: its
+# two name-resolution files and /run/ecld, the directory the node agent mounts
+# the store's credential file into (src/store_credential.py). The SCONE python
+# then reads its own files from the binary-fs at runtime
+# (SCONE_EXTENSIONS_PATH), never from the untrusted host.
 set -e
 
 EXEC=(scone binary-fs /enclave-root /binary-fs-dir -v \
   --preserve-symbolic-links \
   --host-path=/etc/resolv.conf \
+  --host-path=/run/ecld \
   --host-path=/etc/hosts)
 
 echo "${EXEC[@]}"

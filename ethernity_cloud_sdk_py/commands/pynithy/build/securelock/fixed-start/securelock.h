@@ -47,6 +47,11 @@
  *   /etc                  holds hosts and resolv.conf, the host's
  *                         name-resolution files the binary-fs passes through
  *                         (--host-path), and nothing else;
+ *   /run                  holds the directory ecld and nothing else, which
+ *                         holds the file store.json or nothing: the host path
+ *                         the node agent mounts the store's credential file
+ *                         into (src/store_credential.py). The file is not
+ *                         read here;
  *   /app, /private        hold the session's directory and nothing else,
  *                         which holds the files the CAS session places: the
  *                         certificate authority's certificate and the
@@ -75,6 +80,8 @@ _Static_assert(sizeof FIXED_START_SESSION > 1, "FIXED_START_SESSION is not empty
     { 'S', "/dev", NULL }, \
     { 'S', "/proc", NULL }, \
     { 'N', "/etc", "hosts\0" "resolv.conf\0" }, \
+    { 'N', "/run", "ecld\0" }, \
+    { 'N', "/run/ecld", "store.json\0" }, \
     { 'N', "/app", FIXED_START_SESSION "\0" }, \
     { 'N', "/app/" FIXED_START_SESSION, "ca.pem\0" "cert.pem\0" }, \
     { 'N', "/private", FIXED_START_SESSION "\0" }, \

@@ -199,4 +199,9 @@ RUN scone-signer info /usr/local/bin/python > /tmp/siginfo.txt 2>&1; \
       | sed -E 's/.*MRENCLAVE:[[:space:]]*//I' | tr -d '[:space:]' > /signed_mrenclave.txt && \
     echo "SIGNED_MRENCLAVE=$(cat /signed_mrenclave.txt)"
 
+# The host path /run/ecld of the binary-fs (scripts/binary-fs-build.sh), which
+# SCONE requires of the container at the enclave's start: the directory stands
+# in the image, empty, so that a container nothing is mounted into starts, and
+# the node agent mounts the directory of the store's credential file over it.
+RUN mkdir -p -m 0700 /run/ecld
 ENTRYPOINT ["/usr/local/bin/python", "-I", "/etny-securelock/securelock.py"]

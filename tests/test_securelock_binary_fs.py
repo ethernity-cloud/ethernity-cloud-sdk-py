@@ -1,8 +1,9 @@
 """The securelock's binary-fs is made of the enclave's root, whole:
 binary-fs-build.sh runs scone binary-fs over /enclave-root with no pattern
 that selects a part of it, with its symbolic links kept as they are and with
-the host's two name-resolution files passed through. No build script runs
-PyInstaller or reads a list of collected objects."""
+three host paths passed through: the host's two name-resolution files and the
+directory the node agent mounts the store's credential file into. No build
+script runs PyInstaller or reads a list of collected objects."""
 from pathlib import Path
 
 SCRIPTS = (Path(__file__).resolve().parent.parent / "ethernity_cloud_sdk_py" / "commands" / "pynithy" / "build"
@@ -22,6 +23,7 @@ def test_the_binary_fs_is_made_of_the_enclave_s_root_and_of_nothing_else():
         "EXEC=(scone binary-fs /enclave-root /binary-fs-dir -v \\",
         "--preserve-symbolic-links \\",
         "--host-path=/etc/resolv.conf \\",
+        "--host-path=/run/ecld \\",
         "--host-path=/etc/hosts)",
         'echo "${EXEC[@]}"',
         "mkdir -p /binary-fs-dir",
