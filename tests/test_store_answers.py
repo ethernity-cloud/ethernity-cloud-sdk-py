@@ -249,6 +249,38 @@ def test_each_call_is_made_again_over_every_wrong_answer_in_turn_and_logs_the_ca
                 f"{NAMED[kind]} not answered (attempt {attempt}): {name}" for attempt, name in enumerate(classes, 1)]
 
 
+# The securelock's calls, and the requests each is refused at below: the
+# bucket's location, which the client asks first, the bucket's presence and
+# the call's own.
+MADE_AGAIN = {
+    "a read": (("location", "get"), lambda a, service: a.stored(service, BUCKET, "held"), DATA),
+    "a read in pieces": (("location", "get"), lambda a, service: a.streamed(
+        service, BUCKET, "held", lambda stated, pieces: b"".join(pieces)), DATA),
+    "a presence check": (("location", "stat"), lambda a, service: a.present(service, BUCKET, "held"), True),
+    "a put": (("location", "bucket", "put"), lambda a, service: a.taken(service, BUCKET, "held", DATA), None),
+    "a put in parts": (("start", "part", "end"), lambda a, service: a.taken(service, BUCKET, "held", LARGE), None),
+}
+
+
+@pytest.mark.parametrize("call, kind", [(call, kind) for call in sorted(MADE_AGAIN) for kind in MADE_AGAIN[call][0]])
+def test_a_call_the_store_refuses_is_made_again_every_second_until_it_is_answered(s, caplog, call, kind):
+    """A refusal (403) ends no call of answered.until_answered, which has no
+    bound of its own: the call is made again until the store answers it. Five
+    requests are refused, one of each attempt; of the upload's two parts,
+    which the client puts at once, one or both."""
+    _, ask, right = MADE_AGAIN[call]
+    with serving(BUCKET, {"held": DATA}) as server, caplog.at_level(logging.WARNING):
+        server.wrong[kind] = [Error(403, "AccessDenied")] * 5
+        service = s.client(server)
+        assert s.answered.until_answered(lambda: ask(s.answered, service), call) == right
+        held = server.objects["held"] == (LARGE if call == "a put in parts" else DATA)
+        assert held and server.wrong[kind] == []
+    refused = len(s.sleeps)
+    assert refused in ((3, 4, 5) if kind == "part" else (5,)) and s.sleeps == [1] * refused
+    assert [record.getMessage() for record in caplog.records if record.name == "root"] == [
+        f"{call} not answered (attempt {attempt}): NoAnswer" for attempt in range(1, refused + 1)]
+
+
 def test_an_absence_answered_after_a_wrong_answer_is_the_absence(s):
     with serving(BUCKET) as server:
         service = s.client(server)

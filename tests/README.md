@@ -403,7 +403,10 @@ the statuses 499, 500, 501 and 503, a body that names `NoSuchKey` under a
 500, a body that ends before the length its answer names, read whole and in
 pieces, a put the store took and answered 499, and a put in parts wrong at
 each of its requests. Each such call raises, the next one gives the store's
-answer, and a refusal (403) and an absence (404) stay S3 errors.
+answer, and a refusal (403) and an absence (404) stay S3 errors. A read, a
+presence check and a put the store refuses at its bucket's location, at the
+bucket's presence or at a request of its own are each made again every second
+until the store answers them, with no bound (`answered.until_answered`).
 
 `test_store_names.py` holds the names the securelock puts and the calls it
 makes of the store's client: `ROW`, the names, held to
