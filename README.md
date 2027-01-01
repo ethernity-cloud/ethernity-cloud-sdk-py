@@ -364,7 +364,10 @@ state runs its payload as a script.
   starts: the image holds the directory, empty, and a container nothing is
   mounted into, the publish's harvest among them, starts on it. The
   securelock's process runs as root, and the scaffold's
-  `Dockerfile.serverless` names no `USER`.
+  `Dockerfile.serverless` names no `USER`. On a node the securelock's
+  container holds no Linux capability and gains none (`cap_drop: ALL`,
+  `no-new-privileges`): a program of a dApp that needs one, to listen on a
+  port below 1024 or to change a file's owner, does not get it.
 
   What the publish measures: `ecld-build` records the securelock it pushed in
   `.config.json` (`SECURELOCK_IMAGE_DIGEST`, the digest of the pushed
