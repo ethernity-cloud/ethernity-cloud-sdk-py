@@ -1046,7 +1046,9 @@ class EtnySecureLock:
         """The REST origins of a CAS, read FROM CHAIN -- never from the
         environment: the multiaddrs of `cas_address` in the CasKeyStore the
         baked ValidatorRegistry names (keyStore(), multiaddrsOf), read
-        through __cas_read. A multiaddr /<kind>/<host>/tcp/<enclave port>
+        through __cas_read: a string[] read as bytes[] (one encoding, one
+        selector), each element decoded on its own, one that is no UTF-8
+        text passed over. A multiaddr /<kind>/<host>/tcp/<enclave port>
         gives http://<host>:<8081 + (enclave port - 18765)>; the dns4, dns6,
         dns and ip4 entries come first, in their order, then the onion3
         entries; an entry of another kind (ip6 among them) gives none, as
@@ -1057,7 +1059,7 @@ class EtnySecureLock:
         ]
         store_abi = [
             {"name": "multiaddrsOf", "type": "function", "stateMutability": "view",
-             "inputs": [{"type": "address"}], "outputs": [{"type": "string[]"}]},
+             "inputs": [{"type": "address"}], "outputs": [{"type": "bytes[]"}]},
         ]
 
         def read():
@@ -1069,7 +1071,10 @@ class EtnySecureLock:
         mas = self.__cas_read(f'the endpoints of the CAS {cas_address}', read)
         onion, rest = [], []
         for ma in mas:
-            parts = [p for p in str(ma).split('/') if p]
+            try:
+                parts = [p for p in bytes(ma).decode('utf-8').split('/') if p]
+            except UnicodeDecodeError:
+                continue
             if len(parts) != 4 or parts[2] != 'tcp':
                 continue
             kind, host, port = parts[0], parts[1], parts[3]

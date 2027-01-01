@@ -34,6 +34,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from eth_abi import encode
+from web3 import Web3
 
 from tests.cas_answers import CAS, CERT_HASH, ENV_NONCE, MRENCLAVE, SESSION
 from tests.cas_answers import Member as _Member
@@ -45,6 +47,7 @@ from tests.litvm_checkout import suite2_spec, times_figure
 from tests.securelock_main import CERT_FILE, KEY_FILE, POX, REGISTRY, SL_CERT, run_main
 from tests.test_f_securelock_boot import (KB, KF, _Chain, _class, _compile, _key_reader, _NoData, _Revert,
                                           _StoreError, _Swift, _Time)
+from tests.validators_rpc import NO_TEXT, ValidatorsRpc
 
 SRC = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py/commands/pynithy/build/securelock/src"
 
@@ -409,8 +412,8 @@ CAS_FIGURES = {"CAS_READ_ATTEMPTS": "casReadAttempts", "CAS_READ_PAUSE_SECONDS":
 def _cas_app(mods, monkeypatch, member, registry_answers=None, multiaddrs=None, debug=False, environment=True):
     """EtnySecureLock with its CAS check over a stand-in ValidatorRegistry
     (isValidator and validators answer `registry_answers` in turn, then the
-    member's record), key store (multiaddrsOf answers `multiaddrs`) and
-    member (`member`, a _Member)."""
+    member's record), key store (multiaddrsOf answers `multiaddrs`, each as
+    the bytes the template declares) and member (`member`, a _Member)."""
     monkeypatch.setattr(mods.bounded_http, "exchange", member.exchange)
     registry_answers = list(registry_answers or [])
     record = (MRENCLAVE, CERT_HASH, True, 1, 1, 1, "0x" + "0e" * 20)
@@ -425,8 +428,8 @@ def _cas_app(mods, monkeypatch, member, registry_answers=None, multiaddrs=None, 
     def contract(address, abi):
         calls = {"isValidator": lambda a: scripted(a.lower() == CAS), "validators": lambda a: record,
                  "keyStore": lambda: "0xKEYSTORE",
-                 "multiaddrsOf": lambda a: list(multiaddrs if multiaddrs is not None
-                                                else ["/ip4/10.0.0.5/tcp/19767"])}
+                 "multiaddrsOf": lambda a: [ma.encode("utf-8") for ma in (
+                     multiaddrs if multiaddrs is not None else ["/ip4/10.0.0.5/tcp/19767"])]}
         return SimpleNamespace(caller=lambda: SimpleNamespace(**calls))
 
     refused = type("CasRefused", (ValueError,), {})
@@ -513,6 +516,38 @@ def test_a_member_that_publishes_ip6_and_dns4_gives_one_origin_the_dns4_one(mods
         app.verify_cas_attestation()
     assert [url for url, _, _ in member.urls] == ["http://cas.example:9083/attest/session"]
     assert app._cas_endpoints_from_chain(CAS) == ["http://cas.example:9083"]
+
+
+def test_the_key_store_s_string_list_has_the_encoding_of_a_bytes_list():
+    texts = ["/ip4/10.0.0.5/tcp/19767", "", "/dns4/" + "h" * 40 + "/tcp/19767"]
+    assert encode(["string[]"], [texts]) == encode(["bytes[]"], [[text.encode("utf-8") for text in texts]])
+
+
+def test_an_endpoint_that_is_no_utf_8_text_is_passed_over_the_cas_s_others_and_the_next_member_s_stand(mods,
+                                                                                                       monkeypatch):
+    member = _Member(["quote"])
+    app, _, _ = _cas_app(mods, monkeypatch, member)
+    rpc = ValidatorsRpc([(CAS, [*NO_TEXT, b"/onion3/abc/tcp/19765", b"/ip4/10.0.0.5/tcp/19767", NO_TEXT[0]]),
+                         ("0x" + "c5" * 20, [NO_TEXT[1], b"/dns4/cas.example/tcp/19766"])])
+    app.w3 = Web3(rpc)
+    assert app.verify_cas_attestation() is None
+    assert [url for url, _, _ in member.urls] == ["http://10.0.0.5:9083/attest/session"]
+    assert [name for name, *_ in rpc.calls].count("multiaddrsOf") == 1 and mods.clock.sleeps == []
+    assert app._cas_endpoints_from_chain(CAS) == ["http://10.0.0.5:9083", "http://abc.onion:9081"]
+    assert app._cas_endpoints_from_chain("0x" + "c5" * 20) == ["http://cas.example:9082"]
+
+
+def test_a_cas_whose_endpoints_are_all_no_utf_8_text_is_refused_as_one_that_publishes_none(mods, monkeypatch):
+    sentences = []
+    for endpoints in ([], NO_TEXT):
+        member = _Member([])
+        app, refused, _ = _cas_app(mods, monkeypatch, member)
+        app.w3 = Web3(ValidatorsRpc([(CAS, endpoints)]))
+        with pytest.raises(refused) as ended:
+            app.verify_cas_attestation()
+        sentences.append(str(ended.value))
+        assert member.urls == [] and mods.clock.sleeps == []
+    assert sentences[0] == sentences[1] and "no dialable endpoint on chain" in sentences[0]
 
 
 def test_the_endpoints_read_not_answered_is_made_again_and_no_answer_of_three_ends_the_check(mods, monkeypatch):

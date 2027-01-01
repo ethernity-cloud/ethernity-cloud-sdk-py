@@ -235,7 +235,9 @@ failure of the resolver, which is read again), each caller over calls
 that give no answer twice and then one and over a refusing answer, a put
 taken at the third attempt with the same bytes, a back object sealed once,
 the key set's views (a revert or no data an answer), the CAS check (its
-reads, its endpoints' answers in the trustedzones' form, its two ends, its
+reads, its endpoints' answers in the trustedzones' form, an endpoint that is
+no UTF-8 text passed over, decoded by web3 itself over the contracts' RPC of
+`tests/validators_rpc.py`, its two ends, its
 three variables out of the environment once it ended), the
 exit status of each end of the process, a beat the store does not take, the
 chain's provider over a loopback server (one request, ended at its deadline

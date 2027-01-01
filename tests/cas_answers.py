@@ -82,11 +82,12 @@ def registry_calls():
 
 
 def key_store_calls(key_set, key_set_value):
-    """The calls of KEY_STORE: the member's endpoints, and the members'
-    record of a key set (identityKey) of key_set_value(), the value the
-    Image Registry answers then: its keyVersion and digest (key_set, the
-    securelock's suite2_key_set)."""
+    """The calls of KEY_STORE: the member's endpoints as the template
+    declares them, bytes each, and the members' record of a key set
+    (identityKey) of key_set_value(), the value the Image Registry answers
+    then: its keyVersion and digest (key_set, the securelock's
+    suite2_key_set)."""
     def identity_key(name):
         value = bytes(key_set_value())
         return key_set.key_version(value), hashlib.sha256(value).digest(), 1
-    return {"multiaddrsOf": lambda address: list(ENDPOINTS), "identityKey": identity_key}
+    return {"multiaddrsOf": lambda address: [ma.encode("utf-8") for ma in ENDPOINTS], "identityKey": identity_key}
