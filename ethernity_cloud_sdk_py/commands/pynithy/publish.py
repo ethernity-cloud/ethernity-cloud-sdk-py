@@ -11,7 +11,8 @@ import yaml
 
 from ethernity_cloud_sdk_py.commands import cli_env
 from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
-from ethernity_cloud_sdk_py.commands.pynithy import cas_resolver, key_set_publish, project_services, session_registry
+from ethernity_cloud_sdk_py.commands.pynithy import (cas_resolver, key_set_publish, project_services, publish_bounds,
+                                                     session_registry)
 import ethernity_cloud_sdk_py.commands.pynithy.run.public_key_service as public_key_service
 from ethernity_cloud_sdk_py.commands.pynithy.run.image_registry import (EPC_SETTING, ImageRegistry,
                                                                        epc_units_of_setting, reward_address_of,
@@ -1355,7 +1356,9 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
     # left over from a DIFFERENT build never matches and triggers a fresh
     # upload. Only an IPFS endpoint of the application's own keeps what was
     # uploaded to it: the publish's own Kubo starts empty, so with it the
-    # build is always added.
+    # build is always added; so it is where the endpoint states no size of
+    # one of the two stored roots (IPFSClient.stated_size), which the publish
+    # holds to its bounds below.
     build_fingerprint = spinner.spin_till_done(
         "Fingerprinting built enclave image",
         _local_build_fingerprint,
@@ -1371,6 +1374,8 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
         and build_fingerprint == stored_fingerprint
         and stored_ipfs_hash
         and stored_compose_hash
+        and ipfs_client.stated_size(stored_ipfs_hash) is not None
+        and ipfs_client.stated_size(stored_compose_hash) is not None
     )
 
     # The image is recorded before its certificate exists (registerImage,
@@ -1409,6 +1414,20 @@ def _publish(private_key, spinner, ipfs_client, local_kubo, local_registry, reco
         if not IPFS_HASH or not IPFS_DOCKER_COMPOSE_HASH:
             print("\t\u2716  Error: Could not hash the enclave for IPFS")
             exit(1)
+
+    # The compose and the image tree the registration names are held to the
+    # sizes the nodes and the members take (publish_bounds), as the API they
+    # are added to states them, before the first transaction and before the
+    # upload.
+    tree_stated = ipfs_client.stated_size(IPFS_HASH)
+    size_refusal = (publish_bounds.compose_refusal(os.path.getsize("docker-compose-final.yml"),
+                                                   ipfs_client.stated_size(IPFS_DOCKER_COMPOSE_HASH))
+                    or publish_bounds.tree_refusal(tree_stated))
+    if size_refusal is not None:
+        print(f"\t\u2716  Refusing to publish: {size_refusal}.")
+        exit(1)
+    print(f"\t\u2714  The image tree's root states {tree_stated:,} bytes "
+          f"(at most {publish_bounds.TREE_STATED_MAX_BYTES:,})")
 
     # REWARD_ADDRESS is held to an address that is not zero before the
     # registration's send (reward_address_of).

@@ -74,7 +74,8 @@ def _publish(monkeypatch, tmp_path, network, registry_, served=None, measured=No
     """_publish of a build for `network` over the docker stand-ins (`served`
     the digest of each image by repository, `measured` its measurement,
     `signed` its /signed_mrenclave.txt), the run directory copied as the
-    composes' step copies it, `registry_` as the image registry and, on a
+    composes' step copies it with a shipped compose of one line in it,
+    `registry_` as the image registry and, on a
     CAS-attested network, the trustedzone's session TRUSTEDZONE_SESSION whose
     rules admit `admitted`, the securelock's session holding another body
     where `in_use`. Answers the exit code ("registered" where the run
@@ -85,8 +86,13 @@ def _publish(monkeypatch, tmp_path, network, registry_, served=None, measured=No
     signed = {"etny-securelock": SIGNED, "etny-trustedzone": SIGNED, **(signed or {})}
     reads = []
     monkeypatch.setattr(publish, "get_docker_server_info", lambda: True)
-    monkeypatch.setattr(publish, "update_docker_compose_files",
-                        lambda dest, host: bool(shutil.copytree(RUN_SRC, dest, dirs_exist_ok=True)))
+
+    def composes(dest, host):
+        shutil.copytree(RUN_SRC, dest, dirs_exist_ok=True)
+        (dest / "docker-compose-final.yml").write_text("version: '3.2'\n", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(publish, "update_docker_compose_files", composes)
     monkeypatch.setattr(publish, "pull_build_images", lambda: True)
     monkeypatch.setattr(publish, "extract_scone_hash", lambda service: measured[service])
     monkeypatch.setattr(publish, "extract_signed_mrenclave", lambda service: signed[service])

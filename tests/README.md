@@ -571,7 +571,19 @@ session body the publish renders is read by `secret-kinds.json` `form` with
 no refusal, its services counted by name as `form.rule` counts them (a
 block-list item under `mrenclaves:` a service of no name), and one of two
 services is refused for its seed; `ecld-init` run again keeps `VERSION` and
-each file of `src/` that stands. `test_build_las.py` runs `build.push_las_image` over the docker
+each file of `src/` that stands. `test_publish_bounds.py` holds the sizes of
+`publish_bounds.py` with the SDK's own `IPFSClient` over a stand-in of an
+IPFS API that states of each add what Kubo does: a tree whose root states
+2,147,483,648 bytes, a compose whose one block is 16,385 bytes and one of
+16,384 bytes as a raw block are published, and one byte more of each, a
+compose of more than one block and an API that states no size end the publish
+with status 1 and one sentence, no transaction sent, nothing uploaded and no
+pin waited for; an upload used again is held to what `files/stat` states of
+it, and made again where the API states nothing. The members' two figures are
+those of `verdict-word.json` `memberRecords.sizeLimit`; the compose's text and
+the tree are held to the node agent's figures where a checkout of
+mvp-pox-node stands beside this repository, and that test skips without one.
+`test_build_las.py` runs `build.push_las_image` over the docker
 stand-in: on every -unsafe network it runs no command, so the tree carries no
 LAS and records none, and on every other network (the CAS networks among
 them) it pulls the SCONE 6.0.7 LAS, pushes it to the build's registry as

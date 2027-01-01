@@ -19,6 +19,16 @@ RETRY_COUNT = 10  # Or keep configurable elsewhere
 PIN_POLL_SECONDS = 30
 PIN_WAIT_SECONDS = 3600
 PIN_READ_SECONDS = 30
+# The bound of one `files/stat` (IPFSClient.stated_size).
+STAT_READ_SECONDS = 30
+
+
+def whole_bytes(answer, member):
+    """The whole number the API's `answer` (a parsed JSON object) states in
+    its `member`, a number or a text of decimal digits; None where it states
+    none."""
+    text = str(answer.get(member))
+    return int(text) if text.isascii() and text.isdigit() else None
 
 
 def wait_until_pinned(client, cid, sleep=time.sleep, now=time.monotonic):
@@ -84,6 +94,10 @@ class IPFSClient:
         self.files = []
         self.total_size = 0
         self._step = "Uploading and pinning enclave to IPFS"
+        # The bytes each root states, by its CID, as the API answered them
+        # (stated_size): the newest answer of an add, an only-hash one among
+        # them, or of `files/stat`; None where that answer states none.
+        self.stated_sizes = {}
 
         if token:
             self.headers = {"Authorization": token}
@@ -101,6 +115,7 @@ class IPFSClient:
             try:
                 response_data = response.json()
                 ipfs_hash = response_data["Hash"]
+                self.stated_sizes[ipfs_hash] = whole_bytes(response_data, "Size")
                 return ipfs_hash
             except Exception as e:
                 print(f"Failed to upload to IPFS. Error: {e}")
@@ -217,6 +232,7 @@ class IPFSClient:
                     # An empty "Name" often indicates the root hash of the added directory
                     if file_info["Name"] == "":
                         ipfs_hash = file_info["Hash"]
+                        self.stated_sizes[ipfs_hash] = whole_bytes(file_info, "Size")
                         sys.stdout.write("\r" + f"\t{self.CHECK}{self._step}")
                         return ipfs_hash
                 # A 200 with no root entry: the API closed the add before the
@@ -246,6 +262,23 @@ class IPFSClient:
         except (RequestException, ValueError, AttributeError):
             return False
         return isinstance(keys, dict) and cid in keys
+
+    def stated_size(self, cid):
+        """The bytes the root `cid` states, its block's length and the sizes
+        its links state, as this API answers them: the `Size` of its answer
+        to this client's add of it, an only-hash one's root, which the API
+        does not hold, among them; for a root no add gave, the
+        `CumulativeSize` of `files/stat`, asked once. None where the API
+        states none."""
+        if cid not in self.stated_sizes:
+            try:
+                response = requests.post(f"{self.api_url}/api/v0/files/stat?arg=/ipfs/{cid}",
+                                         headers=self.headers, timeout=STAT_READ_SECONDS)
+                stated = whole_bytes(response.json(), "CumulativeSize") if response.status_code == 200 else None
+            except (RequestException, ValueError, AttributeError):
+                stated = None
+            self.stated_sizes[cid] = stated
+        return self.stated_sizes[cid]
 
     def upload(self, path: str, only_hash: bool = False) -> str:
         if os.path.isfile(path):

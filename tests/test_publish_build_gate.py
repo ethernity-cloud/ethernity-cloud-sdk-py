@@ -11,6 +11,7 @@ import, so the module is imported from a directory holding one."""
 import hashlib
 import importlib
 import json
+import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ import yaml
 
 from ethernity_cloud_sdk_py.commands.config import Config
 from ethernity_cloud_sdk_py.commands.enums import BlockchainNetworks
+from ethernity_cloud_sdk_py.commands.pynithy.publish_bounds import file_node_length
 from ethernity_cloud_sdk_py.commands.spinner import Spinner
 
 DIGEST = "sha256:" + "ab" * 32
@@ -313,14 +315,19 @@ class _Chain:
 
 
 class _IPFS:
-    """An IPFS client whose add of the compose file gives COMPOSE_CID and of
-    anything else IMAGE_CID."""
+    """An IPFS client whose add of the compose file gives COMPOSE_CID, which
+    states the length of the one block the file is, and of anything else
+    IMAGE_CID, which states 1,200,000,000 bytes."""
 
     api_url = "http://127.0.0.1:5001"
     headers = {}
 
     def upload(self, path, only_hash=False):
         return COMPOSE_CID if path == "docker-compose-final.yml" else IMAGE_CID
+
+    def stated_size(self, cid):
+        compose = file_node_length(os.path.getsize("docker-compose-final.yml"))
+        return {COMPOSE_CID: compose, IMAGE_CID: 1_200_000_000}[cid]
 
 
 # The network's IPFS node the pins are waited for on.
