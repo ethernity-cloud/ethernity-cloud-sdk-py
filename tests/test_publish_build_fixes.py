@@ -1,6 +1,7 @@
 """The commands that build, register and publish: a member's CAS endpoint
 and ECLD_CAS_ADDR held to the form of an endpoint (cas_resolver endpoint_of,
-cas_override), the compose rendered from an admitted host; ecld-build's
+cas_override), an endpoint that is no UTF-8 text passed over and the
+validator's others taken, the compose rendered from an admitted host; ecld-build's
 version counted once over both modules' own configuration; a registry
 transaction sent once, its receipt waited for within a bound; a certificate
 that does not parse refused; the local compose's LAS the project's, with no
@@ -16,7 +17,9 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from tests.cas_answers import VALIDATORS
 from tests.test_publish_build_gate import CAS, HOST, _compose_stand_ins, _publish_module
+from tests.validators_rpc import NO_TEXT, ValidatorsRpc
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "ethernity_cloud_sdk_py" / "templates" / "src" / "serverless"
 
@@ -50,6 +53,48 @@ def test_the_end_that_names_the_endpoints_found_names_none_outside_the_form(cas_
     with pytest.raises(SystemExit) as ended:
         cas_resolver.published_cas_address("http://rpc", "0x" + "be" * 20)
     assert str(ended.value).endswith("(found /dns6/cas6.example/tcp/19767)")
+
+
+@pytest.fixture
+def validators(cas_resolver, monkeypatch):
+    """The set two active validators make, each with two endpoints that are
+    no UTF-8 text before its usable one, read by web3 itself (ValidatorsRpc);
+    `dialled` holds the hosts asked for their identity, each answering."""
+    monkeypatch.delenv("ECLD_CAS_ADDR", raising=False)
+    rpc = ValidatorsRpc([("0x" + "a1" * 20, [*NO_TEXT, b"/dns4/cas.example/tcp/19767"]),
+                         ("0x" + "a2" * 20, [*NO_TEXT, b"/ip4/10.0.0.5/tcp/19787"])])
+    rpc.dialled = []
+    monkeypatch.setattr(cas_resolver.Web3, "HTTPProvider", lambda url, request_kwargs: rpc)
+    monkeypatch.setattr(cas_resolver, "identity_answers",
+                        lambda host, rest_port, timeout: rpc.dialled.append((host, rest_port)) or "0x" + "a1" * 20)
+    return rpc
+
+
+def test_an_endpoint_that_is_no_utf_8_text_is_passed_over_by_both_walks_the_validator_s_other_taken(cas_resolver,
+                                                                                                   validators):
+    assert cas_resolver.published_cas_address("http://rpc", VALIDATORS) == "cas.example:19767"
+    assert cas_resolver.resolve_cas("http://rpc", VALIDATORS, start_at=0) == "cas.example:19767"
+    assert cas_resolver.resolve_cas("http://rpc", VALIDATORS, start_at=1) == "10.0.0.5:19787"
+    assert validators.dialled == [("cas.example", 9083), ("10.0.0.5", 9103)]
+
+
+def test_a_validator_whose_endpoints_are_all_no_utf_8_text_is_passed_over_for_the_next(cas_resolver, validators):
+    validators.members[0] = (validators.members[0][0], [*NO_TEXT])
+    assert cas_resolver.published_cas_address("http://rpc", VALIDATORS) == "10.0.0.5:19787"
+    assert cas_resolver.resolve_cas("http://rpc", VALIDATORS, start_at=0) == "10.0.0.5:19787"
+    assert validators.dialled == [("10.0.0.5", 9103)]
+    validators.members[1] = (validators.members[1][0], [*NO_TEXT])
+    assert cas_resolver.resolve_cas("http://rpc", VALIDATORS) is None
+    with pytest.raises(SystemExit, match=r"publishes a /dns4 or /ip4 endpoint \(found none\)$"):
+        cas_resolver.published_cas_address("http://rpc", VALIDATORS)
+
+
+def test_a_read_of_a_validator_s_endpoints_the_rpc_does_not_answer_ends_both_walks(cas_resolver, validators):
+    validators.failing["multiaddrsOf"] = ConnectionError("no answer")
+    for walk in (cas_resolver.published_cas_address, cas_resolver.resolve_cas):
+        with pytest.raises(ConnectionError, match="no answer"):
+            walk("http://rpc", VALIDATORS)
+    assert validators.dialled == []
 
 
 @pytest.mark.parametrize("value", ["cas.example:19787\n", "ca$.example:19787", "cas.example", "cas.example:0",

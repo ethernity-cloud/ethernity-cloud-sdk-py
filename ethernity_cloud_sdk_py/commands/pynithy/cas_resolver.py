@@ -12,9 +12,9 @@ node that rewrites `SCONE_CAS_ADDR` picks from the same set.
 Only `/dns4`, `/dns6`, `/dns` and `/ip4` endpoints whose host and port are
 of the form of an endpoint (endpoint_of: a host of letters, digits, dots and
 dashes, 1 to 253 of them, and a port of decimal digits from 1 to 65535) are
-used, and every other endpoint is passed over: an `/ip6` one, whose host
-holds colons, and an `/onion3` one, which the SDK on a developer's machine
-with no Tor proxy does not dial.
+used, and every other endpoint is passed over: one that is no UTF-8 text, an
+`/ip6` one, whose host holds colons, and an `/onion3` one, which the SDK on a
+developer's machine with no Tor proxy does not dial.
 The CAS the publish dials is taken only after its REST port answered
 `GET /validator/identity`. The CAS the shipped compose names is the first
 active validator in registry order, unprobed: the node and the extraction
@@ -50,9 +50,11 @@ REGISTRY_ABI = [
      "inputs": [], "outputs": [{"type": "address"}]},
 ]
 
+# The contract's multiaddrsOf answers a string[], read here as a bytes[] (one
+# encoding, one selector), whose elements _multiaddrs_of decodes one by one.
 STORE_ABI = [
     {"name": "multiaddrsOf", "type": "function", "stateMutability": "view",
-     "inputs": [{"type": "address"}], "outputs": [{"type": "string[]"}]},
+     "inputs": [{"type": "address"}], "outputs": [{"type": "bytes[]"}]},
 ]
 
 # A member's container pair of ports: its enclave port and the REST port
@@ -137,12 +139,18 @@ def _registry(provider_url, registry_address):
 
 
 def _multiaddrs_of(reg, store, index):
-    """The multiaddrs validator `index` publishes, or none when it is not an
-    active validator."""
+    """The multiaddrs validator `index` publishes, one that is no UTF-8 text
+    passed over, or none when it is not an active validator."""
     v = reg.functions.validatorSet(index).call()
     if not reg.functions.isValidator(v).call():
         return []
-    return list(store.functions.multiaddrsOf(v).call())
+    multiaddrs = []
+    for ma in store.functions.multiaddrsOf(v).call():
+        try:
+            multiaddrs.append(bytes(ma).decode("utf-8"))
+        except UnicodeDecodeError:
+            continue
+    return multiaddrs
 
 
 def _endpoints_of(reg, store, index):
