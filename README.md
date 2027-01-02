@@ -369,7 +369,11 @@ state runs its payload as a script.
   `Dockerfile.serverless` names no `USER`. On a node the securelock's
   container holds no Linux capability and gains none (`cap_drop: ALL`,
   `no-new-privileges`): a program of a dApp that needs one, to listen on a
-  port below 1024 or to change a file's owner, does not get it.
+  port below 1024 or to change a file's owner, does not get it. The services
+  `etny-trustedzone` and `las` of an order are taken on a node from the compose
+  registered with the certified trustedzone image the project bundles: no
+  value a project writes for those two services in its own compose is used
+  there.
 
   What the publish measures: `ecld-build` records the securelock it pushed in
   `.config.json` (`SECURELOCK_IMAGE_DIGEST`, the digest of the pushed
