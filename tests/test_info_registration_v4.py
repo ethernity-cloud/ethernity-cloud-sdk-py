@@ -1,5 +1,5 @@
 """ecld-info's registrations on ECImageRegistryV4 (pox-smart-contract-litvm
-ECImageRegistryV4.sol at 73c5c03d): the securelock looked up under the name
+ECImageRegistryV4.sol at ca9b1b1c): the securelock looked up under the name
 the publish registers it by (<project>-unsafe on an -unsafe network), --name
 before the configured hash, --ipfs before both; the trustedzone under
 TRUSTED_ZONE_IMAGE; then the image's details, its session and its suite-2

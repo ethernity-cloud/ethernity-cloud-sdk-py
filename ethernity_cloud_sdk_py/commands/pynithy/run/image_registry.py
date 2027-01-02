@@ -118,7 +118,7 @@ def epc_step(recorded, units):
 
 # An image's suite-2 key set in ECImageRegistryV4 (pox-smart-contract-litvm
 # spec key-set.json registry, its selectors in abi-selectors.json at
-# c7e8f4a9: setImageKeySet 0x91ff82ca, imageKeySet 0x797bd6fe,
+# ca9b1b1c: setImageKeySet 0x91ff82ca, imageKeySet 0x797bd6fe,
 # getImageSession 0xd4cd39c4), and the members' record of a key set's
 # digest in the key store of a ValidatorRegistry (ethernity-cas
 # ValidatorRegistry keyStore(); CasKeyStore identityKey(string) answers the
