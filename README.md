@@ -423,11 +423,11 @@ state runs its payload as a script.
   network's nodes and validators take, as the IPFS API it adds the image to
   states them: the root of the image tree states at most 2,147,483,648 bytes,
   its block's length and the sizes its links state, and the shipped compose
-  is one block of at most 16,385 bytes and holds at most 16,384 bytes of text.
-  Outside one of them it stops with status 1 and one sentence that names what
-  it measured and the bound, with nothing sent and nothing uploaded; else it
-  says what the tree's root states. `ecld-build` adds nothing to IPFS and
-  says no such size.
+  is one block of at most 17,409 bytes, whose content, the compose's text, a
+  validator takes up to 16,385 bytes and a node up to 16,384. Outside one of
+  them it stops with status 1 and one sentence that names what it measured and
+  the bound, with nothing sent and nothing uploaded; else it says what the
+  tree's root states. `ecld-build` adds nothing to IPFS and says no such size.
   `DEVELOPER_FEE` in `.config.json` is your fee as the image's publisher, in
   percent of each task's base price (the node's price): the network adds it to
   what the dApp user pays and pays it to the image's reward address when the

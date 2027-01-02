@@ -2,16 +2,17 @@
 (commands/pynithy/publish_bounds.py), over the chain stand-in of
 test_publish_build_gate.py and the SDK's own IPFSClient on a stand-in of an
 IPFS API (_Api): the image tree's root states at most 2,147,483,648 bytes,
-and the compose is one block of at most 16,385 bytes and at most 16,384 bytes
-of text. At a bound the publish sends what it sends of every image; one byte
-above it, and for a compose of more than one block, it ends with status 1 and
-one sentence that names what was measured and the bound, no transaction sent,
-nothing uploaded and no pin waited for. What a root states is read of the
-answer to the only-hash add, and of files/stat for an upload of an earlier
-publish. The two figures of the members are held to pox-smart-contract-litvm
-spec verdict-word.json memberRecords.sizeLimit, and the three to the node
-agent's where a checkout of it stands beside this repository. No docker, no
-chain, no IPFS node."""
+and the compose is one block of at most 17,409 bytes that holds at most 16,384
+bytes of text. At a bound the publish sends what it sends of every image; one
+byte above it, and for a compose of more than one block, it ends with status 1
+and one sentence that names what was measured and the bound, no transaction
+sent, nothing uploaded and no pin waited for. What a root states is read of
+the answer to the only-hash add, and of files/stat for an upload of an earlier
+publish. The members' figures, of the tree, the compose's content and its
+block, are held to pox-smart-contract-litvm spec verdict-word.json
+memberRecords.sizeLimit, and the tree's and the text's to the node agent's
+where a checkout of it stands beside this repository. No docker, no chain, no
+IPFS node."""
 import hashlib
 import json
 import os
@@ -94,12 +95,14 @@ class _Api:
     """An IPFS API in the place of requests.post: an add of one file, which
     it chunks by `chunk` into leaves that are raw blocks where `raw`, gives
     COMPOSE_CID, one of a directory IMAGE_CID, whose root states `tree`
-    bytes. `files/stat` answers what the newest add that was not only-hash
-    gave, and nothing (a 500) with `stat` off; with `sizes` off no add states
-    a size. `asked` lists the calls."""
+    bytes. With `block` the add of one file states `block` bytes, whatever
+    the file holds. `files/stat` answers what the newest add that was not
+    only-hash gave, and nothing (a 500) with `stat` off; with `sizes` off no
+    add states a size. `asked` lists the calls."""
 
-    def __init__(self, tree, chunk=262_144, raw=False, stat=True, sizes=True):
+    def __init__(self, tree, chunk=262_144, raw=False, stat=True, sizes=True, block=None):
         self.tree, self.chunk, self.raw, self.stat, self.sizes = tree, chunk, raw, stat, sizes
+        self.block = block
         self.stored, self.asked = {}, []
 
     def post(self, url, data=None, files=None, headers=None, stream=None, timeout=None):
@@ -112,7 +115,7 @@ class _Api:
             return _Answer(200, {"Hash": "root", "Size": 0, "CumulativeSize": stated, "Blocks": 0})
         assert call.split("?")[0] == "add", call
         if files is not None:
-            cid, stated = COMPOSE_CID, _added(files["file"].read(), self.chunk, self.raw)[1]
+            cid, stated = COMPOSE_CID, self.block or _added(files["file"].read(), self.chunk, self.raw)[1]
             entries = [{"Name": "docker-compose-final.yml", "Hash": cid}]
         else:
             while data.read(65536):
@@ -189,12 +192,18 @@ def _assert_refused(chain, kubo, api, out, sentence):
 # ------------------------------------------------------------- the figures
 
 def test_the_members_two_figures_are_the_rules():
+    """The tree's and the block's, with the content's the block's is made
+    of, which is one byte above the text's bound."""
     rule = suite2_spec("verdict-word.json")["memberRecords"]["sizeLimit"]
     (tree,) = re.findall(r"the image tree's root is a directory that states at most ([0-9,]+) bytes, its block's length "
                          r"and the Tsize of its links", rule)
-    (block,) = re.findall(r"the compose is one block, a raw block or a file node, of at most ([0-9,]+) bytes", rule)
+    ((content, block),) = re.findall(r"the compose is one block, a raw block or a file node, whose content is at most "
+                                     r"([0-9,]+) bytes and whose own bytes are at most ([0-9,]+), that figure and a "
+                                     r"sixteenth of it", rule)
+    content, block = int(content.replace(",", "")), int(block.replace(",", ""))
     assert publish_bounds.TREE_STATED_MAX_BYTES == int(tree.replace(",", ""))
-    assert publish_bounds.COMPOSE_BLOCK_MAX_BYTES == int(block.replace(",", ""))
+    assert publish_bounds.COMPOSE_BLOCK_MAX_BYTES == block == content + content // 16
+    assert publish_bounds.COMPOSE_TEXT_MAX_BYTES == content - 1
 
 
 def test_the_compose_s_text_and_the_tree_are_held_to_the_node_agent_s_figures():
@@ -212,8 +221,8 @@ def test_a_file_node_s_length_is_that_of_the_block_an_add_writes():
     assert stated == len(block) == publish_bounds.file_node_length(12) == 20
     for size in [*range(1, 300), *range(16_300, 16_500), 262_144]:
         assert publish_bounds.file_node_length(size) == _added(b"-" * size)[1], size
-    # The text whose one block is the members' figure, and one byte more.
-    assert [publish_bounds.file_node_length(size) for size in (16_374, 16_375)] == [16_385, 16_386]
+    # The most text a node reads.
+    assert publish_bounds.file_node_length(publish_bounds.COMPOSE_TEXT_MAX_BYTES) == 16_398
 
 
 @pytest.mark.parametrize("raw", [True, False], ids=["raw leaves", "file nodes"])
@@ -244,29 +253,49 @@ def test_a_tree_whose_root_states_one_byte_more_ends_the_publish_with_nothing_se
                     "may state.")
 
 
-@pytest.mark.parametrize("raw, size", [(False, 16_374), (True, 16_384)], ids=["a file node", "a raw block"])
-def test_a_compose_at_the_bounds_is_published(monkeypatch, tmp_path, securelock_image, raw, size):
-    """A file node of 16,385 bytes, which holds a text of 16,374, and a raw
-    block of 16,384, the most bytes of text a node reads."""
-    assert _added(b"-" * size, raw=raw)[1] == (16_384 if raw else 16_385)
+@pytest.mark.parametrize("raw, stated", [(False, 16_398), (True, 16_384)], ids=["a file node", "a raw block"])
+def test_a_compose_at_the_text_s_bound_is_published(monkeypatch, tmp_path, securelock_image, raw, stated):
+    """A text of 16,384 bytes, the most a node reads, in the one file node a
+    default add writes and as a raw block."""
+    assert _added(b"-" * 16_384, raw=raw)[1] == stated
     api = _Api(1_200_000_000, raw=raw)
-    run, chain, kubo = _prepared(monkeypatch, tmp_path, api, securelock_image, size)
+    run, chain, kubo = _prepared(monkeypatch, tmp_path, api, securelock_image, 16_384)
     assert run() is None
     _assert_published(chain, kubo, api)
 
 
 @pytest.mark.parametrize("raw, size, sentence", [
-    (False, 16_375, "the block of docker-compose-final.yml holds 16,386 bytes, above the 16,385 a compose's one block "
-                    "may hold."),
+    (False, 16_385, "docker-compose-final.yml holds 16,385 bytes, above the 16,384 a node reads of a compose."),
     (True, 16_385, "docker-compose-final.yml holds 16,385 bytes, above the 16,384 a node reads of a compose."),
     (False, 262_145, "docker-compose-final.yml holds 262,145 bytes, above the 16,384 a node reads of a compose."),
 ], ids=["a file node", "a raw block", "two blocks"])
-def test_a_compose_one_byte_above_a_bound_ends_the_publish_with_nothing_sent(monkeypatch, tmp_path, capsys,
+def test_a_compose_above_the_text_s_bound_ends_the_publish_with_nothing_sent(monkeypatch, tmp_path, capsys,
                                                                             securelock_image, raw, size, sentence):
     api = _Api(1_200_000_000, raw=raw)
     run, chain, kubo = _prepared(monkeypatch, tmp_path, api, securelock_image, size)
     assert run() == 1
     _assert_refused(chain, kubo, api, capsys.readouterr().out, sentence)
+
+
+@pytest.mark.parametrize("block, sentence", [
+    (17_409, None),
+    (17_410, "docker-compose-final.yml is one block of 17,410 bytes, above the 17,409 a compose's one block may be."),
+], ids=["at the bound", "one byte more"])
+def test_the_one_block_of_a_compose_is_held_to_the_members_bound_of_its_own_bytes(monkeypatch, tmp_path, capsys,
+                                                                                 securelock_image, block, sentence):
+    """An API that states `block` bytes for a text of 16,384. No add writes
+    a file node of that length for it (16,398 is an add's), so the length of
+    the one block is stood in beside the API's answer."""
+    monkeypatch.setattr(publish_bounds, "file_node_length", lambda size: block)
+    api = _Api(1_200_000_000, block=block)
+    run, chain, kubo = _prepared(monkeypatch, tmp_path, api, securelock_image, 16_384)
+    ended = run()
+    if sentence is None:
+        assert ended is None
+        _assert_published(chain, kubo, api)
+    else:
+        assert ended == 1
+        _assert_refused(chain, kubo, api, capsys.readouterr().out, sentence)
 
 
 @pytest.mark.parametrize("raw", [False, True], ids=["file nodes", "raw leaves"])
@@ -276,12 +305,12 @@ def test_a_compose_of_more_than_one_block_ends_the_publish_with_nothing_sent(mon
     leaves under a root."""
     api = _Api(1_200_000_000, chunk=4_000, raw=raw)
     stated = _added(b"-" * 8_000, 4_000, raw)[1]
-    assert 8_000 < stated < 16_385
+    assert 8_000 < stated < 17_409
     run, chain, kubo = _prepared(monkeypatch, tmp_path, api, securelock_image, 8_000)
     assert run() == 1
     _assert_refused(chain, kubo, api, capsys.readouterr().out,
                     f"docker-compose-final.yml is more than one block: the IPFS API states {stated:,} bytes for its "
-                    "8,000, and a compose is one block of at most 16,385 bytes.")
+                    "8,000, and a compose is one block of at most 17,409 bytes.")
 
 
 def test_an_api_that_states_no_size_ends_the_publish_with_nothing_sent(monkeypatch, tmp_path, capsys,
@@ -290,7 +319,7 @@ def test_an_api_that_states_no_size_ends_the_publish_with_nothing_sent(monkeypat
     run, chain, kubo = _prepared(monkeypatch, tmp_path, api, securelock_image)
     assert run() == 1
     _assert_refused(chain, kubo, api, capsys.readouterr().out,
-                    "the IPFS API states no size of docker-compose-final.yml, which is one block of at most 16,385 "
+                    "the IPFS API states no size of docker-compose-final.yml, which is one block of at most 17,409 "
                     "bytes.")
     assert publish_bounds.tree_refusal(None) == ("the IPFS API states no size of the image tree's root, which may "
                                                  "state at most 2,147,483,648 bytes")
@@ -309,8 +338,8 @@ def test_an_upload_used_again_is_held_to_what_the_api_states_of_it(monkeypatch, 
     assert api.asked == [f"files/stat?arg=/ipfs/{IMAGE_CID}", f"files/stat?arg=/ipfs/{COMPOSE_CID}"]
 
     for stated, sentence in (({IMAGE_CID: TREE_MAX + 1}, "the image tree's root states 2,147,483,649 bytes, above"),
-                             ({COMPOSE_CID: 16_386}, "docker-compose-final.yml is more than one block: the IPFS API "
-                                                     "states 16,386 bytes for")):
+                             ({COMPOSE_CID: 17_410}, "docker-compose-final.yml is more than one block: the IPFS API "
+                                                     "states 17,410 bytes for")):
         before = dict(api.stored)
         api.stored.update(stated)
         api.asked.clear()

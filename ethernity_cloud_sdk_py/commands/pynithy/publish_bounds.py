@@ -2,19 +2,22 @@
 
 The members of a network's validator set keep a record of an order only where
 the root of the image's tree states at most TREE_STATED_MAX_BYTES and the
-image's compose is one block, a raw block or a file node, of at most
-COMPOSE_BLOCK_MAX_BYTES (pox-smart-contract-litvm spec verdict-word.json
-memberRecords.sizeLimit). A node holds a request to the same two sizes before
-it places an order, and the compose's text to COMPOSE_TEXT_MAX_BYTES
-(mvp-pox-node node/compose_form.py COMPOSE_MAX_BYTES).
+image's compose is one block, a raw block or a file node, whose content is at
+most 16,385 bytes and whose own bytes are at most COMPOSE_BLOCK_MAX_BYTES,
+that figure and a sixteenth of it (pox-smart-contract-litvm spec
+verdict-word.json memberRecords.sizeLimit). Before it places an order a node
+holds the request's image tree to the same size, and its compose's text, the
+block's content, to COMPOSE_TEXT_MAX_BYTES, one byte below the members' bound
+of it (mvp-pox-node node/compose_form.py COMPOSE_MAX_BYTES).
 
 What a root states is its block's length and the sizes its links state, the
 cumulative size an IPFS node answers of it (IPFSClient.stated_size); of a file
-that is one block it is that block's length.
+that is one block it is that block's length. The file node an add writes of a
+text of COMPOSE_TEXT_MAX_BYTES is a block of 16,398 bytes.
 """
 
 TREE_STATED_MAX_BYTES = 2_147_483_648
-COMPOSE_BLOCK_MAX_BYTES = 16_385
+COMPOSE_BLOCK_MAX_BYTES = 17_409
 COMPOSE_TEXT_MAX_BYTES = 16_384
 
 
@@ -47,8 +50,8 @@ def compose_refusal(size, stated):
         return (f"docker-compose-final.yml is more than one block: the IPFS API states {stated:,} bytes for its "
                 f"{size:,}, and a compose is one block of at most {COMPOSE_BLOCK_MAX_BYTES:,} bytes")
     if stated > COMPOSE_BLOCK_MAX_BYTES:
-        return (f"the block of docker-compose-final.yml holds {stated:,} bytes, above the "
-                f"{COMPOSE_BLOCK_MAX_BYTES:,} a compose's one block may hold")
+        return (f"docker-compose-final.yml is one block of {stated:,} bytes, above the {COMPOSE_BLOCK_MAX_BYTES:,} "
+                "a compose's one block may be")
     return None
 
 
